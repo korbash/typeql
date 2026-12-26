@@ -38,7 +38,7 @@ fn build(n: u64, formula: &str) -> Build {
     }
 }
 
-fn spec(build: &Build, release: &str, layout: Layout) -> Spec {
+pub(in crate::server) fn spec(build: &Build, release: &str, layout: Layout) -> Spec {
     let scope = |role: &str| AccessScope {
         connection: "test".into(),
         role: role.into(),
@@ -96,16 +96,17 @@ fn spec(build: &Build, release: &str, layout: Layout) -> Spec {
                 formula: name.into(),
             })
             .collect();
-            let branches = BTreeMap::from([(0, BTreeMap::new()), (1, BTreeMap::new())]);
+            let branches = BTreeMap::from([(typeql_protocol::refresh::DELETED, BTreeMap::new()), (1, BTreeMap::new())]);
             def.history = Some(typeql_protocol::refresh::HistoryContract {
                 identity: "items".into(),
-                key: "id".into(),
+                key: vec!["id".into()],
                 revision: "revision".into(),
                 version: "VER".into(),
                 generation: "GEN".into(),
                 batch_id: "BATCH".into(),
                 branches,
-                branch_formulas: BTreeMap::from([(0, BTreeMap::new()), (1, BTreeMap::new())]),
+                branch_formulas: BTreeMap::from([(typeql_protocol::refresh::DELETED, BTreeMap::new()), (1, BTreeMap::new())]),
+                decoding: "in declaration order".into(),
             });
         }
         manifest.bindings.push(ReadBinding {
@@ -129,7 +130,7 @@ fn spec(build: &Build, release: &str, layout: Layout) -> Spec {
     }
 }
 
-fn opened(build: &Build, spec: &Spec, generation: &str, batch: u64) -> Opened {
+pub(in crate::server) fn opened(build: &Build, spec: &Spec, generation: &str, batch: u64) -> Opened {
     let scope = &spec.request.scope;
     let mut snapshot = ReleaseSnapshot {
         version: VERSION,
@@ -186,7 +187,6 @@ fn opened(build: &Build, spec: &Spec, generation: &str, batch: u64) -> Opened {
                 .as_ref()
                 .map(|_| typeql_protocol::refresh::HistoryEvidence {
                     version: d.protocol_version(),
-                    latest: BTreeMap::new(),
                     digest: fingerprint(&(generation, batch)),
                 }),
         });
@@ -214,6 +214,7 @@ enum Stop {
     Invalid,
     Project,
     Data,
+    Meaning,
     WrongTree,
     LostStatus,
     Busy,
@@ -231,6 +232,7 @@ struct Fixture {
     stop: Cell<Stop>,
     writes: Cell<u64>,
     checks: Cell<u64>,
+    redecoded: Cell<Option<&'static str>>,
 }
 
 impl Fixture {
@@ -253,6 +255,7 @@ impl Fixture {
             stop: Default::default(),
             writes: Default::default(),
             checks: Default::default(),
+            redecoded: Default::default(),
         }
     }
 
@@ -410,7 +413,17 @@ impl Storage for Fixture {
     }
     fn plan(&self, _: &View, p: &Proposal, release: &str) -> Result<Spec> {
         let layout = self.proposed.borrow()[&p.number].1.clone();
-        Ok(spec(&p.merge, release, layout))
+        let mut planned = spec(&p.merge, release, layout);
+        if let Some(change) = self.redecoded.get() {
+            let input = planned.definitions.get_mut("dwh.Input").unwrap();
+            let history = input.history.as_mut().unwrap();
+            match change {
+                "order" => history.decoding = "another order".into(),
+                "family" => history.identity = "others".into(),
+                other => panic!("unknown change {other}"),
+            }
+        }
+        Ok(planned)
     }
     fn stage(&self, c: &Candidate) -> Result<()> {
         let mut state = self.state.borrow_mut();
@@ -431,6 +444,9 @@ impl Storage for Fixture {
         self.checks.set(self.checks.get() + 1);
         if self.hit(Stop::Data) {
             return Err("Violation".into());
+        }
+        if self.hit(Stop::Meaning) {
+            return Err("deploy: dwh.Input: accepted revisions another meaning".into());
         }
         let mut result = opened(
             &c.proposal.merge,
@@ -561,8 +577,10 @@ fn named_slots_bind_logical_targets_without_reusing_a_writer() {
         .definitions
         .get_mut("dwh.Input")
         .unwrap()
-        .contract = "wrong".into();
-    assert!(incompatible.assign(&view, &p, b.slot().unwrap()).is_err());
+        .domain = "wrong".into();
+    view.queue.reserved.clear();
+    let refused = incompatible.assign(&view, &p, b.slot().unwrap()).unwrap_err();
+    assert!(refused.contains("cannot be compared"), "{refused}");
 }
 
 #[test]
@@ -878,7 +896,7 @@ fn placement_rejects_aliases_archive_collisions_and_incompatible_sources() {
         refuse(s);
     }
     let mut s = ok.clone();
-    s.definitions.get_mut("dwh.Input").unwrap().contract = "breaking".into();
+    s.definitions.get_mut("dwh.Input").unwrap().domain = "breaking".into();
     refuse(s);
     let mut s = ok;
     s.definitions.get_mut("dwh.Input").unwrap().input = Some(address("RAW", "NEW"));
@@ -910,5 +928,43 @@ fn post_commit_confirmation_uses_the_opening_even_when_more_data_arrived() {
     assert_eq!(confirmed.phase, Phase::Deployed);
     assert_eq!(confirmed.intent.unwrap().inputs["RAW.CHANGES"], 1);
     assert_eq!(f.checks.get(), 1);
+    assert_eq!(f.published.borrow().len(), 2);
+}
+
+/// The opened release, its position and the main branch stay as they are,
+/// whether the definitions or the rows refuse the new reading.
+#[test]
+fn another_meaning_of_accepted_rows_never_opens_through_the_driver() {
+    for (change, writes) in [("family", 0), ("order", 1)] {
+        let f = Fixture::new();
+        f.batch();
+        let active = f.state.borrow().active.clone();
+        let inputs = f.state.borrow().inputs.clone();
+        f.redecoded.set(Some(change));
+        f.stop.set(Stop::Meaning);
+        f.propose(2, 2, "new");
+        f.driver().enqueue(2).unwrap();
+        let mut reports = vec![];
+        for _ in 0..4 {
+            reports.extend(f.driver().step().unwrap());
+        }
+        let last = reports.last().unwrap();
+        assert_eq!(last.phase, Phase::Rejected, "{reports:?}");
+        assert!(last.diagnostic.as_ref().unwrap().contains("dwh.Input"), "{reports:?}");
+        assert!(!reports.iter().any(|r| r.phase == Phase::Verified));
+        assert_eq!((f.writes.get(), f.merges.borrow().len()), (writes, 0));
+        assert_eq!(f.state.borrow().active, active);
+        assert_eq!(f.state.borrow().inputs, inputs);
+        assert_eq!(f.published.borrow().len(), 1);
+        assert!(!f.state.borrow().queue.paused());
+    }
+}
+
+#[test]
+fn another_decoding_that_keeps_the_accepted_rows_opens() {
+    let f = Fixture::new();
+    f.redecoded.set(Some("order"));
+    f.next();
+    f.finish();
     assert_eq!(f.published.borrow().len(), 2);
 }

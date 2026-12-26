@@ -64,11 +64,28 @@ impl DiagnosticUpdates {
                 .cell_get_name(&key)?
                 .filter(|name| name.metadata.owner() == module)
             {
-                store.cell_publish_error(
-                    &name.cell,
-                    &name.metadata,
-                    DiagnosticSubject::Name(key),
-                )?;
+                // A dimension built on one line and published on another
+                // fails where it is built: the module that executes that
+                // line reports the operation there, and the publication
+                // only repeats it.
+                let built = name
+                    .metadata
+                    .construction()
+                    .filter(|site| name.metadata.definition().is_some_and(|line| line != *site));
+                if let Some(site) = built {
+                    store.cell_publish_error_subject_at(
+                        &name.cell,
+                        DiagnosticSite::from(site.clone()),
+                        Some(name.metadata.owner_origin()),
+                        DiagnosticSubject::Unnamed,
+                    )?;
+                } else {
+                    store.cell_publish_error(
+                        &name.cell,
+                        &name.metadata,
+                        DiagnosticSubject::Name(key),
+                    )?;
+                }
             }
         }
         Ok(())
@@ -227,6 +244,10 @@ impl Wave {
         impl ReadCells for View<'_> {
             fn cell(&mut self, id: &CellId) -> Result<std::sync::Arc<Cell>> {
                 self.store.require_cell(self.wave.current(id))
+            }
+
+            fn current(&self, id: &CellId) -> CellId {
+                *self.wave.current(id)
             }
 
             fn builtin_types(&self) -> Option<crate::temporal::Types> {
@@ -393,7 +414,7 @@ impl Store {
         };
         if matches!(key, NameKey::Metric { .. })
             && matches!(old_cell.result.r#type, StaticType::Metric(_))
-            && old_cell.result.type_hash == new_cell.result.type_hash
+            && old_cell.type_hash.get() == new_cell.type_hash.get()
             && !shared_metric
             && !could_forward_metric(&old_cell.formula)
             && !could_forward_metric(&new_cell.formula)
@@ -583,15 +604,18 @@ impl Store {
         Ok(())
     }
 
-    fn cell_stalled_name_cycle(
+    fn cell_stalled_lookup(
         &self,
         work: &Work,
         wave: &Wave,
         select: &mut impl FnMut(&Formula, Option<&Wave>) -> Result<Formula>,
     ) -> Result<(CellId, Formula)> {
-        // A selected candidate can depend on a lookup whose receiver or scope
-        // was repaired earlier in this wave. Retry against those settled cells
-        // before treating the wait as a cycle in immutable inputs.
+        // A lookup with a failed receiver did not yet subscribe to a metric
+        // family. After receiver repair it can wait on several untyped fields,
+        // including one derived from the lookup itself. A repaired field can
+        // now win alone without waking that reader through names.users.
+        // Retry ordinary selection (including cycle detection) and only
+        // finish a lookup whose newly selected inputs have all settled.
         for cell in &work.pending {
             let mut formula = self.formula(cell)?.ok_or("missing affected cell")?;
             if !formula.operation.is_lookup() {
@@ -599,11 +623,7 @@ impl Store {
             }
             wave.substitute_inputs(&mut formula);
             let selected = select(&formula, Some(wave))?;
-            if matches!(
-                selected.operation.condition(),
-                Some(crate::semantic_plan::evaluation::SelectionCondition::RejectedNameCycle { .. })
-            ) && work.dependencies(&selected).is_empty()
-            {
+            if work.dependencies(&selected).is_empty() {
                 return Ok((*cell, selected));
             }
         }
@@ -682,7 +702,7 @@ impl Store {
         let mut validations = BTreeSet::new();
         let mut validating = false;
         loop {
-            let (old, cycle) = if let Some(old) = work.ready.pop_first() {
+            let (old, retry) = if let Some(old) = work.ready.pop_first() {
                 (old, None)
             } else if dirty_names.is_empty() && changed_rejections.is_empty() {
                 if !proofs.is_empty() {
@@ -699,10 +719,10 @@ impl Store {
                 if work.pending.is_empty() {
                     break;
                 }
-                let (old, cycle) = self.cell_stalled_name_cycle(&work, &wave, &mut select)?;
+                let (old, selected) = self.cell_stalled_lookup(&work, &wave, &mut select)?;
                 work.wake_for_selection(old);
                 work.ready.remove(&old);
-                (old, Some(cycle))
+                (old, Some(selected))
             } else {
                 // Follow actual name changes after the current Cell frontier.
                 // Several publications can change the same family. A reader
@@ -758,8 +778,8 @@ impl Store {
                 matches!(input, Input::Name(key)
                     if name_revisions.get(key).copied().unwrap_or_default() > checked_at)
             });
-            let selected = if cycle.is_some() {
-                cycle
+            let selected = if retry.is_some() {
+                retry
             } else if substituted || name_changed {
                 Some(select(&formula, None)?)
             } else {
@@ -792,6 +812,7 @@ impl Store {
                             | operation::Operation::OneOf
                             | operation::Operation::CheckFieldDestination { explicit: Some(_) }
                             | operation::Operation::Current
+                            | operation::Operation::KnownKeys
                             | operation::Operation::Image
                     ) {
                         self.history_exports(
@@ -854,10 +875,8 @@ mod tests {
             Operation::fixture(operation.into(), Datum::Null)
         };
         let formula = Formula { operation, inputs };
-        let id = db.cell_put(&formula).unwrap();
-        db.cell_complete(&id, &super::test_result(json!(value)))
-            .unwrap();
-        id
+        db.save_cell(formula, super::test_result(json!(value)))
+            .unwrap()
     }
     #[test]
     fn graph_error_roots_retarget_without_duplicate_references_and_repair_collects_them() {
@@ -883,16 +902,16 @@ mod tests {
         )
         .unwrap();
         let unrelated = db
-            .cell_put(&Formula {
-                operation: crate::storage::cell_operation::Operation::Error("other cause".into()),
-                inputs: vec![],
-            })
+            .save_cell(
+                Formula {
+                    operation: crate::storage::cell_operation::Operation::Error(
+                        "other cause".into(),
+                    ),
+                    inputs: vec![],
+                },
+                Completed::new(OwnedValue::Error("other cause".into()), StaticType::Error).unwrap(),
+            )
             .unwrap();
-        db.cell_complete(
-            &unrelated,
-            &Completed::new(OwnedValue::Error("other cause".into()), StaticType::Error).unwrap(),
-        )
-        .unwrap();
         db.cell_publish_error(
             &unrelated,
             &NameMetadata::fixture(
@@ -1165,7 +1184,6 @@ mod metric_retarget_tests {
                 )),
                 inputs: vec![],
             };
-            let cell = store.cell_put(&formula).unwrap();
             let completed = Completed::new(
                 Value::Set {
                     plan: crate::semantic_plan::values::SetPlan::Static(dtype.clone()),
@@ -1174,8 +1192,7 @@ mod metric_retarget_tests {
                 StaticType::Set(dtype.clone()),
             )
             .unwrap();
-            store.cell_complete(&cell, &completed).unwrap();
-            cell
+            store.save_cell(formula, completed).unwrap()
         };
         let domain_key = |dtype: &Type| {
             crate::semantic_plan::domains::Domain::typed(dtype.clone())
@@ -1196,7 +1213,6 @@ mod metric_retarget_tests {
                 },
                 inputs: vec![Input::Cell(declaration)],
             };
-            let cell = store.cell_put(&formula).unwrap();
             let expression = Expr::Node(Box::new(crate::formula::Expression {
                 meta: Default::default(),
                 kind: crate::formula::ExpressionKind::Literal {
@@ -1219,8 +1235,7 @@ mod metric_retarget_tests {
                 }),
             )
             .unwrap();
-            store.cell_complete(&cell, &completed).unwrap();
-            cell
+            store.save_cell(formula, completed).unwrap()
         };
         let broad = Type::builtin(BuiltinKind::Number);
         let narrow = Type::refined(broad.clone(), crate::sets::Predicate::Integer);

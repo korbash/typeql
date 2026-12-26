@@ -338,7 +338,7 @@ impl StatisticsManifest {
         let mut checks = BTreeMap::new();
         for check in &self.checks {
             if check.id.trim().is_empty() || checks.insert(&check.id, check).is_some() {
-                return Err(invalid("empty or duplicate check ID"));
+                return Err(invalid(&format!("empty or duplicate check ID: {}", check.guarantee)));
             }
             match &check.evidence {
                 Evidence::NoEvidence { reason } if reason.trim().is_empty() => {

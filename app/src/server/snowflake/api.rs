@@ -401,11 +401,8 @@ pub(super) fn validate(config: &Config, schema: &Layout, plan: &RefreshPlan) -> 
         let slot = schema
             .slot()
             .ok_or("server: views require production slots")?;
-        if let Some(cut) = &plan.request.discovery {
-            let proof = super::authority::view_proof(config, Some(slot), plan)?;
-            if let Some(registry) = &cut.history {
-                proof.accepts(registry)?;
-            }
+        if plan.request.discovery.is_some() {
+            super::authority::view_proof(config, Some(slot), plan)?;
         }
     }
     let read =
@@ -430,10 +427,6 @@ pub(super) fn validate(config: &Config, schema: &Layout, plan: &RefreshPlan) -> 
                     || i.ancestors.iter().any(|p| !read(&p.address))
                     || i.definition.as_ref().is_some_and(|d| !managed(d))
                     || i.publications.iter().any(|p| !managed(&p.definition))
-            }) || cut.history.as_ref().is_some_and(|h| {
-                h.formats
-                    .values()
-                    .any(|s| !schema.contains(&schema.source, &s.address))
             })
         })
     {

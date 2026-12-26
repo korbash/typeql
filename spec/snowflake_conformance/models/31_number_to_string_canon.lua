@@ -7,7 +7,7 @@ local O = tq.file_namespace("output")
 local A, a = base("A", tq.Integer, {x = tq.Number}, {
   {ID = 1, X = 0.1}, {ID = 2, X = 2}, {ID = 3, X = 0.125}})
 local out = A:with_namespace(O)
-out.id = a.id
+out.identifier = a.id.key[1]
 out.txt = a.x:to_string()
 -- Non-integral native text is checked by numeric round-trip, not spelling.
 out.is01 = a.x:to_string():to_number():eq(0.1)

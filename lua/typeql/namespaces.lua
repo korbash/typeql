@@ -102,12 +102,20 @@ local function namespace(name,borrowed,file)
   end
   return value
 end
+--- Возвращает общее пространство имён проекта. В разных файлах можно добавлять
+--- в него объекты и обращаться к ним по имени, например `shop.Item`.
+--- Для импорта метрик в текущий файл вызовите `tq.use(shop)`.
 function M.namespace(name) return namespace(name,false) end
 -- The native wrapper combines path and optional name into the address.
+--- Возвращает пространство имён по пути текущего файла и необязательному имени.
+--- Например, `tq.file_namespace()` и `tq.file_namespace("storage")` дают разные пространства.
+--- Для импорта их метрик используйте `tq.use`.
 M.file_namespace=native.file_context(function(path)
   if type(path)=='table' then return declarations.invalid(path.message,path.site) end
   return namespace(path,false,true)
 end,'tq.file_namespace')
+--- Задаёт пространство по умолчанию для публикации метрик в этом файле.
+--- Чтобы читать его метрики, используйте `tq.use` или `:with_namespace`.
 M.set_default_namespace=native.file_default(function(path,top_level,ns)
   if type(path)=='table' then return declarations.invalid(path.message,path.site) end
   declarations.default_namespace(path,top_level,ns)
@@ -183,6 +191,10 @@ local function normalize(value,options)
   end
   return {namespace=state.namespace,views=chain}
 end
+--- Импортирует метрики в текущий файл и возвращает исходное пространство имён
+--- для доступа к объектам. Вызывается на верхнем уровне файла.
+--- Можно передать имя, пространство или его представление. Параметры `only`,
+--- `hide`, `rename`, `prefix` и `suffix` действуют только на метрики.
 M.use=native.file_use(function(path,value,options)
   if type(path)=='table' then return declarations.invalid(path.message,path.site) end
   path=require('typeql.paths').absolute(path)

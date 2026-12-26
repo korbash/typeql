@@ -1,9 +1,9 @@
 //! Public case construction, branch-local narrowing and saved Name repair.
 use super::*;
 fn provider(offset: u32, kind: &str) -> String {
-    format!("local ns=tq.namespace('cases');ns.User=tq.dimension();ns.Bot=tq.dimension(ns.User);ns.Contact=tq.dimension();ns.Bot:with_namespace(ns):declare('owner',ns.Contact);ns.User:with_namespace(ns):declare('contact',ns.Contact);ns.Contact:with_namespace(ns):declare('email',tq.String);ns.User:with_namespace(ns):declare('flag',tq.Bool|nil);ns.Bot:with_namespace(ns):declare('only',tq.True);ns.User:with_namespace(ns):declare('amount',tq.Number);ns.Bot:with_namespace(ns):declare('raw',tq.{kind});tq.use('cases');ns.Bot:with_namespace(ns).value=ns.Bot.raw+{offset};return true")
+    format!("local ns=tq.namespace('cases');ns.User=tq.dimension{{key=tq.Integer}};ns.Bot=tq.dimension(ns.User);ns.Contact=tq.dimension{{key=tq.Integer}};ns.Bot:with_namespace(ns):declare('owner',ns.Contact);ns.User:with_namespace(ns):declare('contact',ns.Contact);ns.Contact:with_namespace(ns):declare('email',tq.String);ns.User:with_namespace(ns):declare('flag',tq.Bool|nil);ns.Bot:with_namespace(ns):declare('only',tq.True);ns.User:with_namespace(ns):declare('amount',tq.Number);ns.Bot:with_namespace(ns):declare('raw',tq.{kind});tq.use('cases');ns.Bot:with_namespace(ns).value=ns.Bot.raw+{offset};return true")
 }
-const CONSUMER:&str="tq.use('cases');local User=tq.namespace('cases').User;local Bot=tq.namespace('cases').Bot;local out=User:with_namespace(tq.namespace('case_out'));out.email=User:case{{User:is(Bot),Bot.owner.email},default=User.contact.email};out.value=User:case{{User:is(Bot),Bot.value},default=0};out.scalar=User:case{{User.flag,User.amount},default=0};out.false_key=User:case{{false,99},{User.flag:is(tq.False),0},{User.flag:is(tq.True),1},default=2};out.missing=User:case{{User.flag}};out.partial=User:case{{Bot.only,1}};tq.namespace('case_out').defined=tq.one_of{User.flag,User.amount,User.flag};tq.namespace('case_out').empty=tq.one_of{User.flag:choose(nil,nil),User.flag:choose(nil,nil)};return true";
+const CONSUMER:&str="tq.use('cases');local User=tq.namespace('cases').User;local Bot=tq.namespace('cases').Bot;local out=User:with_namespace(tq.namespace('case_out'));out.email=User:case{{User:is(Bot),Bot.owner.email},default=User.contact.email};out.value=User:case{{User:is(Bot),Bot.value},default=0};out.scalar=User:case{{User.flag,User.amount},default=0};out.false_key=User:case{{false,99},{User.flag:is(tq.False),0},{User.flag:is(tq.True),1},default=2};out.missing=User:case{{User.flag}};out.partial=User:case{{Bot.only,1}};tq.namespace('case_out').defined=tq.one_of{User.flag,User.flag:is():choose(User.amount,nil)};tq.namespace('case_out').empty=tq.one_of{User.flag:choose(nil,nil),User.flag:choose(nil,nil)};return true";
 fn inspect(model: &Model, report: &Value, name: &str) -> Value {
     published_body(
         model,
@@ -109,7 +109,7 @@ fn case_narrowing_keeps_the_receiver_domain_and_repairs_saved_names_without_cons
 fn case_public_literals_order_defaults_and_retired_names() {
     let source = r#"
 local ns=tq.use('literals')
-ns.Row=tq.dimension()
+ns.Row=tq.dimension{key=tq.Integer}
 local Row=ns.Row:with_namespace(ns)
 Row:declare('seed',tq.Number)
 local out=Row:with_namespace(tq.namespace('case_out'))
@@ -174,10 +174,10 @@ return out"#;
 
 #[test]
 fn case_over_independent_base_union_uses_namespace_bindings_and_saved_substitution() {
-    for union in ["ns.Human|ns.Bot", "tq.one_of{ns.Human,ns.Bot,ns.Human}"] {
+    for union in ["ns.Human|ns.Bot", "tq.one_of{ns.Human,ns.Bot}"] {
         let mut initial = provider(1, "Number").replace(
-            "ns.User=tq.dimension();ns.Bot=tq.dimension(ns.User);",
-            &format!("ns.Human=tq.dimension();ns.Bot=tq.dimension();ns.User={union};"),
+            "ns.User=tq.dimension{key=tq.Integer};ns.Bot=tq.dimension(ns.User);",
+            &format!("ns.Human=tq.dimension{{key=tq.Integer}};ns.Bot=tq.dimension{{key=tq.Integer}};ns.User={union};"),
         );
         for (name, dtype) in [
             ("contact", "ns.Contact"),
@@ -258,7 +258,7 @@ fn a_type_error_in_a_reachable_case_branch_is_still_diagnosed() {
         "demo/model.lua",
         r#"
 local ns=tq.namespace('probe')
-ns.Item=tq.dimension()
+ns.Item=tq.dimension{key=tq.Integer}
 tq.use(ns)
 local Item=ns.Item:with_namespace(ns)
 Item:declare('a',tq.Integer|tq.String)

@@ -82,7 +82,7 @@ fn history(c: &Case) -> Vec<Batch> {
 const MEASURES: &str = r#"
 local stats = User:materialized_as{
     database="dwh", table="USER_STATS", refresh={mode="incremental"}}
-stats.ID = User.id
+stats.ID = User.id.key[1]
 stats.TOTAL = Paid.amount:sum{by=Paid.buyer}
 stats.N = Paid.amount:count{by=Paid.buyer}
 stats.DIFFERENT = Paid.amount:uniq{by=Paid.buyer}
@@ -199,15 +199,15 @@ fn accumulated_batches_and_lost_acknowledgement() {
 
 const TRACKED: &str = r#"
 local Paid=Deal:filter(Deal.status:eq("paid"))
-local tracked = tq.one_of{Paid, Deal:filter(Deal.amount:gt(90))}
+local tracked = Paid | Deal:filter(Deal.amount:gt(90))
 local lines = tracked:materialized_as{
     database="dwh", table="LINES", refresh={mode="incremental"}}
-lines.ID = tracked.id
+lines.ID = tracked.id.key[1]
 lines.COUNTRY = tracked.buyer.country
-lines.PREVIOUS_AMOUNT = tracked.amount:lag{partition_by=tracked.buyer.id, order_by=tracked.id}
+lines.PREVIOUS_AMOUNT = tracked.amount:lag{partition_by=tracked.buyer.id.key[1], order_by=tracked.id.key[1]}
 dwh.LINES = lines
 
-local pair = tq.tuple{buyer=Paid.buyer.id, area=Paid.buyer.country}
+local pair = tq.tuple{buyer=Paid.buyer.id.key[1], area=Paid.buyer.country}
 local keys = pair:image()
 keys.n = Paid:count{by=pair}
 shop.BuyerAreas = keys
@@ -257,18 +257,17 @@ fn reference_changes_and_union_preserve_complete_window_partitions() {
             "V:declare(\"buyer_id\", tq.Integer)",
         )
         .replace(
-            "states.BUYER_ID = H.buyer.id",
+            "states.BUYER_ID = H.buyer.id.key[1]",
             "states.BUYER_ID = H.buyer_id",
         )
         .replace(
-            "current.BUYER_ID = Deal.buyer.id",
-            "current.BUYER_ID = Deal.buyer_id\nDeal.buyer=User.id:inverse(Deal.buyer_id)",
+            "current.BUYER_ID = Deal.buyer.id.key[1]",
+            "current.BUYER_ID = Deal.buyer_id\nDeal.buyer=User.id.key[1]:inverse(Deal.buyer_id)",
         )
         + TRACKED;
     let c = Case::new(&model);
-    c.raw
-        .execute("ALTER TABLE USERS ADD COLUMN COUNTRY TEXT", [])
-        .unwrap();
+    c.format("USERS", 1, &[("COUNTRY", "TEXT", "country")]);
+    c.deals_by_number();
     c.users(7..=13);
     for (i, batch) in history(&c).into_iter().enumerate() {
         let id = i as u64 + 1;
@@ -281,7 +280,7 @@ fn reference_changes_and_union_preserve_complete_window_partitions() {
             // Move a reference and update its new target on the same interval.
             c.raw
                 .execute(
-                    "INSERT INTO USERS(_batch_id,ID,COUNTRY)
+                    "INSERT INTO USERS_V1(_batch_id,ID,COUNTRY)
                             VALUES(3,8,'')",
                     [],
                 )
@@ -295,7 +294,7 @@ fn reference_changes_and_union_preserve_complete_window_partitions() {
             // No deal event, yet all referring facts need the new country.
             c.raw
                 .execute(
-                    "INSERT INTO USERS(_batch_id,ID,COUNTRY)
+                    "INSERT INTO USERS_V1(_batch_id,ID,COUNTRY)
                             VALUES(2,7,'all')",
                     [],
                 )
@@ -322,17 +321,17 @@ fn refresh_requires_a_proven_order_even_when_recomputing_whole_partitions() {
             r#"{source}
 local lines = Deal:materialized_as{{
     database="dwh", table="LINES", refresh={{mode="incremental"}}}}
-lines.ID = Deal.id
+lines.ID = Deal.id.key[1]
 lines.POSITION_IN_GROUP = {expr}
 dwh.LINES = lines
 "#
         )
     };
     for (name, expr) in [
-        ("ROW_NUMBER", "Deal.id:row_number{order_by=Deal.status}"),
+        ("ROW_NUMBER", "Deal.id.key[1]:row_number{order_by=Deal.status}"),
         (
             "LAG",
-            "Deal.amount:lag{partition_by=Deal.buyer.id, order_by=Deal.status}:coalesce(0)",
+            "Deal.amount:lag{partition_by=Deal.buyer.id.key[1], order_by=Deal.status}:coalesce(0)",
         ),
     ] {
         c.revise(&model(expr));
@@ -343,7 +342,7 @@ dwh.LINES = lines
         );
     }
     c.revise(&model(
-        "Deal.id:row_number{partition_by=Deal.buyer.id, order_by={Deal.status, Deal.id}}",
+        "Deal.id.key[1]:row_number{partition_by=Deal.buyer.id.key[1], order_by={Deal.status, Deal.id.key[1]}}",
     ));
     c.run("LINES", &[]);
     c.compare(

@@ -13,6 +13,7 @@ pub(crate) mod provision;
 pub mod publish;
 pub(crate) mod queue;
 pub mod registry;
+pub(crate) mod reread;
 
 pub use db::query;
 use db::Db;
@@ -69,14 +70,12 @@ fn check_paths<'a>(database: &str, addresses: impl IntoIterator<Item = &'a Addre
             || parts[2].to_ascii_lowercase().starts_with("tq_server_")
             || matches!(
                 parts[2],
-                "_TQ_APPROVALS"
-                    | "_TQ_RUNS"
-                    | "_TQ_PARTS"
+                "_TQ_RUNS"
+                    | "_TQ_ACCEPTED"
                     | "_TQ_SERVER"
                     | "_TQ_BATCH_LOG"
                     | "_TQ_GUARDS"
                     | "_TQ_FENCE"
-                    | "_TQ_OFFERS"
                     | "_TQ_CHECKS"
                     | "_TQ_PUBLISH_REQUESTS"
                     | "_TQ_PUBLISH_LOCK"
@@ -126,12 +125,6 @@ fn check_plan(db: &Db, plan: &RefreshPlan, discovery: Option<&Discovery>) -> Res
                 .into_iter()
                 .flat_map(|x| x.intervals.iter())
                 .flat_map(|i| i.ancestors.iter().map(|p| &p.address)),
-        )
-        .chain(
-            discovery
-                .and_then(|x| x.history.as_ref())
-                .into_iter()
-                .flat_map(|h| h.formats.values().map(|s| &s.address)),
         );
     check_addresses(db, inputs.clone())?;
     let managed = std::iter::once(d).chain(
@@ -346,7 +339,7 @@ mod tests {
 
     #[test]
     fn companion_names_are_reserved_even_through_contextual_aliases() {
-        assert!(check_paths("DB", [&address("DWH", "_TQ_PARTS")]).is_err());
+        assert!(check_paths("DB", [&address("DWH", "_TQ_ACCEPTED")]).is_err());
         let (plan, _) = inputs::tests::publication();
         let journal = address("DB.DWH", "Sales_CHANGES");
         assert!(check_companions("DB", [&plan.definition], [&journal]).is_err());

@@ -3,12 +3,12 @@ local w = tq.namespace("w")
 local O = tq.file_namespace("output")
 tq.use(n)
 tq.set_default_namespace(n)
-n.G = tq.dimension()
+n.G = tq.dimension{key = tq.Integer}
 local G = n.G:with_namespace(n)
-G:declare("id", tq.Integer, {inverse = true})
+
 G:declare("a", tq.Integer)
 local g = n.G:materialized_as{database = "fixture", table = "R_G"}
-g.ID = G.id
+g.ID = G.id.key[1]
 g.A = G.a
 w.G = g
 n.G:require_storage{from = {w.G}}
@@ -27,5 +27,5 @@ for i = 1, size do
   view:require_storage{from = {w["T" .. suffix]}}
 end
 local o = n.G:with_namespace(O)
-o.id = G.id
+o.identifier = G.id.key[1]
 return o

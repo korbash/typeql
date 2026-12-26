@@ -4,6 +4,7 @@ use typeql_core::read_model::ExplorerOutput;
 use typeql_core::{interrupt, PublishedModel};
 
 mod delivery;
+mod diagnostics;
 mod sql;
 mod storage;
 mod verification;
@@ -124,7 +125,7 @@ fn documented_fields_follow_live_versions_and_conditions() {
     let prefix = schema.strip_suffix("return Modern\n").unwrap();
     p.write("shop.lua", Some(&format!("{prefix}\n{states}")));
     let history = display(&mut p, "shop.lua");
-    assert_eq!(column(&history, "id")["nullable"], false);
+    assert_eq!(column(&history, "number")["nullable"], false);
     types(
         &history,
         &[
@@ -143,7 +144,7 @@ fn documented_fields_follow_live_versions_and_conditions() {
     types(
         &snapshot,
         &[
-            ("id", "Integer"),
+            ("number", "Integer"),
             ("version", "1 | 2 | 3"),
             ("amount", "Number"),
             ("discount", "Null | Number"),
@@ -272,7 +273,7 @@ fn branch_alias_rekeys_declared_references_when_only_the_receiver_moves() {
 local q = tq.namespace('q')
 local p = tq.use('p')
 tq.set_default_namespace(p)
-q.User = tq.dimension()
+q.User = tq.dimension{key=tq.Integer}
 local U = tq.history{id = tq.Integer, revision = tq.Integer}
 q.H = tq.one_of{U(1), U('deleted')}
 q.Keys = q.H.key:image()
@@ -427,15 +428,25 @@ fn invalid_histories_and_derived_declarations_have_local_diagnostics() {
         p.write("schema.lua", Some(&format!("{source}{valid}")));
         accepted(&mut p);
     }
+    for ty in [
+        "tq.Unit",
+        "tq.Number",
+        "tq.Bool",
+        "tq.Date",
+        "tq.product{tenant=tq.String,seq=tq.Integer}",
+        "tq.product(tq.Integer,tq.String)",
+        "tq.product{tenant=tq.String}",
+    ] {
+        let source = FAMILY.replace("id=tq.Integer", &format!("id={ty}"));
+        p.write("schema.lua", Some(&format!("{source}{valid}")));
+        accepted(&mut p);
+    }
     for (param, invalid, expected) in [
         ("id=tq.Integer", "id=tq.Integer | nil", "id"),
-        ("id=tq.Integer", "id=tq.Number", "id"),
-        ("id=tq.Integer", "id=tq.Bool", "id"),
-        ("id=tq.Integer", "id=tq.Date", "id"),
         ("id=tq.Integer", "id=tq.String | tq.Integer", "id"),
         (
             "id=tq.Integer",
-            "id=tq.product{tenant=tq.String,seq=tq.Integer}",
+            "id=tq.product{tenant=tq.String,seq=tq.product{x=tq.Integer}}",
             "id",
         ),
         (
@@ -501,7 +512,7 @@ fn invalid_histories_and_derived_declarations_have_local_diagnostics() {
             "revision",
         ),
         (
-            "n.A=tq.dimension(); n.B=tq.dimension(); n.C=tq.one_of{n.A,n.B}:current()",
+            "n.A=tq.dimension{key=tq.Integer}; n.B=tq.dimension{key=tq.Integer}; n.C=tq.one_of{n.A,n.B}:current()",
             "current",
         ),
     ] {
@@ -517,7 +528,8 @@ fn raw_id_is_invertible_on_known_keys_but_can_repeat_on_states() {
     let source = format!("{FAMILY}n.H=tq.one_of{{V,D}}; n.K=n.H.key:image()\n");
     let mut p = Project::new();
     for target in ["n.K", "n.H", "n.K"] {
-        let resolve = format!("{source}n.H.owner={target}.id:inverse(n.H.id)");
+        let key = if target == "n.H" { "n.H.key.id.key[1]" } else { "n.K.id.key[1]" };
+        let resolve = format!("{source}n.H.owner={key}:inverse(n.H.key.id.key[1])");
         p.write("schema.lua", Some(&resolve));
         if target == "n.H" {
             rejected(&mut p, "schema.lua", "invertible");
@@ -525,4 +537,47 @@ fn raw_id_is_invertible_on_known_keys_but_can_repeat_on_states() {
             accepted(&mut p);
         }
     }
+}
+
+#[test]
+fn a_present_latest_state_reads_its_metrics_without_a_missing_row() {
+    let mut p = Project::new();
+    p.write(
+        "shop.lua",
+        Some(
+            r#"
+local h = tq.namespace("history")
+local shop = tq.namespace("shop")
+local fields = tq.namespace("fields")
+tq.set_default_namespace(shop)
+tq.use(shop)
+local Profile = tq.history{id = tq.String, revision = tq.Integer}
+local V1, V2, Bad = Profile(1), Profile(2), Profile("error")
+h:with_fields_in(fields).Users = tq.one_of{V1, V2, Bad, Profile("deleted")}
+local H = h.Users:with_namespace(fields)
+H.version_code = H.version:coalesce(-1)
+shop.State = h.Users:known()
+local State = shop.State
+local row = State.latest:with_namespace(fields)
+-- Without a history `latest` is null, and so is everything read on it.
+State.anywhere = row.version_code
+State.revision_anywhere = row.revision
+-- Where `latest` is present it is a state of the history (semantics §4.4).
+State.code = State:case{{State.latest:is(), 0}, default = row.version_code}
+State.same = State:case{{State.latest:is_not(), row.version_code}, default = 0}
+State.last = State:case{{State.latest:is(), 0}, default = row.revision}
+return State
+"#,
+        ),
+    );
+    types(
+        &display(&mut p, "shop.lua"),
+        &[
+            ("anywhere", "-1 | -2 | 1 | 2 | Null"),
+            ("revision_anywhere", "Integer | Null"),
+            ("code", "-1 | -2 | 0 | 1 | 2"),
+            ("same", "-1 | -2 | 0 | 1 | 2"),
+            ("last", "Integer"),
+        ],
+    );
 }

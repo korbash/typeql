@@ -4,7 +4,7 @@
     "oracle": "manual",
     "columns": [
       {
-        "name": "id",
+        "name": "identifier",
         "nullable": false,
         "type": "Integer"
       },
@@ -16,7 +16,7 @@
     ],
     "metrics": {
       "reads": {
-        "inline:da3a60edefd9": 1
+        "inline:a5b8761592af": 1
       },
       "joins": 0,
       "grouping_sets": 0,
@@ -34,7 +34,7 @@
     "oracle": "manual",
     "columns": [
       {
-        "name": "id",
+        "name": "identifier",
         "nullable": false,
         "type": "Integer"
       },
@@ -46,7 +46,7 @@
     ],
     "metrics": {
       "reads": {
-        "inline:da3a60edefd9": 1
+        "inline:a5b8761592af": 1
       },
       "joins": 1,
       "grouping_sets": 0,
@@ -63,7 +63,7 @@
     "oracle": "manual",
     "columns": [
       {
-        "name": "id",
+        "name": "identifier",
         "nullable": false,
         "type": "Integer"
       },
@@ -75,7 +75,7 @@
     ],
     "metrics": {
       "reads": {
-        "inline:2e7b5792b078": 1
+        "inline:9b7d5f96375e": 1
       },
       "joins": 0,
       "grouping_sets": 0,
@@ -102,7 +102,7 @@
     "oracle": "manual",
     "columns": [
       {
-        "name": "id",
+        "name": "identifier",
         "nullable": false,
         "type": "Integer"
       },
@@ -114,7 +114,7 @@
     ],
     "metrics": {
       "reads": {
-        "inline:da3a60edefd9": 1
+        "inline:a5b8761592af": 1
       },
       "joins": 0,
       "grouping_sets": 0,
@@ -137,7 +137,7 @@
     "oracle": "manual",
     "columns": [
       {
-        "name": "id",
+        "name": "identifier",
         "nullable": false,
         "type": "Integer"
       },
@@ -149,7 +149,7 @@
     ],
     "metrics": {
       "reads": {
-        "inline:da3a60edefd9": 1
+        "inline:a5b8761592af": 1
       },
       "joins": 1,
       "grouping_sets": 0,

@@ -5,14 +5,14 @@ tq.use(s)
 tq.set_default_namespace(s)
 local base = tq.use("probe_support").build(s, dwh)
 local O = tq.file_namespace("output")
-s.E = tq.dimension()
+s.E = tq.dimension{key = tq.Integer}
 local e = s.E:with_namespace(s)
-e:declare("id", tq.Integer, {inverse = true})
+
 e:declare("amount", tq.Number | nil)
 e:declare("label", tq.String | nil)
 e:declare("flag", tq.Bool | nil)
 local t = s.E:materialized_as{database = "db", table = "E"}
-t.ID = e.id; t.TENTHS = (e.amount * 10):with_inverse(function(v) return v / 10 end); t.LABEL = e.label; t.FLAG = tq.unused
+t.ID = e.id.key[1]; t.TENTHS = (e.amount * 10):with_inverse(function(v) return v / 10 end); t.LABEL = e.label; t.FLAG = tq.unused
 dwh.E = t
 e:require_storage{from = {dwh.E}}
 return s.E

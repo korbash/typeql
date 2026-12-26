@@ -41,7 +41,7 @@ n[6] = n[2]:sum{by = p.g}:at(p.g)
 n[7] = (p.y * 2)
 n[8] = n[7]:eq(p.y)
 n[9] = n[4]:choose(n[6], n[6])
-n[10] = p.y:lag{partition_by = p.g, order_by = p.id}
+n[10] = p.y:lag{partition_by = p.g, order_by = p.id.key[1]}
 n[11] = n[7]:coalesce(n[9], 0)
 n[12] = n[6]:gt(3)
 n[13] = n[10]:gt(-1)

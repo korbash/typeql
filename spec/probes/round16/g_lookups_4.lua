@@ -1,4 +1,4 @@
 
-local f = tq.use("probe_u16").build({{tag = "i", kind = "int", table = "T_INT"}, {tag = "j", kind = "int", table = "T_INT2"}, {tag = "k", kind = "int", table = "T_INT3"}, {tag = "p", kind = "pair", table = "T_PAIR"}})
+local f = tq.use("probe_u16").build({{tag = "i", kind = "int", table = "T_INT"}, {tag = "j", kind = "int", table = "T_INT2"}, {tag = "k", kind = "int", table = "T_INT3"}})
 local p = f.probe
 return f.show{v00 = f.fact("i", p.n + 0).value, v01 = f.fact("j", p.n + 1).value, v02 = f.fact("k", p.n + 2).value, v03 = f.fact("i", p.n + 3).value}

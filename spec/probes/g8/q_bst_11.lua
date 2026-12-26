@@ -35,7 +35,7 @@ local J1, J2, J3, D0 = day("2026-01-01"), day("2026-01-02"), day("2026-01-03"), 
 n[1] = P:case{{p.c, p.x}, default = p.y}
 n[2] = P:case{{p.b, q2}}:max{by = p.g}:at(p.g)
 n[3] = p.x:eq(p.y)
-n[4] = n[1]:lag{partition_by = p.g, order_by = p.id}
+n[4] = n[1]:lag{partition_by = p.g, order_by = p.id.key[1]}
 n[5] = p.b:choose(q2, q)
 n[6] = p.e:choose(n[3], p.b)
 n[7] = (n[4] * 3)

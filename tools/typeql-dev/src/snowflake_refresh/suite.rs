@@ -18,7 +18,6 @@ type Rows = Vec<Vec<Option<String>>>;
 
 pub struct Backend {
     pub query: fn(&str) -> std::result::Result<Rows, String>,
-    pub hash_sql: fn(&str, u64, &str) -> std::result::Result<String, String>,
     pub carrier: fn(&str) -> Option<&'static str>,
 }
 
@@ -56,10 +55,8 @@ pub fn run(backend: Backend, nonce: &str) -> Result<()> {
             schema: active,
             tables: vec![
                 "_TQ_RUNS".into(),
-                "_TQ_APPROVALS".into(),
                 "BATCHES".into(),
                 "_TQ_DRAFTS".into(),
-                "SCHEMAS".into(),
             ],
         };
         return suite.execute(tail);
@@ -206,7 +203,7 @@ impl Suite {
         let output = command.output()?;
         if output.status.code() != Some(status) {
             let report: Value = serde_json::from_slice(&output.stdout).unwrap_or_default();
-            for action in ["unavailable", "migration_required", "full_required", "stop"] {
+            for action in ["unavailable", "migration_required", "full_required"] {
                 if report["plan"]["action"] == action {
                     eprintln!("R9 FAIL {action}");
                 }
@@ -236,9 +233,8 @@ impl Suite {
 enum Rejection {
     Registry,
     Lag,
-    Stop,
     BeforeCommit,
-    RevisionConflict,
+    Check,
     Dialect,
     Scope,
     TamperedValue,
@@ -267,7 +263,6 @@ impl Rejection {
                             .any(|d| d.as_str().is_some_and(|s| s.contains("exceeds max_lag")))
                     })
             }
-            Self::Stop => unpublished && plan["schema_changes"][0]["decision"] == "stop",
             Self::Registry => {
                 !writing
                     && (stderr.contains("registry: ")
@@ -276,7 +271,7 @@ impl Rejection {
             Self::BeforeCommit => {
                 writing && stderr.contains("Recovery failed") && stderr.contains("no committed run")
             }
-            Self::RevisionConflict => writing && stderr.contains("check: "),
+            Self::Check => writing && stderr.contains("check: "),
             Self::Dialect => {
                 stderr.contains("Snowflake dialect required")
                     || stderr.contains("wrong release dialect")

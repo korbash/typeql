@@ -5,19 +5,17 @@ local shop = tq.namespace("shop")
 tq.use(shop)
 tq.set_default_namespace(shop)
 local dwh = tq.namespace("dwh")
-shop.User = tq.dimension()
+shop.User = tq.dimension{key=tq.Integer}
 local User = shop.User
-User:declare("id", tq.Integer, {inverse = true})
 User:declare("alternate", tq.Integer, {inverse = true})
 User:declare("token", tq.Integer, {inverse = true})
 User:declare("country", tq.String)
-shop.Deal = tq.dimension()
+shop.Deal = tq.dimension{key=tq.Integer}
 local Deal = shop.Deal
-Deal:declare("id", tq.Integer, {inverse = true})
 Deal:declare("buyer", User | nil)
 local d = Deal:materialized_as{database = "dwh", table = "DEALS"}
-d.ID = Deal.id
-d.BUYER_ID = Deal.buyer.id
+d.ID = Deal.id.key[1]
+d.BUYER_ID = Deal.buyer.id.key[1]
 d.ALT_ID = Deal.buyer.alternate
 d.TOKEN = Deal.buyer.token
 dwh.DEALS = d
@@ -51,11 +49,11 @@ fn buyer_lookup_tracks_changes_to_the_user_keys_alone() {
     .unwrap();
 
     for (bindings, column, offset) in [
-        ("u.KEY = User.id", "BUYER_ID", 10),
+        ("u.KEY = User.id.key[1]", "BUYER_ID", 10),
         ("u.KEY = User.alternate", "ALT_ID", 20),
         ("", "", 0),
         ("u.KEY = User.token", "TOKEN", 30),
-        ("u.KEY = User.token\nu.OTHER = User.id", "TOKEN", 30),
+        ("u.KEY = User.token\nu.OTHER = User.id.key[1]", "TOKEN", 30),
     ] {
         let source = USERS.replace("-- keys", bindings);
         project.write(
@@ -110,7 +108,7 @@ fn buyer_lookup_tracks_changes_to_the_user_keys_alone() {
             }
             let mut statement = db.prepare(&sql(&plan)).unwrap();
             let mut rows: Vec<(i64, Option<String>)> = statement
-                .query_map([], |r| Ok((r.get("id")?, r.get("country")?)))
+                .query_map([], |r| Ok((r.get("identifier")?, r.get("country")?)))
                 .unwrap()
                 .collect::<Result<Vec<_>, _>>()
                 .unwrap();

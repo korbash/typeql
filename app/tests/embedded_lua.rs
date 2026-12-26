@@ -101,7 +101,7 @@ local first,second=tq.namespace('first'),tq.namespace('second')
 assert(first~=second,'independent namespace declarations must remain distinct')
 tq.use('first',{prefix='first_'});tq.use('second',{prefix='second_'})
 for _,ns in ipairs{first,second} do
- ns.Row=tq.dimension();local Row=ns.Row:with_namespace(ns);Row:declare('text',tq.String)
+ ns.Row=tq.dimension{key=tq.Integer};local Row=ns.Row:with_namespace(ns);Row:declare('text',tq.String)
  Row.upper=Row.text:upper()
 end
 io.write('script-errors-ready\n')
@@ -115,7 +115,7 @@ io.write('script-errors-ready\n')
     assert_eq!(output.stdout, b"script-errors-ready\n");
     fs::write(
         fixture.0.join("project.lua"),
-        "local ns=tq.namespace('first');ns.Row=tq.dimension();ns.Row:with_namespace(ns):declare('text',tq.String);tq.use(ns);local value=ns.Row.text.missing;return true",
+        "local ns=tq.namespace('first');ns.Row=tq.dimension{key=tq.Integer};ns.Row:with_namespace(ns):declare('text',tq.String);tq.use(ns);local value=ns.Row.text.missing;return true",
     )
     .unwrap();
     let failed = Command::new(env!("CARGO_BIN_EXE_typeql-lsp"))
@@ -212,7 +212,7 @@ for _,v in ipairs(invalid) do
 end
 for _,request in ipairs({
  {operation='storage',method='module_get',name='transport_probe',path=path,extra='unexpected'},
- {operation='storage',method='input_versions',extra='unexpected'},
+ {operation='storage',method='stats',extra='unexpected'},
  {operation='module_graph',method='append',records=J.array(),extra='unexpected'},
  {operation='storage',method='module_callable',key={module='missing',selector='absent',extra='unexpected'}},
 }) do
@@ -492,7 +492,7 @@ local function relative(text)
   return text
 end
 local ns=tq.namespace('forged')
-ns.Row=tq.dimension()
+ns.Row=tq.dimension{key=tq.Integer}
 declarations.flush()
 local other=root..'/other.lua'
 for _,record in ipairs{

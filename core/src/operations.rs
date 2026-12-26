@@ -127,7 +127,7 @@ const GROUPS: &[(&str, bool, &[&str])] = &[
     (
         "typeql.aggregate_any",
         false,
-        &[Method::Count.name(), Method::Uniq.name()],
+        &[Method::Count.name(), Method::Uniq.name(), Method::First.name()],
     ),
     (
         "typeql.aggregate_number",
@@ -146,7 +146,7 @@ const GROUPS: &[(&str, bool, &[&str])] = &[
         false,
         &[Method::Lag.name(), Method::RowNumber.name()],
     ),
-    ("typeql.record", false, &[Method::Count.name()]),
+    ("typeql.record", false, &[Method::Count.name(), Method::First.name()]),
     ("typeql.row_transform", false, &[Method::Filter.name()]),
 ];
 pub(crate) struct Methods<'a> {
@@ -202,7 +202,7 @@ impl Methods<'_> {
         // A slice can select its latest states, but only the complete
         // history can bind the incoming stream of all versions and deletions.
         let history: &[Method] = match self.history {
-            Some(HistoryKind::History) => &[Changes, Current],
+            Some(HistoryKind::History) => &[Changes, Current, Known],
             Some(HistoryKind::Filtered) => &[Current],
             _ => &[],
         };
@@ -358,6 +358,7 @@ pub(crate) enum Evaluation {
     Parameter,
     Apply,
     Lookup,
+    Identity,
     Window,
     Top,
     Case,
@@ -493,6 +494,7 @@ macro_rules! builtins {
         pub(crate) enum Method { $(#[serde(rename = $name)] $method,)* }
         impl Method {
             pub(crate) fn from_name(name: &str) -> Option<Self> {
+                if name == "id" || name.starts_with('@') { return None; }
                 match name {
                     $($name => Some(Self::$method),)*
                     _ => None,
@@ -618,7 +620,15 @@ builtins! {
         Diff => "diff", Basic(Special), None;
         InSeconds => "in_seconds", Basic(Special), None;
         InMonths => "in_months", Basic(Special), None;
+        Known => "known", Evaluation::Construction, Some(("dimension", 1, 1)), Construction::adapter(ResultKind::Dimension);
         Current => "current", Evaluation::Construction, Some(("dimension", 1, 1)), Construction::adapter(ResultKind::Dimension);
+        Guarantee => "guarantee", Evaluation::Construction, Some(("metric", 2, 2));
+        Id => "id", Evaluation::Identity, None;
+        IdType => "@id.type", Evaluation::Identity, None;
+        KeyTuple => "@id.key", Evaluation::Identity, None;
+        KeyPick => "@id.pick", Evaluation::Identity, None;
+        KeyOrEmpty => "@id.optional", Evaluation::Identity, None;
+        First => "first", Evaluation::Aggregate, None;
     }
     scalar {
         Round => "round", "Number", 1, 2, ScalarOp::Function;
@@ -706,6 +716,7 @@ fn dimension_completions_offer_defined_and_exclude_removed_methods() {
         .chain(&common)
         .map(|method| method.name.as_str())
         .collect();
+    assert!(!names.contains(&"id"), "id is a reserved field in {names:?}");
     assert!(names.contains(&"defined"), "missing defined in {names:?}");
     assert!(!names.contains(&"changes"), "unexpected changes in {names:?}");
     assert!(

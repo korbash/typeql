@@ -32,16 +32,18 @@ impl Planner<'_> {
                 };
                 let layout = self.selection_layout(&dtype.result)?;
                 let mut translated = self.expr_as(formula, &plan.expression, rows, None, layout)?;
-                // The row inverse is evaluated on the nullable carrier before
-                // the selected rows can rely on the column's declaration.
-                // Keep this widening local to the raw implementation cell.
+                // A physical column is NULL exactly where its type admits
+                // NULL: the row condition reads the nullable carrier, the
+                // facts it keeps read the promised type. Rows of an optional
+                // join stay nullable. Keep this local to the raw column cell.
                 if matches!(formula.operation, crate::storage::cell_operation::Operation::ImplementationColumn(_))
-                    && plan.properties.nullable
-                    && !translated.sql.nullable()
                     && translated.sql.physical() != PhysicalType::Variant
                 {
-                    let ty = translated.sql.physical();
-                    translated.sql = translated.sql.typed_nullable(ty, true);
+                    let null = crate::semantic_plan::Type::builtin(crate::semantic_plan::identity::BuiltinKind::Null);
+                    let nullable = !dtype.result.disjoint(&null)? || self.rows(rows).optional;
+                    if nullable != translated.sql.nullable() {
+                        translated.sql = translated.sql.with_nullable(nullable);
+                    }
                 }
                 self.with_layout(translated, &dtype.result)
             }
@@ -123,6 +125,15 @@ impl Planner<'_> {
         if matches!(value.value, Plan::Set { .. }) {
             return self.fact(cell, rows);
         }
+        if matches!(formula.operation, crate::storage::cell_operation::Operation::KnownReference) {
+            let Some(crate::storage::CellInput::Cell(raw)) = formula.inputs.first() else {
+                return defect("missing primary reference key");
+            };
+            let Some(target) = self.declared_value_type(id)? else {
+                return defect("missing primary reference type");
+            };
+            return Ok(self.cell(raw, rows)?.as_fact(super::stored::nominal_domain(&target)?, None));
+        }
         // The value of a slot is its expression over the read, carried in the
         // physical type of its formula: the logical type never depends on
         // the physical one (semantics §5.3).
@@ -160,9 +171,10 @@ impl Planner<'_> {
                     input: super::scope::StageInput::grouped_cell(id, self.fetch())?,
                     level: self.aggregate_depth(id)?,
                 };
-                own_stage = self.rows(rows).stage.is_some_and(|stage| {
-                    self.stage_indices.get(&key) == Some(&stage)
-                });
+                own_stage = !matches!(&plan.expression, Expr::Node(node) if matches!(node.kind, ExpressionKind::First { .. }))
+                    && self.rows(rows).stage.is_some_and(|stage| {
+                        self.stage_indices.get(&key) == Some(&stage)
+                    });
                 if !own_stage {
                     if let Some(stored) = self.stored_read(id, rows)? {
                         return Ok(stored);
@@ -321,6 +333,65 @@ impl Planner<'_> {
         Ok(self.choice(vec![(holds, value)], Value::null()))
     }
 
+    /// A common inverse tells us which row to fetch. Its value is a
+    /// canonical local key only for an actual projection of that key.
+    /// Recover the nominal base from a stored, exhaustive rule-6 CASE on
+    /// this same fact. Never infer the base from the number or its range.
+    fn union_identity(
+        &mut self,
+        binding: &super::scope::RecoveredBinding,
+        field: &str,
+        dtype: &Type,
+        local: &Value,
+        rows: RowsId,
+    ) -> Result<Option<Value>> {
+        use crate::semantic_plan::{domains::Domain, subject::member_receiver};
+        use crate::storage::cell_operation::Operation;
+        let Some(roots) = dtype.nominal_roots().filter(|roots| roots.len() > 1) else {
+            return Ok(None);
+        };
+        let recovery = &binding.record.recovery;
+        let selection = recovery.target_selection.cell(self.store)?;
+        let columns = crate::storage::bindings::columns(self.store, &selection)?;
+        let Some((_, column)) = columns.iter().find(|(name, _)| name == field) else {
+            return Ok(None);
+        };
+        let key = crate::semantic_plan::values::stored_key(*column, self.fetch())?;
+        let key = self.fetch().cell(&key)?;
+        if !matches!(&key.formula.operation, Operation::PiecewiseMember(m)
+            if matches!(m.name.as_deref(), Some("@key[1]" | "@key.whole")))
+        {
+            return Ok(None);
+        }
+        let Some(receiver) = member_receiver(&key.formula) else { return Ok(None) };
+        // A saved alias and the selected recovery may have distinct
+        // addresses. Prove coverage in both directions on the logical sets.
+        let target = recovery.target.cell(self.store)?;
+        let Some(domain) = Domain::dimension_cell(&target, self.fetch())? else { return Ok(None) };
+        let Some(key_domain) = Domain::dimension_cell(receiver, self.fetch())? else { return Ok(None) };
+        if !domain.equivalent(&key_domain)? {
+            return Ok(None);
+        }
+        for entry in &recovery.stored {
+            if entry.read != Some(binding.read.index()) {
+                continue;
+            }
+            let Some(slot) = &entry.cell else { continue };
+            let Some(cases) = crate::recoverability::nominal_discriminator(
+                entry.formula, &domain, &roots, self.fetch(),
+            )? else { continue };
+            let tag = self.decode(&slot.cell(self.store)?, rows)?;
+            let mut arms = Vec::new();
+            for (base, literal) in cases {
+                let test = self.equal_values(tag.clone(), Value::plain(crate::sql::literal(&literal)?), false)?;
+                arms.push((test, local.clone().as_fact(Some(base), Some(rows))));
+            }
+            let fact = self.choice(arms, Value::null());
+            return Ok(Some(fact.with_common_row(rows, local.sql.clone())));
+        }
+        Ok(None)
+    }
+
     /// The current fact of the population `key` bound to the rows: the value
     /// of its identifying property, or the value of a fact of an image.
     pub(super) fn fact_of(&mut self, key: &str, rows: RowsId) -> Result<Value> {
@@ -356,14 +427,14 @@ impl Planner<'_> {
                 Ok(fact)
             }
             Some(super::scope::Binding::Recovered(bound)) => {
-                let key = |planner: &mut Self, name: &str| {
+                let recipe = |planner: &mut Self, name: &str| {
                     planner.identity_recipe(&bound.record, bound.read.index(), name)
                 };
                 // A fact that is the value of its key: the tuple of its fields.
                 if !current.fact_value.is_empty() {
                     let mut projections = Vec::new();
                     for (path, field) in current.fact_value.clone() {
-                        let decoded = key(self, &field)?;
+                        let decoded = recipe(self, &field)?;
                         projections.push((path, self.decode(&decoded, rows)?));
                     }
                     let dtype = current.recovered_type.as_ref().ok_or_else(|| {
@@ -376,12 +447,39 @@ impl Planner<'_> {
                 let Some(identity) = current.identity.clone() else {
                     return defect("fact without an identity");
                 };
-                let decoded = key(self, &identity)?;
+                // The record's join key is a physical choice. If this
+                // base has a local key, read that property on the fact,
+                // joining its supplier if the current read lacks it.
+                if let Some(crate::semantic_plan::identity::BaseIdentity::Declared(root)) =
+                    &current.domain
+                {
+                    if let Some(metric) = self.store.cell_base_key(root)? {
+                        // No formula asked for this read, so the demand pass
+                        // cannot foresee it, while the search still compares
+                        // its suppliers. A formula that reads the key demands
+                        // it on its own.
+                        let misses = self.materialization_misses;
+                        let identity = self.cell(&metric, rows);
+                        self.materialization_misses = misses;
+                        return Ok(identity?
+                            .as_fact(current.domain.clone(), Some(rows))
+                            .from_part(current.part.as_deref()));
+                    }
+                }
+                let field = identity;
+                let decoded = recipe(self, &field)?;
                 let identity = self.decode(&decoded, rows)?;
                 // Facts of several bases (a recovered union) are their
                 // identities, each carrying its base.
-                if current.domain.is_none() && identity.tagged() {
-                    return Ok(identity);
+                if current.domain.is_none() {
+                    if identity.tagged() {
+                        return Ok(identity);
+                    }
+                    if let Some(dtype) = &current.recovered_type {
+                        if let Some(typed) = self.union_identity(&bound, &field, dtype, &identity, rows)? {
+                            return Ok(typed);
+                        }
+                    }
                 }
                 Ok(Value::fact(
                     identity.sql,
@@ -396,9 +494,26 @@ impl Planner<'_> {
         }
     }
 
+    /// A node on `rows`, by the rows each of its operands is read on
+    /// (`operands::reads`, the demand pass's owner too).
     fn node_value(&mut self, formula: &CellFormula, node: &Node, rows: RowsId) -> Result<Value> {
+        use super::operands::Reads;
+        Ok(match super::operands::reads(node) {
+            Reads::Pointwise(_) => return self.pointwise(formula, node, rows),
+            Reads::Field { plan, name } => return self.field(formula, plan, name, rows),
+            Reads::Measure { name, metric, .. } => Value::plain(self.aggregated(formula, node, name, metric, rows)?),
+            Reads::First { .. } => return defect("ordered selection outside its group"),
+            Reads::Top { .. } => self.top(formula, node, rows)?,
+            Reads::Window { .. } => self.windowed(formula, node, rows)?,
+            Reads::InQuery { probe, candidate, candidates } => {
+                Value::plain(self.in_query(formula, probe, candidate, candidates, rows)?)
+            }
+        })
+    }
+
+    /// A node whose operands are all read on `rows`.
+    fn pointwise(&mut self, formula: &CellFormula, node: &Node, rows: RowsId) -> Result<Value> {
         Ok(match &node.kind {
-            ExpressionKind::Field { plan, name } => return self.field(formula, plan, name, rows),
             ExpressionKind::Null {} => Value::null(),
             ExpressionKind::Unit {} => Value::unit(),
             ExpressionKind::Literal { value: literal } => {
@@ -507,6 +622,14 @@ impl Planner<'_> {
                 true,
             )),
             ExpressionKind::Call { name, arguments } => {
+                if name == "typeql_id_type" {
+                    let [Expr::Input(id)] = arguments.as_slice() else {
+                        return defect("system type needs one typed input");
+                    };
+                    let shape = self.declared_value_type(id)?.ok_or_else(|| crate::CoreError::Internal("missing system ID type".into()))?;
+                    let value = self.expr(formula, &arguments[0], rows)?;
+                    return self.identity_type(value, &shape).map(Value::plain);
+                }
                 if let Some(field) = &node.meta.product_field {
                     // A role of a product value: the component of a tuple
                     // built here, otherwise the field of its layout.
@@ -535,7 +658,7 @@ impl Planner<'_> {
                     )) = &shape
                     {
                         if !matches!(operand.shape, Access::Plain) {
-                            return Ok(Value::plain(self.of_base(&operand, base)));
+                            return Ok(Value::plain(self.of_base(&operand, base)?));
                         }
                     }
                     let operand = self.tag(&operand);
@@ -619,11 +742,6 @@ impl Planner<'_> {
                     std::iter::once(probe).chain(values),
                 ))
             }
-            ExpressionKind::InQuery {
-                value: probe,
-                candidate,
-                candidate_source,
-            } => Value::plain(self.in_query(formula, probe, candidate, candidate_source, rows)?),
             ExpressionKind::RangeContains {
                 value: operand,
                 parameter: range,
@@ -671,11 +789,12 @@ impl Planner<'_> {
                     ],
                 ))
             }
-            ExpressionKind::Aggregate { name, metric, .. } => {
-                Value::plain(self.aggregated(formula, node, *name, metric, rows)?)
-            }
-            ExpressionKind::Top { .. } => self.top(formula, node, rows)?,
-            ExpressionKind::Window { .. } => self.windowed(formula, node, rows)?,
+            ExpressionKind::Field { .. }
+            | ExpressionKind::Aggregate { .. }
+            | ExpressionKind::First { .. }
+            | ExpressionKind::Top { .. }
+            | ExpressionKind::Window { .. }
+            | ExpressionKind::InQuery { .. } => return defect("a node read on other rows translated pointwise"),
         })
     }
 
@@ -706,6 +825,12 @@ impl Planner<'_> {
             let selected = self.branch_premise(remaining, &branch.when, true)?;
             if self.rows(selected).impossible { continue; }
             let mut when = self.sql(formula, &branch.when, remaining)?;
+            // A nominal test may become false only after the current read
+            // supplies the fact's concrete base. A disjoint branch has no
+            // property binding on these rows and must not request one.
+            if when.constant_bool() == Some(false) {
+                continue;
+            }
             if when.has_fallible_lookup() {
                 for (earlier, _) in &arms[planned_tests..] {
                     prefix = Some(guard::reject(prefix, earlier));

@@ -8,10 +8,10 @@
 use crate::formula::Operator;
 use crate::semantic_plan::{
     domains::Domain,
-    subject::{cells, member_inputs},
+    subject::{cells, image_projection, member_inputs},
     identity::BuiltinKind,
     values::{Completed, StaticType, Value},
-    Expr, Type,
+    Type,
 };
 use crate::storage::{
     cell_operation::{Datum, Method, Operation},
@@ -42,6 +42,8 @@ pub(crate) enum InvertibilityRule {
     Explicit,
     /// A tuple covering the original image fact by its projections.
     ImageProjections,
+    /// ID on a population, including the null fact.
+    SystemIdentity,
 }
 
 /// A proof that a metric is total and injective on its exact domain.
@@ -58,56 +60,6 @@ impl Invertibility {
     }
 }
 
-/// The fact dimension and role path followed by a structural projection.
-/// Keep the original root while following nested projections, even when
-/// a named read goes through the prepared fields of an image.
-pub(crate) fn fact_projection(
-    mut cell: CellId,
-    fetch: &mut dyn crate::storage::ReadCells,
-) -> Result<Option<(CellId, Vec<String>)>> {
-    let mut reversed = Vec::new();
-    loop {
-        let (formula, value) = fetch.read(&cell)?;
-        if matches!(value.value, Value::Set { .. }) {
-            reversed.reverse();
-            return Ok(Some((cell, reversed)));
-        }
-        let Value::Metric(plan) = value.value else { return Ok(None); };
-        cell = match (&formula.operation, plan.expression) {
-            (Operation::PreparedProjection(path), _) => {
-                reversed.extend(path.iter().rev().cloned());
-                let Some(CellInput::Cell(receiver)) = formula.inputs.first() else {
-                    return Ok(None);
-                };
-                *receiver
-            }
-            (Operation::Member(member), _) if member.projection => {
-                let (Some(role), Some(CellInput::Cell(receiver))) =
-                    (&member.name, formula.inputs.first())
-                else {
-                    return Ok(None);
-                };
-                reversed.push(role.clone());
-                *receiver
-            }
-            (Operation::Member(_), Expr::Apply { function, receiver })
-                if matches!(fetch.read(&receiver)?.1.value, Value::Set { .. }) => function,
-            (Operation::NamedValue { .. }, Expr::Input(input)) => input,
-            _ => return Ok(None),
-        };
-    }
-}
-
-fn image_projection(
-    cell: CellId,
-    fetch: &mut dyn crate::storage::ReadCells,
-) -> Result<Option<(Domain, Vec<String>)>> {
-    let Some((root, path)) = fact_projection(cell, fetch)? else { return Ok(None); };
-    let Some(image) = Domain::dimension_cell(&root, fetch)? else { return Ok(None); };
-    let Some(domain) = Domain::metric_cell(&cell, fetch)? else { return Ok(None); };
-    Ok((image.is_image() && domain.equivalent(&image)?).then_some((domain, path)))
-}
-
 /// The direct projections cover the tuple's source image. The product
 /// evaluator has already checked that all nonconstant components share
 /// one source. Component nulls are values of the image fact.
@@ -122,7 +74,7 @@ pub(crate) fn image_projection_tuple(
         let Some(input) = field.value.input().and_then(|index| inputs.get(index)) else {
             continue;
         };
-        let Some((domain, path)) = image_projection(*input, fetch)? else {
+        let Some((_, domain, path)) = image_projection(*input, fetch)? else {
             continue;
         };
         if let Some(image) = &image {
@@ -176,13 +128,13 @@ fn proof_for(
     let complete = depth + cell.result.depth as usize <= crate::semantic_plan::depth::MAX_FORMULA_DEPTH;
     if complete {
         if let Some(proof) = cell.inverse.get() {
-            return Ok(proof.clone());
+            return Ok(proof.as_deref().cloned());
         }
     }
     crate::interrupt::check()?;
     let proof = prove(metric, cell, fetch, depth)?;
     if complete {
-        let _ = cell.inverse.set(proof.clone());
+        let _ = cell.inverse.set(proof.clone().map(std::sync::Arc::new));
     }
     Ok(proof)
 }
@@ -220,6 +172,17 @@ fn prove(
     let inputs = cells(formula);
     let nested = |cell: &CellId, fetch: &mut Fetch| invertibility_at(cell, fetch, depth + 1);
     Ok(match &formula.operation {
+        Operation::Call { method: Method::Id | Method::KeyTuple, .. } if plan.unique => {
+            let Some(receiver) = inputs.first() else { return Ok(None); };
+            match fetch.read(receiver)?.1.value {
+                Value::Set { .. } => Some(Invertibility::new(
+                    InvertibilityRule::SystemIdentity, im::Vector::new(),
+                )),
+                Value::Metric(_) => nested(receiver, fetch)?
+                    .map(|proof| Invertibility::new(InvertibilityRule::Composition, proof.premises)),
+                _ => None,
+            }
+        }
         // A published formula restricts its body to the declared domain.
         Operation::Formula { unique: false } => match inputs.get(1) {
             Some(body) => nested(body, fetch)?
@@ -314,7 +277,7 @@ pub(crate) enum InverseStep {
 }
 
 pub(crate) fn inverse_step(cell: &crate::storage::GraphCell, fetch: &mut Fetch) -> Result<InverseStep> {
-    if let Some(step) = cell.inverse_step.get() {
+    if let Some(step) = cell.queries().inverse_step.get() {
         return Ok(step.clone());
     }
     let step = match cell.formula.operation {
@@ -324,7 +287,7 @@ pub(crate) fn inverse_step(cell: &crate::storage::GraphCell, fetch: &mut Fetch) 
             .map_or(InverseStep::None, InverseStep::Explicit),
         _ => InverseStep::None,
     };
-    let _ = cell.inverse_step.set(step.clone());
+    let _ = cell.queries().inverse_step.set(step.clone());
     Ok(step)
 }
 
@@ -493,7 +456,7 @@ pub(crate) fn metric_leaves(cell: &CellId, fetch: &mut Fetch) -> Result<MetricLe
 
 fn leaves(cell: &CellId, entry: &crate::storage::GraphCell, fetch: &mut Fetch) -> Result<MetricLeaves> {
     use MetricLeaves::{None, One, Several};
-    if let Some(result) = entry.metric_leaves.get() {
+    if let Some(result) = entry.queries().metric_leaves.get() {
         return Ok(*result);
     }
     let mut result = None;
@@ -514,7 +477,7 @@ fn leaves(cell: &CellId, entry: &crate::storage::GraphCell, fetch: &mut Fetch) -
             }
         }
     }
-    let _ = entry.metric_leaves.set(result);
+    let _ = entry.queries().metric_leaves.set(result);
     Ok(result)
 }
 

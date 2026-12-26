@@ -10,6 +10,7 @@ mod handle_lifetime;
 mod history;
 mod projections;
 mod quick_evaluation;
+mod restored_providers;
 mod returned_views;
 mod revision_consistency;
 
@@ -728,7 +729,7 @@ fn ambiguous_member_uses_the_selected_declarations_and_imports_after_repair() {
     let source = r#"local raw = tq.namespace('raw')
 local left = tq.use('left')
 local right = tq.use('right', {rename = {cost = 'amount'}})
-raw.Row = tq.dimension()
+raw.Row = tq.dimension{key=tq.Integer}
 raw.Row:with_namespace(left):declare('amount', tq.Number)
 raw.Row:with_namespace(right):declare('cost', tq.Number)
 local value = raw.Row.amount
@@ -908,13 +909,69 @@ fn discovery_order_keeps_identical_cells_names_and_diagnostics() {
 }
 
 #[test]
+fn image_role_distinguishes_the_projection_it_reads_from_its_own_name() {
+    let modules = [
+        "local D = n.Devices\nn.Groups = tq.tuple{number = D.number, y = D.number}:image()",
+        "local R = n.Visible\nlocal result = R.device:image{'number'}\nn.Devices = result",
+        "n.Visible = tq.dimension{key = tq.String}\nn.Visible:declare('device', tq.String)",
+    ]
+    .map(|body| {
+        format!("local n = tq.namespace('sensor')\ntq.use(n)\ntq.set_default_namespace(n)\n{body}")
+    });
+    // Both images publish number. The tuple projection under construction
+    // cannot supply its own scalar input, even while both domains are unknown.
+    for order in [
+        [0, 1, 2],
+        [0, 2, 1],
+        [1, 0, 2],
+        [1, 2, 0],
+        [2, 0, 1],
+        [2, 1, 0],
+    ] {
+        let mut project = Project::new();
+        for (i, index) in order.into_iter().enumerate() {
+            project.write(&format!("f{i}.lua"), Some(&modules[index]));
+        }
+        let report = project.model().rebuild(|| false).unwrap();
+        assert_eq!(report["errors"], json!([]), "{order:?}");
+        let projections = report["names"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|row| {
+                row[0] == "sensor"
+                    && row[1]
+                        .as_str()
+                        .is_some_and(|key| key.split('\0').next() == Some("number"))
+            })
+            .count();
+        assert_eq!(projections, 2, "{order:?}");
+        if order == [0, 1, 2] {
+            let mut late = Project::new();
+            late.write("f0.lua", Some(&modules[0]));
+            late.write("f1.lua", Some(&modules[1]));
+            let missing = late.model().rebuild(|| false).unwrap();
+            let errors = missing["errors"].as_array().unwrap();
+            assert!(!errors.is_empty());
+            assert!(errors
+                .iter()
+                .all(|error| error["message"] == "no namespace export sensor.Visible"));
+            late.write("f2.lua", Some(&modules[2]));
+            let repaired = late.model().rebuild(|| false).unwrap();
+            assert_eq!(repaired["attempt"]["modules_executed"], 1);
+            assert_eq!(repaired["errors"], json!([]));
+            assert_eq!(repaired["cells"], report["cells"]);
+        }
+    }
+}
+
+#[test]
 fn late_inputs_repair_prepared_projections_guarded_casts_and_catalogs() {
     let provider = r#"
 local ns = tq.namespace('late_inputs')
 ns.Kind = tq.Integer | tq.String
-ns.Row = tq.dimension()
+ns.Row = tq.dimension{key=tq.Integer}
 local row = ns.Row:with_namespace(ns)
-row:declare('id', tq.Integer, {inverse=true})
 row:declare('value', ns.Kind)
 "#;
     let consumer = r#"
@@ -925,7 +982,7 @@ ns.Materials = product.material:defined()
 local value = row.value
 row.converted = row:case{{value:is(tq.Integer), value:as_type(tq.Integer)}}
 local catalog = tq.catalog{schema=row, rows={{ID=1, VALUE='one'}}}
-catalog.ID = row.id
+catalog.ID = row.id.key[1]
 catalog.VALUE = row.value
 ns.Rows = catalog
 row:require_storage{from={ns.Rows}}
@@ -967,13 +1024,13 @@ fn cold_module_order_preserves_results_as_the_model_grows() {
                     format!(
                         r#"local ns = tq.namespace('order_work')
 tq.use(ns)
-ns.Row{i} = tq.dimension()
+ns.Row{i} = tq.dimension{{key=tq.Integer}}
 local row = ns.Row{i}
 local fields = row:with_namespace(ns)
-fields:declare('id{i}', tq.Integer, {{inverse=true}})
+fields.id{i} = fields.id.key[1]
 fields:declare('value{i}', tq.Integer)
 local rows = row:materialized_as{{database='fixture', table='rows{i}', key={{'ID'}}}}
-rows.ID = fields.id{i}
+rows.ID = fields.id.key[1]
 rows.VALUE = fields.value{i}
 ns.Rows{i} = rows
 row:require_storage{{from={{ns.Rows{i}}}}}

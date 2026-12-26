@@ -5,30 +5,30 @@ tq.use('OwnedTemporalConversions')
 describe('Built-in dimensions and temporal precision',function()
   it('constructs nullable windows and validates ordering',function()
     local ns=tq.namespace('OwnedWindows')
-    ns.Event=tq.dimension()
-    ns.Other=tq.dimension()
+    ns.Event=tq.dimension{key = tq.Integer}
+    ns.Other=tq.dimension{key = tq.Integer}
     local Event=ns.Event:with_namespace(ns)
     local Other=ns.Other:with_namespace(ns)
-    Event:declare('id',tq.Integer)
+    Event:declare('identifier',tq.Integer)
     Event:declare('at',tq.Time)
-    Other:declare('id',tq.Integer)
+    Other:declare('identifier',tq.Integer)
     local native=require('typeql.native')
     native.construction_scope(function()
-      return Event.maybe:row_number{order_by={Event.at,Event.id}},
-             Event.at:lag{order_by=Event.id,partition_by={Event.at},offset=2}
+      return Event.maybe:row_number{order_by={Event.at,Event.identifier}},
+             Event.at:lag{order_by=Event.identifier,partition_by={Event.at},offset=2}
     end)
-    expect.raises_exact('row_number requires order_by',function() return Event.id:row_number{} end)
-    expect.raises_exact('order_by expects a metric or a list of metrics, not named keys',function() return Event.id:row_number{order_by={first=Event.at}} end)
-    expect.raises_exact('row_number does not accept offset',function() return Event.id:row_number{order_by=Event.id,offset=2} end)
-    expect.raises_exact('row_number order_by must have the metric source',function() return Event.id:row_number{order_by=Other.id} end)
-    expect.raises_exact('lag partition_by must have the metric source',function() return Event.id:lag{order_by=Event.id,partition_by=Other.id} end)
-    for _,offset in ipairs{0,-1,1.5,'two',Event.id} do
-      expect.raises_exact('lag offset must be a positive integer',function() return Event.id:lag{order_by=Event.id,offset=offset} end)
+    expect.raises_exact('row_number requires order_by',function() return Event.identifier:row_number{} end)
+    expect.raises_exact('order_by expects a metric or a list of metrics, not named keys',function() return Event.identifier:row_number{order_by={first=Event.at}} end)
+    expect.raises_exact('row_number does not accept offset',function() return Event.identifier:row_number{order_by=Event.identifier,offset=2} end)
+    expect.raises_exact('row_number order_by must have the metric source',function() return Event.identifier:row_number{order_by=Other.identifier} end)
+    expect.raises_exact('lag partition_by must have the metric source',function() return Event.identifier:lag{order_by=Event.identifier,partition_by=Other.identifier} end)
+    for _,offset in ipairs{0,-1,1.5,'two',Event.identifier} do
+      expect.raises_exact('lag offset must be a positive integer',function() return Event.identifier:lag{order_by=Event.identifier,offset=offset} end)
     end
   end)
   it('constructs top category labels',function()
     local ns=tq.namespace('OwnedTopCategories')
-    ns.Reading=tq.dimension()
+    ns.Reading=tq.dimension{key = tq.Integer}
     local Reading=ns.Reading:with_namespace(ns)
     Reading:declare('category',tq.String | nil)
     Reading:declare('score',tq.Number | nil)
@@ -51,20 +51,20 @@ describe('Built-in dimensions and temporal precision',function()
 
   it('rejects timestamp arithmetic with a timestamp or number instead of a duration',function()
     local ns=tq.namespace('OwnedTemporalScalar')
-    ns.Event=tq.dimension()
-    ns.Event:with_namespace(ns):declare('id',tq.Integer)
+    ns.Event=tq.dimension{key = tq.Integer}
+    ns.Event:with_namespace(ns):declare('identifier',tq.Integer)
     ns.Event:with_namespace(ns):declare('at',tq.Time)
     local Event=ns.Event:with_namespace(ns)
     local event_time=Event.at
     local hour=event_time:to_hour()
     expect.raises_exact('a timestamp accepts a duration; timestamp + timestamp is undefined',function() return hour+hour end)
     expect.raises_exact('a timestamp accepts a duration; timestamp + timestamp is undefined',function() return hour+1 end)
-    expect.raises_exact('a timestamp accepts a duration; timestamp + timestamp is undefined',function() return hour+Event.id end)
+    expect.raises_exact('a timestamp accepts a duration; timestamp + timestamp is undefined',function() return hour+Event.identifier end)
   end)
 
   it('validates scalar temporal format and unit options',function()
     local ns=tq.namespace('OwnedTemporalConversions')
-    ns.Row=tq.dimension()
+    ns.Row=tq.dimension{key = tq.Integer}
     ns.Row:with_namespace(ns):declare('date_amount',tq.Number)
     ns.Row:with_namespace(ns):declare('date_at',tq.Time)
     local Row=ns.Row
@@ -74,7 +74,7 @@ describe('Built-in dimensions and temporal precision',function()
 
   it('checks temporal constructors and explicit casts',function()
     local ns=tq.file_namespace('typed_casts')
-    ns.Event=tq.dimension()
+    ns.Event=tq.dimension{key = tq.Integer}
     local Event=ns.Event:with_namespace(ns)
     Event:declare('at',tq.Time)
     local event_time=Event.at

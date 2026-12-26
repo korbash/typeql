@@ -22,6 +22,6 @@ local c4 = D:case{{d.ds:to_date():gt(tq.value(tq.Day, "2000-01-04")), tq.tuple(c
 local c5 = D:case{{d.ds:to_date():gt(tq.value(tq.Day, "2000-01-05")), tq.tuple(c4, 5)}}
 local c6 = D:case{{d.ds:to_date():gt(tq.value(tq.Day, "2000-01-06")), tq.tuple(c5, 6)}}
 local out = D:with_namespace(O)
-out.id = d.id
+out.identifier = d.id.key[1]
 out.c = D:case{{d.ok, c6}}
 return out

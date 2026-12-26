@@ -23,16 +23,16 @@ local shop=tq.namespace("shop")
 local dwh=tq.namespace("dwh")
 tq.use(shop)
 tq.set_default_namespace(shop)
-shop.Event=tq.dimension()
+shop.Event=tq.dimension{key=tq.Integer}
 local Event=shop.Event
-Event:declare("id",tq.Integer,{inverse=true})
+Event.identifier=Event.id.key[1]
 Event:declare("version",tq.Integer)
 Event:declare("buyer",tq.Integer)
 Event:declare("amount",tq.Number)
 local events=Event:materialized_as{
     database="dwh",table="EVENTS",max_lag=tq.minutes(20),
     refresh={mode="full"}}
-events.ID=Event.id
+events.ID=Event.id.key[1]
 events.VERSION=Event.version
 events.BUYER=Event.buyer
 events.AMOUNT=Event.amount
@@ -148,12 +148,11 @@ fn scope() -> AccessScope {
 fn release_attests_only_the_exact_reader_at_a_managed_address() {
     let source = format!(
         r#"{EVENTS}{TOTALS}
-shop.Row = tq.dimension()
+shop.Row = tq.dimension{{key=tq.Integer}}
 local Row = shop.Row
-Row:declare("id",tq.Integer,{{inverse=true}})
 Row:declare("score",tq.Number)
 local t = Row:materialized_as{{database="dwh",table="TOTALS",max_lag=tq.minutes(1)}}
-t.ID=Row.id
+t.ID=Row.id.key[1]
 t.TOTAL=Row.score
 dwh.ALIAS=t
 local Buyers = Row
@@ -213,7 +212,7 @@ fn filters_aliases_and_future_tables_before_search_including_the_release_lag() {
         assert!(issue.contains(token), "{issue}");
     }
     let private = Branch::new(&format!(
-        "{source}\nBuyers.mine=Buyers.total + 4\nshop.Unrelated=tq.dimension()"
+        "{source}\nBuyers.mine=Buyers.total + 4\nshop.Unrelated=tq.dimension{{key=tq.Integer}}"
     ));
     let personal = private.compile(&manifest, Some(60)).unwrap();
     assert!(personal["sql"].as_str().unwrap().contains("mine"));
@@ -361,11 +360,11 @@ async fn two_branches_execute_against_one_release_even_during_a_switch() {
     let old_app = app(&old);
     let current_app = app(&current);
     let (a, pin_a) = old_app
-        .compile_release(old.display(None), CancellationToken::new())
+        .compile_release(old.display(None), CancellationToken::new(), Arc::new(NoNetwork))
         .await
         .unwrap();
     let (b, pin_b) = current_app
-        .compile_release(current.display(Some(60)), CancellationToken::new())
+        .compile_release(current.display(Some(60)), CancellationToken::new(), Arc::new(NoNetwork))
         .await
         .unwrap();
     let sql = a["sql"].as_str().unwrap();
@@ -377,7 +376,7 @@ async fn two_branches_execute_against_one_release_even_during_a_switch() {
     let old_result = run(pin_a.unwrap(), a).await.unwrap();
     let new_result = run(pin_b.unwrap(), b).await.unwrap();
     let (c, pin_c) = old_app
-        .compile_release(old.display(None), CancellationToken::new())
+        .compile_release(old.display(None), CancellationToken::new(), Arc::new(NoNetwork))
         .await
         .unwrap();
     let next = run(pin_c.unwrap(), c).await.unwrap();
@@ -507,7 +506,7 @@ async fn only_execution_requires_a_release_and_an_explicit_external_input() {
     let entries: Vec<Value> = client.get(format!("{url}/explorer/catalog"))
         .header("x-typeql-token", &token)
         .send().await.unwrap().json().await.unwrap();
-    for (name, value) in [("id", json!("9007199254740993")), ("net", json!(14.0))] {
+    for (name, value) in [("identifier", json!("9007199254740993")), ("amount", json!(12.0)), ("net", json!(14.0))] {
         let entry = entries.iter().find(|e| e["saved"]["name"] == name).unwrap();
         assert_eq!(entry["receiver"], "shop.Event", "{entry}");
         let mut query = json!({"selector":{"saved":entry["saved"]},"parameters":{}});
@@ -612,11 +611,11 @@ local users = Buyers:materialized_as {
     database = "dwh", table = "USER_HISTORY",
     changes = {input = {database = "raw", table = "USERS"}},
 }
-users.id = Buyers.id
+users.id = Buyers.key.id.key[1]
 users.revision = Buyers.revision
 users.VERSION = Buyers.version
 users.GENERATION = Buyers.batch.generation
-users.BATCH_ID = Buyers.batch.id
+users.BATCH_ID = Buyers.batch.batch_id
 users.NAME = Buyers.name
 dwh.USER_HISTORY = users
 Buyers.changed = Buyers.batch.breaking

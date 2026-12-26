@@ -678,12 +678,12 @@ mod tests {
     fn registry_pins_complete_prefix_and_detects_gaps() {
         let db = Connection::open_in_memory().unwrap();
         db.execute_batch(
-            "CREATE TABLE BATCHES(source,batch_id,breaking,published_at,rows,content_hash,PRIMARY KEY(source,batch_id));
-            INSERT INTO BATCHES VALUES('raw.X',1,0,1,1,'a'),('raw.X',2,0,2,2,'b');",
+            "CREATE TABLE BATCHES(source,batch_id,breaking,published_at,rows,PRIMARY KEY(source,batch_id));
+            INSERT INTO BATCHES VALUES('raw.X',1,0,1,1),('raw.X',2,0,2,2);",
         )
         .unwrap();
         assert_eq!(boundaries(&db, "BATCHES").unwrap()["raw.X"], 2);
-        db.execute("INSERT INTO BATCHES VALUES('raw.X',4,0,4,1,'c')", [])
+        db.execute("INSERT INTO BATCHES VALUES('raw.X',4,0,4,1)", [])
             .unwrap();
         assert!(boundaries(&db, "BATCHES").is_err());
     }

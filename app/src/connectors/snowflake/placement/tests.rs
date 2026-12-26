@@ -20,6 +20,23 @@ fn named(id: &str) -> Db {
 }
 
 #[test]
+fn expansion_budget_counts_bytes_across_operands_and_trailing_sql() {
+    let limit = typeql_protocol::protocol::MAX_MESSAGE_BYTES;
+    let mut text = "x".repeat(limit - 2);
+    append(&mut text, "я").unwrap();
+    assert_eq!(text.len(), limit);
+    assert!(append(&mut text, " ").is_err());
+    assert_eq!(text.len(), limit);
+    let result = substitute(r#"SELECT 1 FROM "D"."T" t"#, |_| {
+        Ok(Some("x".repeat(limit - 14)))
+    });
+    assert!(result
+        .unwrap_err()
+        .to_string()
+        .contains("byte message limit"));
+}
+
+#[test]
 fn only_relation_paths_are_bound_and_receipts_keep_the_logical_sql() {
     let id = "e".repeat(32);
     let mut db = named(&id);

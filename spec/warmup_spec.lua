@@ -7,7 +7,7 @@ tq.use('WarmFailedFileScope')
 describe('Warmup caches',function()
   local function scoped_construction_errors()
     local ns=tq.namespace('WarmErrorScope')
-    ns.Row=tq.dimension()
+    ns.Row=tq.dimension{key = tq.Integer}
     ns.Row:with_namespace(ns):declare('text',tq.String)
     local Row=ns.Row
     expect.raises_exact('no metric missing_one',function() return Row.text.missing_one end)
@@ -28,15 +28,15 @@ describe('Warmup caches',function()
   it('records physical representations and one explicit inverse call',function()
     local native=require('typeql.native')
     local ns=tq.file_namespace('reverse_builder_item')
-    local dimension=tq.dimension()
+    local dimension=tq.dimension{key = tq.String}
     ns.Item=dimension
     local Item=dimension:with_namespace(ns)
-    Item:declare('id',tq.String,{inverse=true})
+    Item.identifier = Item.id.key[1]
     Item:declare('amount',tq.Number)
     local calls=0
     native.construction_scope(function()
       local source=dimension:materialized_as{database='fixture',table='reverse_builder'}
-      source.PUBLIC_ID=Item.id
+      source.PUBLIC_ID=Item.id.key[1]
       source.AMOUNT_TENTHS=(Item.amount/10):with_inverse(function(v)
         calls=calls+1
         return v*10
@@ -67,7 +67,7 @@ describe('Warmup caches',function()
   end)
   it('keeps failed namespace expressions separate from valid file bindings',function()
     local ns=tq.namespace('WarmFailedFileScope')
-    ns.CaptureRow=tq.dimension()
+    ns.CaptureRow=tq.dimension{key = tq.Integer}
     ns.CaptureRow:with_namespace(ns):declare('capture_text',tq.String)
     local text=ns.CaptureRow:with_namespace(ns).capture_text
     expect.raises_exact('no metric sub',function() return text.sub end)
@@ -82,8 +82,8 @@ describe('Warmup caches',function()
     records.flush()
     expect.transport({exchanges=0,notifications=1},function()
       local ns=tq.namespace('WarmSetSyntax')
-      ns.A=tq.dimension()
-      ns.B=tq.dimension()
+      ns.A=tq.dimension{key = tq.Integer}
+      ns.B=tq.dimension{key = tq.Integer}
       local A,B=ns.A,ns.B
       ns.Population=A|B
       local Population=ns.Population:with_namespace(ns)
@@ -98,7 +98,7 @@ describe('Warmup caches',function()
     local native=require('typeql.native')
     local records=require('typeql.runtime.declarations')
     local ns=tq.file_namespace('symbolic_formula')
-    local dimension=tq.dimension()
+    local dimension=tq.dimension{key = tq.Integer}
     ns.Row=dimension
     local Row=dimension:with_namespace(ns)
     Row:declare('amount',tq.Number)
@@ -115,7 +115,7 @@ describe('Warmup caches',function()
   it('executes repeated constructor calls without hiding duplicate exports',function()
     local ns=tq.namespace('RepeatedConstructor')
     local function constructor(name)
-      ns[name]=tq.dimension()
+      ns[name]=tq.dimension{key = tq.Integer}
       return ns[name]
     end
     constructor('Item')
@@ -129,7 +129,7 @@ describe('Warmup caches',function()
     expect.transport({exchanges=0,notifications=9},function()
       local ns=tq.namespace('TransportDeclarations')
       for i=1,100 do
-        ns['Row'..i]=tq.dimension()
+        ns['Row'..i]=tq.dimension{key = tq.Integer}
         local row=ns['Row'..i]:with_namespace(ns)
         row:declare('amount',tq.Number)
         row:declare('label',tq.String)
@@ -142,7 +142,7 @@ describe('Warmup caches',function()
     records.flush()
     expect.transport({exchanges=0},function()
       local ns=tq.namespace('WarmParent')
-      ns.Parent=tq.dimension()
+      ns.Parent=tq.dimension{key = tq.Integer}
       ns.Child=tq.dimension(ns.Parent)
       ns.Child:with_namespace(ns):declare('enabled',tq.Bool)
       records.flush()
@@ -151,7 +151,7 @@ describe('Warmup caches',function()
   it('constructs compound exports and their named fields without a semantic read',function()
     local records=require('typeql.runtime.declarations')
     local ns=tq.namespace('WarmDisplay')
-    ns.A=tq.dimension();ns.B=tq.dimension()
+    ns.A=tq.dimension{key = tq.Integer};ns.B=tq.dimension{key = tq.Integer}
     local A,B=ns.A,ns.B
     records.flush()
     expect.transport({exchanges=0},function()

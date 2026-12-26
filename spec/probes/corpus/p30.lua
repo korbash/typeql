@@ -6,11 +6,11 @@ tq.set_default_namespace(s)
 local W = tq.use("probe_world").build(s, dwh)
 local User, user, Bot, bot, Svc, svc, Deal, deal, ref = W.User, W.user, W.Bot, W.bot, W.Svc, W.svc, W.Deal, W.deal, W.ref
 local O = tq.file_namespace("output")
-s.NoStore = tq.dimension()
+s.NoStore = tq.dimension{key = tq.Integer}
 local ns = s.NoStore:with_namespace(s)
-ns:declare("id", tq.Integer, {inverse = true})
+
 ns:declare("v", tq.Integer)
 local out = Deal:with_namespace(O)
-out.id = deal.id
-out.dead = deal:case{{deal.id:lt(0), ns.id:inverse(deal.aid)}}
+out.identifier = deal.id.key[1]
+out.dead = deal:case{{deal.id.key[1]:lt(0), ns.id.key[1]:inverse(deal.aid)}}
 return out

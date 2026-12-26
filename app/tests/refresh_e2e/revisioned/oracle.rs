@@ -1,4 +1,4 @@
-//! Rebuild every cut from raw supplier tables. No plan, adapter SQL, managed
+//! Rebuild every cut from the raw supplier rows. No plan, adapter SQL, managed
 //! relations or previous expectations participate in choosing the winners.
 use super::{rows, Case};
 use rusqlite::{
@@ -25,23 +25,14 @@ impl Cut {
         let mut last = BTreeMap::new();
         let mut counts = BTreeMap::new();
         for batch in 1..=through {
-            let query = "SELECT version,input_table FROM SCHEMAS WHERE source='raw.DEALS'";
-            let manifest = rows(raw, query);
-            for entry in manifest {
-                let Integer(version) = entry[0] else {
-                    panic!("invalid part")
-                };
-                let rusqlite::types::Value::Text(table) = &entry[1] else {
-                    panic!("missing table")
-                };
-                let fields = if version == 0 {
-                    "NULL,NULL,NULL,NULL".into()
-                } else {
-                    format!("{version},BUYER_ID,AMOUNT,STATUS")
-                };
+            for (view, fields) in [
+                ("DEALS_DELETED", "NULL,NULL,NULL,NULL"),
+                ("DEALS_V1", "1,BUYER_ID,AMOUNT,STATUS"),
+                ("DEALS_V2", "2,BUYER_ID,AMOUNT,STATUS"),
+            ] {
                 for mut row in rows(
                     raw,
-                    &format!("SELECT id,revision,{fields} FROM {table} WHERE _batch_id={batch}"),
+                    &format!("SELECT id,revision,{fields} FROM {view} WHERE _batch_id={batch}"),
                 ) {
                     let [Integer(id), Integer(rev)] = row[..2] else {
                         panic!("invalid key")

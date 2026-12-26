@@ -48,7 +48,7 @@ n[13] = (n[3] + 2)
 n[14] = (n[2] - 1)
 n[15] = n[6]:or_(n[8])
 n[16] = (p.y + 1)
-n[17] = p.x:lag{partition_by = p.g, order_by = p.id}
+n[17] = p.x:lag{partition_by = p.g, order_by = p.id.key[1]}
 n[18] = P:case{{n[4], n[12]}, {n[5], n[12]}}
 local o = m.view(P:filter(n[8]))
 o.o1 = n[15]

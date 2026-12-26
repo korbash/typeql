@@ -12,6 +12,6 @@ local P, p = base("W", tq.Integer, {d = tq.String, ok = tq.Bool, g = tq.Integer}
 })
 local d = p.d:to_date()
 local out = P:with_namespace(tq.file_namespace("output"))
-out.id = p.id
-out.w = p.ok:choose(d:lag{partition_by = p.g, order_by = p.id}, nil)
+out.identifier = p.id.key[1]
+out.w = p.ok:choose(d:lag{partition_by = p.g, order_by = p.id.key[1]}, nil)
 return out

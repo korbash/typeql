@@ -1,11 +1,14 @@
 use super::*;
 use crate::{
-    sql::fact_predicate::{history_violations, HistoryCheck},
+    sql::{
+        fact_predicate::{history_violations, HistoryCheck},
+        refresh_input,
+    },
     statistics::{CheckKind, HistoryInput, Unit},
-    storage::bindings::constraints::{identity, scan},
+    storage::bindings::constraints::identity,
     CoreError,
 };
-use typeql_protocol::refresh::HistoryContract;
+use typeql_protocol::refresh::{Definition, HistoryContract, BATCH_COLUMN, PROBLEM_COLUMN};
 
 pub(crate) struct Claim {
     pub kind: CheckKind,
@@ -60,6 +63,7 @@ fn claim(
 }
 
 fn compare(
+    expected_table: &TestRelation<'_>,
     table: &TestRelation<'_>,
     ctes: &Ctes,
     actual: &Rows,
@@ -89,20 +93,16 @@ fn compare(
         // delivery. Its product slots are native in the Snowflake profile.
         let product = actual.value.as_ref().and_then(|(name, _)| {
             let dtype = table.columns.get(name)?;
-            dtype.has_product_type().then_some((dtype, [
-                table.documents.get(name).copied(),
-                Some(crate::model::DocumentStorage::Variant),
-            ]))
+            dtype.has_product_type().then_some((
+                dtype,
+                [
+                    table.documents.get(name),
+                    expected_table.documents.get(&expected.value.as_ref()?.0),
+                ],
+            ))
         });
         (
-            crosschecks::compare_values(
-                &mut ctes,
-                &observed,
-                &required,
-                None,
-                &[],
-                product,
-            )?,
+            crosschecks::compare_values(&mut ctes, &observed, &required, None, &[], product)?,
             Unit::Facts,
         )
     } else {
@@ -156,7 +156,7 @@ pub(crate) fn accepted(
     contract: &HistoryContract,
 ) -> Result<Vec<Claim>> {
     relation::with_interning(|| {
-        let mut rows = physical_rows(table, std::slice::from_ref(&contract.key))?;
+        let mut rows = physical_rows(table, &contract.key)?;
         rows.keys.push(field(table, &contract.revision)?);
         let mut ctes = vec![];
         let mut checks = row_checks(store, table, contract, &ctes, &rows, false)?;
@@ -172,16 +172,20 @@ pub(crate) fn accepted(
     })
 }
 
-/// Every branch contributes a bag of deliveries. Raw and accepted rows share
-/// the same physical names only after applying the registry's slot mapping.
+/// Decode the input independently of the accepted copy. Raw and accepted rows
+/// then have the same physical names.
 pub(crate) fn deliveries(
     store: &Store,
     table: &TestRelation<'_>,
-    contract: &HistoryContract,
+    definition: &Definition,
     inputs: &[&HistoryInput],
 ) -> Result<Vec<Claim>> {
+    let contract = definition
+        .history
+        .as_ref()
+        .ok_or("missing accepted history contract")?;
     relation::with_interning(|| {
-        let mut actual = physical_rows(table, std::slice::from_ref(&contract.key))?;
+        let mut actual = physical_rows(table, &contract.key)?;
         actual.keys.push(field(table, &contract.revision)?);
         let all = fields(table, &table.columns.keys().cloned().collect::<Vec<_>>())?;
         let fingerprints =
@@ -192,125 +196,91 @@ pub(crate) fn deliveries(
                     .get(name)
                     .is_some_and(|id| Some(id) == fingerprints.get(canonical))
         };
+        let mut names = all.clone();
+        names.push((PROBLEM_COLUMN.into(), PhysicalType::Text));
         let mut ctes = vec![];
-        let mut parts = vec![];
+        let mut decoded = vec![];
         let mut counts = vec![];
-        for input in inputs {
-            for delivery in &input.registry.batches {
-                for part in &delivery.parts {
-                    crate::interrupt::check()?;
-                    let format = &input.registry.formats[&part.schema_version];
-                    let table_name = scan(&format.address.database, &format.address.table);
-                    let mut projection = Vec::new();
-                    let batch_id = Sql::column("h", "_batch_id", PhysicalType::Int, true);
-                    for (name, ty) in &all {
-                        let value = if role(name, &contract.version) {
-                            if part.version == 0 {
-                                crate::sql::typed_null(*ty)
-                            } else {
-                                Sql::int(part.version)
-                            }
-                        } else if role(name, &contract.batch_id) {
-                            batch_id.clone()
-                        } else if role(name, &contract.generation) {
-                            Sql::text(&input.source.generation)
-                        } else if role(name, &contract.revision) {
-                            Sql::column("h", &contract.revision, *ty, true)
-                        } else if role(name, &contract.key) {
-                            let key = &contract.key;
-                            let raw = format
-                                .columns
-                                .get(key)
-                                .ok_or("missing history key mapping")?;
-                            Sql::column("h", raw, *ty, true)
-                        } else if let Some(raw) = format.columns.get(name) {
-                            Sql::column("h", raw, *ty, true)
-                        } else {
-                            crate::sql::typed_null(*ty)
-                        };
-                        projection.push(value.aliased(name));
-                    }
-                    let mut rows = select(&RelationRef::Table(table_name), projection);
-                    rows.clauses.push(Clause::Where(vec![Sql::binary(
-                        Operator::Equal,
-                        batch_id,
-                        Sql::int(delivery.batch_id),
-                        false,
-                    )]));
-                    let source = stage(&mut ctes, rows.query());
-                    parts.push(select(&source, project(&all, "h")).query());
-                    counts.push(
-                        select(
-                            &source,
-                            vec![
-                                Sql::int(delivery.batch_id).aliased("delivery"),
-                                Sql::int(part.version).aliased("branch"),
-                                Sql::int(part.rows).aliased("required"),
-                                Sql::call(Call::Count, [Sql::int(1)])
-                                    .group_aggregate()
-                                    .aliased("observed"),
-                            ],
-                        )
-                        .query(),
-                    );
-                }
+        for (index, input) in inputs.iter().enumerate() {
+            crate::interrupt::check()?;
+            let rows = refresh_input::decoded_prefix(
+                &mut ctes,
+                &format!("input_{index}_"),
+                store,
+                table,
+                definition,
+                &all,
+                input,
+            )?;
+            let source = stage(&mut ctes, rows);
+            decoded.push(select(&source, project(&names, "h")).query());
+            for delivery in &input.batches {
+                let mut rows = select(
+                    &source,
+                    vec![
+                        Sql::int(delivery.batch_id).aliased("delivery"),
+                        Sql::int(delivery.rows).aliased("required"),
+                        Sql::call(Call::Count, [Sql::int(1)])
+                            .group_aggregate()
+                            .aliased("observed"),
+                    ],
+                );
+                rows.clauses.push(Clause::Where(vec![Sql::binary(
+                    Operator::Equal,
+                    Sql::column("h", BATCH_COLUMN, PhysicalType::Int, true),
+                    Sql::int(delivery.batch_id),
+                    false,
+                )]));
+                counts.push(rows.query());
             }
         }
-        if parts.is_empty() {
-            // No raw table contributed any rows. Compare the managed population with the empty relation.
-            let mut empty = Select::new(
-                all.iter()
-                    .map(|(name, ty)| crate::sql::typed_null(*ty).aliased(name))
-                    .collect(),
-            );
-            empty.clauses.push(Clause::Where(vec![Sql::bool(false)]));
-            parts.push(empty.query());
-            counts.push(
-                Select::new(
-                    ["delivery", "branch", "required", "observed"]
-                        .map(|n| Sql::int(0).aliased(n))
-                        .to_vec(),
-                )
-                .query(),
-            );
-        }
-        let count = stage(&mut ctes, Query::union(counts, true));
-        let names =
-            ["delivery", "branch", "required", "observed"].map(|s| (s.into(), PhysicalType::Int));
-        let mut bad = select(&count, project(&names, "h"));
+        let count = stage(&mut ctes, Query::union(counts));
+        let sizes = ["delivery", "required", "observed"].map(|s| (s.into(), PhysicalType::Int));
+        let mut bad = select(&count, project(&sizes, "h"));
         bad.clauses.push(Clause::Where(vec![Sql::binary(
             Operator::NotEqual,
-            column("h", &names[2]),
-            column("h", &names[3]),
+            column("h", &sizes[1]),
+            column("h", &sizes[2]),
             false,
         )]));
         let mut checks = vec![claim(
             &ctes,
             bad.query(),
-            CheckKind::HistoryPart,
+            CheckKind::HistoryDelivery,
             Unit::Groups,
-            "Число физических строк каждой части совпадает с реестром".into(),
+            "Число строк каждой поставки совпадает с реестром".into(),
         )?];
         let mut registry = vec![];
         let mismatch = catalog_mismatches(
             &mut registry,
             identity(table.representation)?,
             inputs.iter().flat_map(|i| {
-                i.registry
-                    .batches
+                i.batches
                     .iter()
                     .map(move |b| (i.source.generation.as_str(), b))
             }),
         )?;
         checks.push(claim(
-            &registry, mismatch, CheckKind::HistoryPart, Unit::Groups,
+            &registry, mismatch, CheckKind::HistoryDelivery, Unit::Groups,
             "Закреплённый реестр охватывает весь каталог поставок с точным временем, поколением и признаком breaking".into(),
         )?);
         let raw = Rows {
-            source: stage(&mut ctes, Query::union(parts, true)),
+            source: stage(&mut ctes, Query::union(decoded)),
             keys: actual.keys.clone(),
             value: None,
         };
+        let problem = (PROBLEM_COLUMN.to_owned(), PhysicalType::Text);
+        let mut unknown = select(&raw.source, project(&raw.keys, "h"));
+        unknown
+            .clauses
+            .push(Clause::Where(vec![column("h", &problem).is_null(true)]));
+        checks.push(claim(
+            &ctes,
+            unknown.query(),
+            CheckKind::ValueType,
+            Unit::Rows,
+            "Каждая строка поставки подходит объявленной ветви".into(),
+        )?);
         checks.extend(row_checks(store, table, contract, &ctes, &raw, true)?);
         let mut expected = raw;
         let conflicts = repeated(&mut ctes, &expected);
@@ -323,6 +293,7 @@ pub(crate) fn deliveries(
         )?);
         let full = scope::Previous::default();
         checks.push(compare(
+            table,
             table,
             &ctes,
             &actual,
@@ -341,6 +312,7 @@ pub(crate) fn deliveries(
                 CheckKind::StoredFormula
             };
             checks.push(compare(
+                table,
                 table,
                 &ctes,
                 &actual,
@@ -368,7 +340,7 @@ pub(crate) fn snapshot(
     relation::with_interning(|| {
         let mut ctes = vec![];
         let mut observed = physical_rows(table, keys)?;
-        let states = physical_rows(base, std::slice::from_ref(&contract.key))?;
+        let states = physical_rows(base, &contract.key)?;
         let revision = field(base, &contract.revision)?;
         let version = field(base, &contract.version)?;
         let mut expected = Rows {
@@ -404,6 +376,7 @@ pub(crate) fn snapshot(
             )
         };
         let mut checks = vec![compare(
+            base,
             table,
             &ctes,
             &observed,
@@ -416,6 +389,7 @@ pub(crate) fn snapshot(
             observed.value = Some(field(table, left)?);
             expected.value = Some(field(base, right)?);
             checks.push(compare(
+                base,
                 table,
                 &ctes,
                 &observed,
@@ -433,6 +407,7 @@ pub(crate) fn snapshot(
 /// references to current, never those to known keys or earlier states.
 pub(crate) fn reference(
     table: &TestRelation<'_>,
+    promise: Option<(&str, &[i64])>,
     probes: &[String],
     base: &TestRelation<'_>,
     contract: &HistoryContract,
@@ -443,7 +418,7 @@ pub(crate) fn reference(
     relation::with_interning(|| {
         let mut ctes = vec![];
         let observed = physical_rows(table, &table.key)?;
-        let mut states = physical_rows(base, std::slice::from_ref(&contract.key))?;
+        let mut states = physical_rows(base, &contract.key)?;
         let revision = field(base, &contract.revision)?;
         let version = field(base, &contract.version)?;
         if kind == Kind::History {
@@ -482,14 +457,25 @@ pub(crate) fn reference(
                 })
                 .collect(),
         ));
-        rows.clauses.push(Clause::Where(vec![
+        let mut broken = vec![
             Sql::predicates(
                 false,
                 true,
                 probes.iter().map(|f| column("h", f).is_null(true)),
             ),
             column("linked", &states.keys[0]).is_null(false),
-        ]));
+        ];
+        let mut versions = String::new();
+        if let Some((version, labels)) = promise {
+            broken.push(Sql::in_list(
+                column("h", &field(table, version)?),
+                labels.iter().map(|label| Sql::int(*label)),
+                true,
+            ));
+            let labels = labels.iter().map(ToString::to_string).collect::<Vec<_>>();
+            versions = format!(" в версиях {}", labels.join(", "));
+        }
+        rows.clauses.push(Clause::Where(broken));
         let bad = scope::joined_rows(previous, &mut ctes, rows.query(), observed.keys.len())?;
         let population = match kind {
             Kind::Current => "живых ключей",
@@ -507,7 +493,7 @@ pub(crate) fn reference(
             CheckKind::Reference,
             Unit::Rows,
             format!(
-                "({names}) входит в образ {population} {}",
+                "({names}){versions} входит в образ {population} {}",
                 base.representation.name
             ),
         )
@@ -519,20 +505,11 @@ pub(crate) fn key_columns(
     contract: &HistoryContract,
     count: bool,
 ) -> Result<Vec<ResultColumn>> {
-    let names = [contract.key.clone(), contract.revision.clone()];
+    let mut names = contract.key.clone();
+    names.push(contract.revision.clone());
     let mut columns = vec![];
     for (name, ty) in fields(table, &names)? {
-        let kind = match ty {
-            PhysicalType::Bool => ResultColumnType::Bool,
-            PhysicalType::Int => ResultColumnType::Integer,
-            PhysicalType::Decimal => ResultColumnType::Number,
-            PhysicalType::Double => ResultColumnType::Double,
-            PhysicalType::Text => ResultColumnType::String,
-            PhysicalType::Date => ResultColumnType::Day,
-            PhysicalType::Timestamp => ResultColumnType::DateTime,
-            PhysicalType::Time => ResultColumnType::Time,
-            PhysicalType::Variant => ResultColumnType::Variant,
-        };
+        let kind = ty.into();
         columns.push(ResultColumn {
             name,
             kind,

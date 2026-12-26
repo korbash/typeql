@@ -18,34 +18,34 @@ tq.namespace("filtered_stage_probes").build = function(kind)
     {ID = 5, BK = 9, AMT = 3}, {ID = 6, BK = 1, AMT = 8, G = 1},
     {ID = 7, BK = 4, AMT = -2, G = 3}, {ID = 8, BK = 2, AMT = 1, G = 2},
   })
-  local buyer = p.id:inverse(d.bk)
+  local buyer = p.id.key[1]:inverse(d.bk)
   if kind == "aggregate" then
     fields.Rich = Person:filter(p.credit:gt(30))
     local rich = fields.Rich:with_namespace(fields)
     local out = Person:with_namespace(output)
-    out.id = p.id
-    out.a = d.amt:sum{by = rich.id:inverse(d.bk)}
+    out.identifier = p.id.key[1]
+    out.a = d.amt:sum{by = rich.id.key[1]:inverse(d.bk)}
     out.b = d.amt:sum{by = buyer}
     return out
   end
-  local predicate = d.id:ne(2):and_(d.id:ne(7))
+  local predicate = d.id.key[1]:ne(2):and_(d.id.key[1]:ne(7))
   if kind == "lookup_window" then
     predicate = buyer:with_namespace(fields).credit:gt(30)
   end
   fields.Selected = Deal:filter(predicate)
   local selected = fields.Selected:with_namespace(fields)
-  local full = d.amt:lag{partition_by = d.g, order_by = d.id}
-  local restricted = selected.amt:lag{partition_by = selected.g, order_by = selected.id}
+  local full = d.amt:lag{partition_by = d.g, order_by = d.id.key[1]}
+  local restricted = selected.amt:lag{partition_by = selected.g, order_by = selected.id.key[1]}
   if kind == "filter_after_window" then
     local out = fields.Selected:with_namespace(output)
-    out.id = selected.id
+    out.identifier = selected.id.key[1]
     out.a = full
     out.b = restricted
-    out.c = d.amt:row_number{partition_by = d.g, order_by = d.id}
+    out.c = d.amt:row_number{partition_by = d.g, order_by = d.id.key[1]}
     return out
   end
   local out = Deal:with_namespace(output)
-  out.id = d.id
+  out.identifier = d.id.key[1]
   out.a = full
   out.b = restricted
   return out

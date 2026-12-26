@@ -16,12 +16,10 @@ const SCHEMA: &str = r#"
 local n = tq.namespace('shop')
 local a = tq.namespace('a')
 local b = tq.namespace('b')
-n.User = tq.dimension()
-n.User:with_namespace(n):declare('id', tq.Integer, {inverse=true})
+n.User = tq.dimension{key=tq.Integer}
 n.User:with_namespace(a):declare('code', tq.Integer)
 n.User:with_namespace(b):declare('code', tq.Integer)
-n.Deal = tq.dimension()
-n.Deal:with_namespace(n):declare('id', tq.Integer, {inverse=true})
+n.Deal = tq.dimension{key=tq.Integer}
 n.Deal:with_namespace(a):declare('buyer', n.User)
 "#;
 
@@ -31,13 +29,13 @@ local a = tq.use('a', {only={'buyer'}})
 local b = tq.namespace('b')
 local w = tq.namespace('warehouse')
 local u = n.User:materialized_as{database='fixture', table='PEOPLE'}
-u.ID = u.id
+u.ID = u.id.key[1]
 u.ALPHA = n.User:with_namespace(a).code
 u.BETA = n.User:with_namespace(b).code
 w.Users = u
 local d = n.Deal:materialized_as{database='fixture', table='DEALS'}
-d.ID = d.id
-d.BUYER = d.buyer.id
+d.ID = d.id.key[1]
+d.BUYER = d.buyer.id.key[1]
 w.Deals = d
 "#;
 

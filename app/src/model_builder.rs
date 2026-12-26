@@ -17,7 +17,7 @@ use std::{
     thread::JoinHandle,
 };
 use typeql_core::refresh::HistoryDelivery;
-use typeql_protocol::refresh::{HistoryRegistry, RefreshPlan};
+use typeql_protocol::refresh::{Batch, RefreshPlan};
 
 fn changed_sources(
     previous: &SourceStamps,
@@ -419,9 +419,9 @@ impl ModelBuilder {
         &self,
         preview: &RefreshPlan,
         generation: &str,
-        registry: &HistoryRegistry,
+        batch: &Batch,
     ) -> Result<Vec<typeql_protocol::refresh::Job>, String> {
-        self.history_delivery(preview, generation, registry)
+        self.history_delivery(preview, generation, batch)
             .map(|delivery| delivery.jobs)
     }
 
@@ -431,12 +431,12 @@ impl ModelBuilder {
         &self,
         preview: &RefreshPlan,
         generation: &str,
-        registry: &HistoryRegistry,
+        batch: &Batch,
     ) -> Result<HistoryDelivery, String> {
         let request = SavedRequest::HistoryDelivery {
             preview: Box::new(preview.clone()),
             generation: generation.into(),
-            registry: Box::new(registry.clone()),
+            batch: batch.clone(),
         };
         let SavedReply::HistoryDelivery(delivery) = self.execute_saved(request, || false)? else {
             return Err("unexpected saved history delivery response".into());
@@ -717,6 +717,71 @@ impl Drop for ModelBuilder {
         self.shutdown();
     }
 }
+/// The check of every returned view runs after the saved wave, and one view
+/// can take long. The journal names the view being prepared and the time of
+/// the whole pass, so a silent check is not mistaken for a stopped owner.
+pub(crate) fn checked_views(
+    root: &Path,
+    model: &typeql_core::PublishedModel,
+) -> Result<Vec<typeql_core::CellDiagnostic>, RequestFailure> {
+    /// Writes `views.end` however the pass ends, a panic included: the view
+    /// it stopped at is the one that was started and not finished.
+    struct Pass<'a> {
+        root: &'a Path,
+        start: std::time::Instant,
+        views: u64,
+        current: Option<String>,
+        error: Option<String>,
+        completed: bool,
+    }
+    impl Drop for Pass<'_> {
+        fn drop(&mut self) {
+            let mut details = json!({
+                "views":self.views,
+                "elapsed_ms":self.start.elapsed().as_millis() as u64,
+                "completed":self.completed,
+            });
+            if !self.completed {
+                details["stopped_at"] = json!(self.current);
+                details["error"] = json!(self.error.as_deref().unwrap_or("the check panicked"));
+            }
+            crate::journal::event(self.root, "views.end", details);
+        }
+    }
+    crate::journal::event(root, "views.begin", json!({}));
+    let mut pass = Pass {
+        root,
+        start: std::time::Instant::now(),
+        views: 0,
+        current: None,
+        error: None,
+        completed: false,
+    };
+    let result = model.checked_diagnostics_observed(None, &mut |view| match view {
+        typeql_core::ViewCheck::Start(module) => {
+            pass.current = Some(module.to_owned());
+            crate::journal::event(root, "view.check", json!({"module":module}));
+        }
+        typeql_core::ViewCheck::End { module, elapsed_ms, completed } => {
+            if completed {
+                pass.views += 1;
+                pass.current = None;
+            }
+            crate::journal::event(
+                root,
+                "view.end",
+                json!({"module":module,"elapsed_ms":elapsed_ms,"completed":completed}),
+            );
+        }
+    });
+    match &result {
+        Ok(_) => pass.completed = true,
+        Err(error) => pass.error = Some(error.to_string()),
+    }
+    drop(pass);
+    Ok(result?)
+}
+
 fn manage(workspace: Workspace, host: Host, shared: Arc<Shared>) {
     let _parse_work = shared.parse_work.enter();
     let builder = || {
@@ -766,7 +831,7 @@ fn manage(workspace: Workspace, host: Host, shared: Arc<Shared>) {
                                         hook();
                                     }
                                 }
-                                report["errors"] = saved::wire(model.checked_diagnostics(None)?)?;
+                                report["errors"] = saved::wire(checked_views(&workspace.root, &model)?)?;
                                 Ok(SavedReply::Checked(report))
                             }
                         }
@@ -853,7 +918,7 @@ fn manage(workspace: Workspace, host: Host, shared: Arc<Shared>) {
                     ));
                 }
                 Ok(
-                    json!({"status":"success","revision":files.revision().map_err(|e|e.to_string())?,"modules":storage.modules,"modules_executed":storage.modules.len(),"new_cells":storage.storage.cells_created,"writes":storage.storage.writes,"write_tables":storage.storage.write_tables,"deleted_cells":storage.storage.cells_deleted,"memo_hits":storage.memo_hits,"parsed":shared.parse_work.count()-parsed,"factory_calls":response.factory_calls,"constructor_calls":response.constructor_calls}),
+                    json!({"status":"success","revision":files.revision().map_err(|e|e.to_string())?,"modules":storage.modules,"modules_executed":storage.modules.len(),"new_cells":storage.storage.cells_created,"writes":storage.storage.writes,"write_tables":storage.storage.write_tables,"deleted_cells":storage.storage.cells_deleted,"memo_hits":storage.memo_hits,"parsed":shared.parse_work.count()-parsed,"constructor_calls":response.constructor_calls}),
                 )
             })?
         }).and_then(|result| result);
@@ -1247,6 +1312,23 @@ pub(crate) mod tests {
             assert_eq!(report["attempt"]["status"], "noop");
             assert_eq!(report["builds"], 0);
         }
+    }
+
+    #[test]
+    fn directory_moves_across_the_module_boundary_need_no_notification() {
+        let fixture = Fixture::with_watcher(false);
+        let hidden = fixture.root.join("node_modules");
+        let visible = fixture.root.join("nested");
+        std::fs::create_dir_all(hidden.join("child")).unwrap();
+        std::fs::write(hidden.join("child/probe.lua"), "error('moved module')").unwrap();
+        let errors = || fixture.model.check(|| false).unwrap()["errors"].clone();
+        assert_eq!(errors(), json!([]));
+        std::fs::rename(&hidden, &visible).unwrap();
+        assert!(errors().to_string().contains("moved module"));
+        std::fs::rename(&visible, &hidden).unwrap();
+        assert_eq!(errors(), json!([]));
+        std::fs::rename(&hidden, &visible).unwrap();
+        assert!(errors().to_string().contains("moved module"));
     }
 
     #[test]

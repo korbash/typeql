@@ -22,6 +22,11 @@ impl Planner<'_> {
     /// independence proofs of intermediate targets and pinned replays.
     fn reads_for(&self, target: &Target, dialect: Dialect) -> RefreshReads {
         let mut reads = RefreshReads::new(address(&target.definition.address), dialect);
+        reads.documents = target
+            .columns
+            .iter()
+            .filter_map(|column| Some((column.name.clone(), column.document.clone()?)))
+            .collect();
         if matches!(self.table.representation.fill, Fill::Refresh(_)) {
             reads.max_lag = self.table.representation.max_lag;
         }

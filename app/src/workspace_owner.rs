@@ -17,6 +17,9 @@ use std::{
 use crate::local_transport::{self, Listener, Stream};
 /// Time a stopping owner waits for its running work before it exits anyway.
 const STOP_GRACE: Duration = Duration::from_secs(5);
+/// Time a client waits for a live owner to open the model before it answers.
+const OWNER_READY_LIMIT: Duration = Duration::from_secs(600);
+const OWNER_READY_NOTICE: Duration = Duration::from_secs(10);
 /// Process variables a launching client passes to the owner it starts.
 /// The HTTP client inherits its database settings separately.
 pub(crate) const FORWARDED_ENVIRONMENT: &[&str] = &[
@@ -53,7 +56,9 @@ pub(crate) const FORWARDED_ENVIRONMENT: &[&str] = &[
 fn owner_launch_excludes_consumer_settings() {
     assert!(FORWARDED_ENVIRONMENT
         .iter()
-        .all(|name| !name.starts_with("SNOWFLAKE_") && !name.starts_with("TYPEQL_REFRESH_")));
+        .all(|name| !name.starts_with("SNOWFLAKE_")
+            && !name.starts_with("TYPEQL_SNOWFLAKE_")
+            && !name.starts_with("TYPEQL_REFRESH_")));
 }
 
 const PROTOCOL: u32 = 7;
@@ -71,6 +76,48 @@ fn read(stream: &Stream) -> Result<Value, String> {
     // No buffered read-ahead: connect replies are immediately followed by binary IPC.
     protocol::read_message(&mut BufReader::with_capacity(1, stream))?
         .ok_or_else(|| "Workspace owner disconnected".into())
+}
+/// Wait for the first byte of the owner's answer while the owner is alive.
+/// A starting owner accepts connections before it has opened a large store.
+fn await_owner(
+    stream: &Stream,
+    pid: u32,
+    limit: Duration,
+    every: Duration,
+    mut notice: impl FnMut(Duration),
+) -> Result<(), String> {
+    stream.set_nonblocking(true).map_err(|e| e.to_string())?;
+    let start = Instant::now();
+    let mut next = every;
+    let result = loop {
+        match local_transport::peek(stream, &mut [0]) {
+            Ok(0) => {
+                break Err(format!(
+                    "Workspace owner {pid} exited during startup. Inspect .typeql/workspace-owner.log."
+                ))
+            }
+            Ok(_) => break Ok(()),
+            Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => {
+                let waited = start.elapsed();
+                if waited >= limit {
+                    break Err(format!(
+                        "Workspace owner {pid} did not open the model in {} s; inspect .typeql/workspace-owner.log. An existing owner is never stopped automatically.",
+                        limit.as_secs()
+                    ));
+                }
+                if waited >= next {
+                    notice(waited);
+                    next += every;
+                }
+                std::thread::sleep(Duration::from_millis(10));
+            }
+            Err(error) => {
+                break Err(format!("Workspace owner {pid} closed the connection during startup: {error}"))
+            }
+        }
+    };
+    stream.set_nonblocking(false).map_err(|e| e.to_string())?;
+    result
 }
 fn write(stream: &Stream, value: &Value) -> Result<(), String> {
     protocol::write_message(&mut &*stream, value)
@@ -238,13 +285,26 @@ impl Client {
                                     }
                                     return Err(error);
                                 }
-                                stream
-                                    .set_read_timeout(Some(Duration::from_secs(30)))
-                                    .map_err(|e| e.to_string())?;
                                 write(
                                     &stream,
                                     &json!({"token":token,"compatibility":compatibility(workspace),"method":"hold"}),
                                 )?;
+                                // The owner answers once it has opened the store.
+                                await_owner(
+                                    &stream,
+                                    pid,
+                                    OWNER_READY_LIMIT,
+                                    OWNER_READY_NOTICE,
+                                    |waited| {
+                                        eprintln!(
+                                            "typeql: waiting for workspace owner {pid} to open the model ({} s)",
+                                            waited.as_secs()
+                                        )
+                                    },
+                                )?;
+                                stream
+                                    .set_read_timeout(Some(Duration::from_secs(30)))
+                                    .map_err(|e| e.to_string())?;
                                 let owner = result(read(&stream)?)?
                                     .as_str()
                                     .ok_or("Invalid owner identity")?

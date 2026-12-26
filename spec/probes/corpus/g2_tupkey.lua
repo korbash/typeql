@@ -10,7 +10,7 @@ s.V = G:filter(g.ok)
 local vv = s.V:with_namespace(s)
 local key = tq.tuple(vv.at:to_timezone(vv.zone):to_day(), vv.ds:to_date())
 local out = s.V:with_namespace(O)
-out.id = vv.id
+out.identifier = vv.id.key[1]
 out.c = s.V:count{by = key}:at(key)
 out.k = key
 return out

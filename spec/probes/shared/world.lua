@@ -24,6 +24,6 @@ tq.namespace("probe_world").build = function(s, dwh)
     {ID = 8, AID = 7, ISU = false, AMT = 5, DAY = 1, TAG = "a"},
     {ID = 9, AID = 1, ISU = true, DAY = 2}})
   local deal, user, bot = W.deal, W.user, W.bot
-  W.ref = deal.isu:choose(user.id:inverse(deal.aid), bot.id:inverse(deal.aid))
+  W.ref = deal.isu:choose(user.id.key[1]:inverse(deal.aid), bot.id.key[1]:inverse(deal.aid))
   return W
 end

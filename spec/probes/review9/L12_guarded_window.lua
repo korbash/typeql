@@ -7,9 +7,9 @@ local W = tq.use("probe_w3").build(s, dwh)
 local G, g = W.G, W.g
 local Cal, cal = W.Cal, W.cal
 local O = tq.file_namespace("output")
-local n = cal.id:inverse(g.ds:to_date()):with_namespace(s).name
+local n = cal.id.key[1]:inverse(g.ds:to_date()):with_namespace(s).name
 local out = G:with_namespace(O)
-out.id = g.id
+out.identifier = g.id.key[1]
 out.c = G:case{{g.ok, n}, default = "x"}
-out.r = g.id:row_number{order_by = g.id}
+out.r = g.id.key[1]:row_number{order_by = g.id.key[1]}
 return out

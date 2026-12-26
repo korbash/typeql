@@ -201,7 +201,7 @@ impl Planner<'_> {
     }
 
     /// The value type that a scalar operation can rely on here.
-    fn operand_type(&mut self, operand: &Expr, rows: Option<super::scope::RowsId>) -> Result<Option<Type>> {
+    pub(super) fn operand_type(&mut self, operand: &Expr, rows: Option<super::scope::RowsId>) -> Result<Option<Type>> {
         let (cell, actual_rows) = match operand {
             Expr::Input(cell) => (cell, true),
             Expr::Apply { function, .. } => (function, false),

@@ -28,35 +28,6 @@ fn plan(
     assert_eq!(preview.reads, source.reads);
     // Both dialects use the same semantics for these versioned sources.
     assert_eq!(preview.definition, source.definition);
-    if dialect == "snowflake" {
-        if let Some(registry) = &mut cut.history {
-            // The evidence binds physical types on both sides of this cut.
-            let input = preview.definition.input.as_ref().unwrap();
-            for schema in registry.formats.values_mut() {
-                for column in schema.layout.values_mut() {
-                    column.ty = match column.ty.as_str() {
-                        "INTEGER" => "NUMBER(38,0)",
-                        "REAL" => "DECFLOAT",
-                        "TEXT" => "VARCHAR",
-                        other => panic!("unexpected fixture type {other}"),
-                    }
-                    .into();
-                }
-            }
-            for reference in registry.previous.values_mut() {
-                let v = reference.schema_version;
-                *reference = registry.formats[&v].reference(input, v);
-            }
-            cut.previous
-                .as_mut()
-                .unwrap()
-                .history
-                .as_mut()
-                .unwrap()
-                .latest = registry.previous.clone();
-            cut.intervals[0].batches = registry.summaries(input).unwrap();
-        }
-    }
     cut.plan_id = preview.plan_id;
     request.discovery = Some(cut);
     let result = model.refresh_plan(&request).unwrap();
@@ -72,17 +43,31 @@ fn inputs(c: &Case, plan: &RefreshPlan) -> Connection {
         // executor on its own connection with SQLite storage classes.
         sql_execution::register(&db);
     }
-    db.execute("ATTACH ?1 AS raw", [c.raw.path().unwrap()])
+    let loaded = c.raw.path().unwrap();
+    if plan.request.dialect == "snowflake" && plan.action == Action::Ingest {
+        // The emulation carries a VARIANT as a blob with its document.
+        db.execute("ATTACH ?1 AS loaded", [loaded]).unwrap();
+        db.execute_batch(
+            "ATTACH ':memory:' AS raw;
+             CREATE TABLE raw.DEALS AS
+                SELECT _batch_id,id,revision,version,CAST(params AS BLOB) AS params
+                FROM loaded.DEALS;",
+        )
         .unwrap();
+    } else {
+        db.execute("ATTACH ?1 AS raw", [loaded]).unwrap();
+    }
     if plan.action == Action::Ingest {
         db.execute("ATTACH ?1 AS accepted", [c.dwh.path().unwrap()])
             .unwrap();
-        let delivery = Stage::Delivery(2).name();
-        // Recreate the prefix before batch 2 and its normalized delivery.
-        // Every key in the first batch occurs exactly once.
-        db.execute_batch(&format!("ATTACH ':memory:' AS dwh;
-            CREATE TABLE dwh.DEALS_HISTORY AS SELECT * FROM accepted.DEALS_HISTORY WHERE BATCH_ID=1;
-            CREATE TEMP TABLE {delivery} AS SELECT BATCH_ID AS _batch_id,* FROM accepted.DEALS_HISTORY WHERE BATCH_ID=2;")).unwrap();
+        // Recreate the prefix before batch 2. The plan itself decodes the
+        // delivery from the documents of the input table.
+        db.execute_batch(
+            "ATTACH ':memory:' AS dwh;
+             CREATE TABLE dwh.DEALS_HISTORY AS
+                SELECT * FROM accepted.DEALS_HISTORY WHERE BATCH_ID=1;",
+        )
+        .unwrap();
         return db;
     }
     db.execute("ATTACH ?1 AS dwh", [c.dwh.path().unwrap()])
@@ -134,10 +119,10 @@ fn execute(c: &Case, plan: RefreshPlan) -> Vec<Output> {
             job.sql
         };
         match &job.role {
-            JobRole::PairCandidates => {
-                let name = Stage::PairCandidates.name();
+            JobRole::Decode { batch } => {
+                let name = Stage::Delivery(*batch).name();
                 db.execute_batch(&format!("CREATE TEMP TABLE {name} AS {sql}"))
-                    .unwrap();
+                    .unwrap_or_else(|e| panic!("{}: {e}\n{sql}", job.id));
             }
             JobRole::Check | JobRole::PairCheck(_) => {
                 let violations = rows(&db, &sql);
@@ -178,8 +163,17 @@ fn execute(c: &Case, plan: RefreshPlan) -> Vec<Output> {
                         .into_iter()
                         .map(str::to_owned)
                         .collect();
-                    let patch = rows(&db, query);
+                    let mut patch = rows(&db, query);
                     assert_eq!(patch.len(), 7);
+                    // The documents hold 100.0. SQLite reads it as REAL and
+                    // Snowflake as the decimal 100, one value of tq.Number.
+                    for cell in patch.iter_mut().flatten() {
+                        if let Value::Real(n) = cell {
+                            if n.fract() == 0.0 {
+                                *cell = Value::Integer(*n as i64);
+                            }
+                        }
+                    }
                     output.push(Output {
                         role: job.role,
                         columns,

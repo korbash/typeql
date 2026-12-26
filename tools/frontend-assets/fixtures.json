@@ -1,0 +1,38 @@
+[
+  {
+    "name": "utf8 paths",
+    "files": {
+      "web/src/\ue000.ts": "lower",
+      "web/src/😀.ts": "higher",
+      "web/src/nested.ts": "sibling",
+      "web/src/nested/child.ts": "branch",
+      "web/shared/таблица.ts": "имя",
+      "web/dist/explorer/main.js": "ignored"
+    },
+    "revision": "34741804fc96bea42a7af53902209e584a2a13c279d2838518278c3247170fb9",
+    "dependencies": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+  },
+  {
+    "name": "dependencies",
+    "files": {
+      "web/package.json": "{}",
+      "web/package-lock.json": "{}",
+      "web/vendor/@lib/виджет.tgz": "x\u0000y",
+      "web/node_modules/example.js": "ignored"
+    },
+    "revision": "bd8af5099c2e8ea96240fb85f5387a2950c19c5019a79ffa3e1ec74d96303418",
+    "dependencies": "bd8af5099c2e8ea96240fb85f5387a2950c19c5019a79ffa3e1ec74d96303418"
+  },
+  {
+    "name": "schema and configuration",
+    "files": {
+      "protocol/explorer.schema.json": "wire",
+      "web/tsconfig.json": "ts",
+      "web/angular.json": "ng",
+      "protocol/other.json": "ignored",
+      "web/e2e/test.ts": "ignored"
+    },
+    "revision": "086aa1f7a73d0f0f6dc1867c1f8620179bcd1a48234f51ec4dc6301e75d956f1",
+    "dependencies": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+  }
+]

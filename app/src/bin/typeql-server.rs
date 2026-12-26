@@ -13,7 +13,7 @@ async fn main() {
 
 async fn run() -> Result<()> {
     let args: Vec<_> = std::env::args().skip(1).collect();
-    let usage = "usage: typeql-server --config FILE [--init|--check|--status|--attest COMMIT DIRECTORY|--snowflake-plan COMMIT DIRECTORY [--schemas FILE] [--reuse SLOT]|--snowflake-switch READBACK [--rollback]|--adopt-sqlite FILE|--open-first|--once|--refresh NAMESPACE.NAME|--enqueue-pr NUMBER|--pr-status TICKET|--deploy-once|--stage-pr NUMBER HEAD|--next-release|--first-release BASE|--github-init-pr BASE NUMBER HEAD|--open-first-pr NUMBER HEAD|--github-init SHA|--github-resume SHA]";
+    let usage = "usage: typeql-server --config FILE [--init|--check|--status|--attest COMMIT DIRECTORY|--snowflake-plan COMMIT DIRECTORY [--reuse SLOT]|--snowflake-switch READBACK [--rollback]|--adopt-sqlite FILE|--open-first|--once|--refresh NAMESPACE.NAME|--enqueue-pr NUMBER|--pr-status TICKET|--deploy-once|--stage-pr NUMBER HEAD|--next-release|--first-release BASE|--github-init-pr BASE NUMBER HEAD|--open-first-pr NUMBER HEAD|--github-init SHA|--github-resume SHA]";
     if args == ["--sdk-revision"] {
         println!("{}", Workspace::BUILD_REVISION.unwrap_or_default());
         return Ok(());
@@ -51,13 +51,9 @@ async fn run() -> Result<()> {
     }
     if let [op, commit, root, extra @ ..] = options {
         if op == "--snowflake-plan" {
-            let (extra, prior) = match extra {
-                [opts @ .., flag, id] if flag == "--reuse" => (opts, Some(id.clone())),
-                _ => (extra, None),
-            };
-            let schemas = match extra {
+            let prior = match extra {
                 [] => None,
-                [flag, file] if flag == "--schemas" => Some(file.clone()),
+                [flag, id] if flag == "--reuse" => Some(id.clone()),
                 _ => return Err(usage.into()),
             };
             let (commit, root) = (commit.clone(), root.clone());
@@ -66,7 +62,6 @@ async fn run() -> Result<()> {
                     &config,
                     &commit,
                     Path::new(&root),
-                    schemas.as_deref().map(Path::new),
                 )?;
                 if let Some(prior) = prior {
                     server::snowflake::retain(&config, &mut value, &prior)?

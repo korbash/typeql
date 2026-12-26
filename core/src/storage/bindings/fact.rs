@@ -358,7 +358,7 @@ pub(crate) fn validate_when_bindings(
             };
             return Err(format!(
                 "{kind} column {column} requires a direct binding of {} for when",
-                key.name
+                crate::semantic_plan::identity::metric_label(&key.name)
             )
             .into());
         }

@@ -7,6 +7,6 @@ local W = tq.use("probe_w3").build(s, dwh)
 local G, g = W.G, W.g
 local O = tq.file_namespace("output")
 local out = G:with_namespace(O)
-out.id = g.id
+out.identifier = g.id.key[1]
 out.v = G:case{{g.ok, G:case{{g.z:ne(104), G:case{{g.z:ne(103), G:case{{g.z:ne(102), G:case{{g.z:ne(101), G:case{{g.z:ne(100), g.ds:to_date()}, default = g.at:to_timezone(g.zone):to_day()}}, default = g.at:to_timezone(g.zone):to_day()}}, default = g.at:to_timezone(g.zone):to_day()}}, default = g.at:to_timezone(g.zone):to_day()}}, default = g.at:to_timezone(g.zone):to_day()}}}
 return out

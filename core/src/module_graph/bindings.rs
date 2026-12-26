@@ -46,6 +46,117 @@ pub(super) fn arrival_claim(
     })
 }
 
+/// A root with an empty local key needs no physical identifying columns.
+/// Subscribe even when the current key is nonempty or not yet available.
+/// Reselect after both domain substitution and a change to the key itself.
+pub(super) fn select_representation_key(
+    inputs: &mut Vec<CellInput>,
+    mut names: impl crate::semantic_plan::evaluation::ReadNames,
+    fetch: &mut dyn crate::storage::ReadCells,
+) -> Result<()> {
+    inputs.truncate(row_key::representation_inputs(inputs).0.len());
+    let Some(CellInput::Cell(domain)) = inputs.get(1) else {
+        return Err(CoreError::Internal("missing table domain".into()));
+    };
+    let owner = *domain;
+    let domain = fetch.cell(domain)?;
+    let crate::semantic_plan::values::StaticType::Set(dtype) = &domain.result.r#type else {
+        return Ok(());
+    };
+    if let Some([root]) = dtype.nominal_roots().as_deref() {
+        let marker = CellNameKey::base_key(root)?;
+        let selected = names.bindings(&marker)?;
+        inputs.push(CellInput::Name(marker));
+        if let [key] = selected.as_slice() {
+            inputs.push(CellInput::Cell(key.cell));
+        } else if crate::history::key_family(root).is_some() {
+            // Current and key images have no public field for the stable
+            // component. Keep their key alive through the representation,
+            // including Unit for which no column can provide that edge.
+            if let Some(history) = crate::history::reference_domain(owner, fetch)? {
+                let base = crate::history::unfiltered(history.cell, fetch)?;
+                inputs.push(CellInput::Cell(complete(crate::history::field(base, "id"))?));
+            }
+        }
+    }
+    Ok(())
+}
+
+/// The author binds only the key of an input table. Add the slots of the
+/// input format, and rebuild them when a branch of the history changes.
+pub(super) fn select_input_slots(
+    storage: &Storage,
+    inputs: &mut [CellInput],
+    fetch: &mut dyn crate::storage::ReadCells,
+) -> Result<()> {
+    if !storage.direct_input() {
+        return Ok(());
+    }
+    let [CellInput::Cell(selection), CellInput::Cell(domain), _, CellInput::Cell(slots), ..] =
+        inputs
+    else {
+        return Err(CoreError::Internal("missing table slots".into()));
+    };
+    // An unresolved history is reported by the representation itself.
+    let Some(history) = crate::history::domain(*domain, fetch)?
+        .filter(|history| history.kind == crate::history::Kind::History)
+    else {
+        return Ok(());
+    };
+    let formats = Graph::input_slots(&history)?;
+    let mut rebuild = |composition: &mut CellId,
+                       cell: &dyn Fn(&str, CellId) -> Result<CellId>|
+     -> Result<()> {
+        let formula = fetch.cell(composition)?.formula.clone();
+        let Operation::Composition(names) = formula.operation else {
+            return Err(CoreError::Internal("table slots are not a composition".into()));
+        };
+        let mut members = names
+            .into_iter()
+            .zip(formula.inputs)
+            .filter(|(name, _)| !crate::storage::bindings::history::input_slot(name))
+            .collect::<Vec<_>>();
+        for (name, metric) in &formats {
+            members.push((name.clone(), CellInput::Cell(cell(name, *metric)?)));
+        }
+        let (names, inputs) = members.into_iter().unzip();
+        *composition = complete(CellFormula {
+            operation: Operation::Composition(names),
+            inputs,
+        })?;
+        Ok(())
+    };
+    rebuild(selection, &|_, metric| Ok(metric))?;
+    rebuild(slots, &|name, _| {
+        complete(CellFormula {
+            operation: Operation::RowColumn(name.into()),
+            inputs: vec![CellInput::Cell(*domain)],
+        })
+    })
+}
+
+/// Readers find the slots of a table through the Names of its inputs.
+pub(super) fn name_input_slots(store: &crate::storage::Store, table: &CellId) -> Result<()> {
+    let cell = store.require_cell(table)?;
+    let Operation::ImplementationRepresentation { binding, .. } = &cell.formula.operation else {
+        return Err(CoreError::Internal("expected an input table".into()));
+    };
+    for (slot, input) in [("selection", 0), ("slots", 3)] {
+        let CellInput::Cell(current) = &cell.formula.inputs[input] else {
+            return Err(CoreError::Internal("missing table slots".into()));
+        };
+        let key = BindingCell::named(binding, slot).0;
+        // A table that lost its publication has no Name to move.
+        if let Some(name) = store.cell_get_name(&key)?.filter(|name| name.cell != *current) {
+            store.cell_put_name(&key, &CellName { cell: *current, ..name })?;
+        }
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod singleton;
+
 /// A `from` entry that is not a published table.
 const NOT_A_TABLE: &str =
     "from принимает только опубликованные таблицы; опубликуйте таблицу присваиванием в namespace";
@@ -67,7 +178,6 @@ impl Graph {
         &self,
         key: &str,
         root: CellId,
-        contract: Contract,
         origin: NameOwner,
         definition: Option<crate::lua_boundary::DeclarationLocation>,
     ) -> Result<()> {
@@ -76,8 +186,7 @@ impl Graph {
                 &CellNameKey::Project(ProjectName::Binding(key.into())),
                 None,
             )?;
-            c.store
-                .stage_physical_binding(key, root, contract, origin, definition)
+            c.store.publish_physical_binding(key, root, origin, definition)
         })
     }
 
@@ -133,6 +242,24 @@ impl Graph {
         table: TableDeclaration,
         location: &DeclarationLocation,
     ) -> Result<CellId> {
+        let mut address = None;
+        self.publish_addressed_table(namespace, name, table, location, &mut address)
+            .map_err(|error| match address {
+                Some((storage, fill)) => storage.located(&fill, error),
+                None => error,
+            })
+    }
+
+    /// `address` is set once the storage options are read: later errors of
+    /// this declaration name the physical table.
+    fn publish_addressed_table(
+        &mut self,
+        namespace: &str,
+        name: &str,
+        table: TableDeclaration,
+        location: &DeclarationLocation,
+        address: &mut Option<(Storage, Fill)>,
+    ) -> Result<CellId> {
         if let Some(previous) = &table.published {
             return Err(format!(
                 "таблица уже опубликована как {previous}; локальную таблицу публикуют один раз"
@@ -143,45 +270,39 @@ impl Graph {
         let mut optional = false;
         let mut max_lag = None;
         let mut fill = Fill::Unmanaged;
-        let (storage, explicit) = match (&table.storage, &table.catalog) {
+        let storage = match (&table.storage, &table.catalog) {
             (Some(storage), None) => {
                 let binding = declaration_syntax::table_binding(self, storage)?;
                 max_lag = binding.max_lag;
                 optional = binding.optional;
                 fill = binding.fill;
-                (
-                    Storage::Table(TableStorage {
-                        database: binding.database,
-                        table: binding.table,
-                        key: binding.key.clone(),
-                        json: binding.json,
-                    }),
-                    binding.key,
-                )
+                Storage::Table(TableStorage {
+                    database: binding.database,
+                    table: binding.table,
+                    key: binding.key,
+                    json: binding.json,
+                })
             }
-            (None, Some(options)) => (
-                Storage::Finite {
-                    rows: declaration_syntax::catalog_rows(options, |scalar| {
-                        let dtype = scalar
-                            .dtype
-                            .as_ref()
-                            .filter(|_| !scalar.unit && scalar.duration_unit.is_none())
-                            .ok_or("catalog values must be scalar literals")?;
-                        let cell = self.syntax_cell(dtype.clone())?;
-                        let value =
-                            crate::context::with(|context| context.store.require_result(&cell))?;
-                        let crate::semantic_plan::values::StaticType::Set(dtype) = value.r#type
-                        else {
-                            return Err("catalog literal requires a scalar type".into());
-                        };
-                        self.with_builtin_types(|builtins| {
-                            crate::membership::typed_literal(&dtype, &scalar.datum(), builtins)
-                                .map(|(_, value)| value)
-                        })
-                    })?,
-                },
-                None,
-            ),
+            (None, Some(options)) => Storage::Finite {
+                rows: declaration_syntax::catalog_rows(options, |scalar| {
+                    let dtype = scalar
+                        .dtype
+                        .as_ref()
+                        .filter(|_| !scalar.unit && scalar.duration_unit.is_none())
+                        .ok_or("catalog values must be scalar literals")?;
+                    let cell = self.syntax_cell(dtype.clone())?;
+                    let value =
+                        crate::context::with(|context| context.store.require_result(&cell))?;
+                    let crate::semantic_plan::values::StaticType::Set(dtype) = value.r#type
+                    else {
+                        return Err("catalog literal requires a scalar type".into());
+                    };
+                    self.with_builtin_types(|builtins| {
+                        crate::membership::typed_literal(&dtype, &scalar.datum(), builtins)
+                            .map(|(_, value)| value)
+                    })
+                })?,
+            },
             _ => return Err(CoreError::Internal("table has no storage".into())),
         };
         let message = if catalog {
@@ -189,21 +310,38 @@ impl Graph {
         } else {
             "materialized_as expects a dimension"
         };
+        *address = Some((storage.clone(), fill.clone()));
         let domain = self.syntax_cell(table.domain.ok_or(message)?)?;
         if !fill.unmanaged() {
             if optional {
                 return Err("changes and refresh do not support optional tables".into());
             }
-            if !table.row_inverse.is_empty() {
-                return Err("changes and refresh do not support t:with_inverse".into());
+            // On an input table the list orders its branches. A function
+            // that filters rows is refused with the other conditions of
+            // this history: none of them is one of its branches.
+            if !table.row_inverse.is_empty() && !matches!(fill, Fill::Changes(_)) {
+                return Err("refresh does not support t:with_inverse".into());
             }
             for column in &table.columns {
-                let name = column.name.as_deref().ok_or("changes and refresh do not support full bindings t[expression]")?;
+                let Some(name) = column.name.as_deref() else {
+                    // Intake may also read an existing input key as a direct
+                    // reference (semantics §5.3.1). The resolved equation is
+                    // checked at publication; any other row expression is
+                    // refused there. A refresh writes every column it binds.
+                    if matches!(fill, Fill::Changes(_)) {
+                        continue;
+                    }
+                    return Err("refresh does not support full bindings t[expression]".into());
+                };
                 if column.unused {
                     return Err(format!("managed column {name} cannot be tq.unused").into());
                 }
+                if storage.direct_input()
+                    && (crate::storage::bindings::history::input_slot(name) || name == typeql_protocol::refresh::PARAMS_COLUMN) {
+                    return Err(format!("H:changes binds only the key columns, {name} belongs to the input format").into());
+                }
                 if name == "updated_at" || (matches!(fill, Fill::Changes(_))
-                    && matches!(name, "_batch_id" | "_updated_at")) {
+                    && matches!(name, "_batch_id" | "_updated_at" | "_tq_problem" | "_tq_label")) {
                     return Err(format!("reserved managed column {name}").into());
                 }
             }
@@ -276,8 +414,9 @@ impl Graph {
                 columns_at.push((label, cell, column.location.clone()));
             }
         }
-        if let Some(column) = explicit
-            .iter()
+        if let Some(column) = storage
+            .explicit_key()
+            .into_iter()
             .flatten()
             .find(|column| unused.contains(column))
         {
@@ -312,20 +451,20 @@ impl Graph {
             CellInput::Cell(slots),
         ];
         inputs.extend(row_inverse.iter().copied().map(CellInput::Cell));
+        let store = &crate::context::current().store;
+        select_input_slots(&storage, &mut inputs, &mut store.fetch())?;
+        select_representation_key(&mut inputs, store.names(), &mut store.fetch())?;
+        let [CellInput::Cell(selection), _, _, CellInput::Cell(slots), ..] = inputs[..] else {
+            return Err(CoreError::Internal("missing table slots".into()));
+        };
+        let (_, scope) = self.file_scope_value_for(&table.scope, Some(&location.path))?;
         let mut root = complete(CellFormula {
             operation: Operation::ImplementationRepresentation {
                 binding: key.clone(),
-                table: storage.table().map(|(_, table)| table.to_owned()),
-                key: explicit,
-                json: match &storage {
-                    Storage::Table(table) => table.json.clone(),
-                    Storage::Finite { .. } => Default::default(),
-                },
-                catalog_rows: match &storage {
-                    Storage::Finite { rows } => Some(rows.clone()),
-                    Storage::Table(_) => None,
-                },
-                unused: unused.clone(),
+                storage: storage.clone(),
+                scope,
+                name: format!("{namespace}.{name}"),
+                unused,
                 optional,
                 max_lag,
                 fill: fill.clone(),
@@ -376,40 +515,17 @@ impl Graph {
         // A failed table is still published, so warm and cold builds agree and
         // a repair upstream reaches it. Its own error is reported at the
         // publication; one inherited from a column at that column only.
-        let (_, scope) = self.file_scope_value_for(&table.scope, Some(&location.path))?;
-        let contract = crate::context::with(|c| {
-            Ok::<_, CoreError>(Representation {
-                domain: c
-                    .store
-                    .physical_input(&key, "domain", domain, origin.clone())?,
-                selection: c
-                    .store
-                    .physical_input(&key, "selection", selection, origin.clone())?,
-                row: Some(c.store.physical_input(&key, "row", row, origin.clone())?),
-                slots: Some(
-                    c.store
-                        .physical_input(&key, "slots", slots, origin.clone())?,
-                ),
-                optional,
-                max_lag,
-                fill,
-                scope,
-                storage,
-                name: format!("{namespace}.{name}"),
-                unused,
-                row_inverse: row_inverse
-                    .iter()
-                    .enumerate()
-                    .map(|(index, cell)| {
-                        c.store.physical_input(
-                            &key,
-                            &format!("row_inverse:{index}"),
-                            *cell,
-                            origin.clone(),
-                        )
-                    })
-                    .collect::<Result<_>>()?,
-            })
+        // The representation cell is the contract; these names address its
+        // inputs for readers (`Representation::of`).
+        crate::context::with(|c| {
+            for (slot, cell) in [("domain", domain), ("selection", selection), ("row", row), ("slots", slots)] {
+                c.store.physical_input(&key, slot, cell, origin.clone())?;
+            }
+            for (index, cell) in row_inverse.iter().enumerate() {
+                c.store
+                    .physical_input(&key, &format!("row_inverse:{index}"), *cell, origin.clone())?;
+            }
+            Ok::<_, CoreError>(())
         })?;
         for (column, cell, at) in columns_at {
             let Some(at) = at else { continue };
@@ -427,13 +543,7 @@ impl Graph {
                 )
             })?;
         }
-        self.physical_publish(
-            &key,
-            root,
-            Contract::Representation(contract),
-            origin,
-            Some(location.clone()),
-        )?;
+        self.physical_publish(&key, root, origin, Some(location.clone()))?;
         Ok(root)
     }
 
@@ -730,6 +840,15 @@ impl Graph {
                     continue;
                 };
                 let formula = crate::semantic_plan::values::stored_key(*cell, &mut fetch)?;
+                // An identity computed on the whole union can itself be
+                // the stored inverse. Its formula must stay readable even
+                // when none of the individual roots has a table.
+                if *name == identity
+                    && matches!(store.require_cell(&store.physical_declared_metric(cell)?)?.formula.operation,
+                        Operation::Formula { unique: true })
+                {
+                    continue;
+                }
                 promised_keys.insert(formula);
                 if *name == identity {
                     continue;
@@ -930,15 +1049,37 @@ impl Graph {
         let store = &crate::context::current().store;
         let dependencies = store.recipe_dependencies(&implementation)?;
         let mut errors = Vec::new();
-        for &function in &dependencies.keys {
-            if lookups.found.iter().any(|(known, _)| *known == function) {
-                continue;
+        let prove = |function, exact, proof: &mut Lookups| -> Result<()> {
+            if proof.found.iter().any(|(known, _)| *known == function) {
+                return Ok(());
             }
-            let slot = format!("{prefix}lookup:{}", lookups.found.len());
-            match self.key_lookup(key, &slot, subject, function, lookups)? {
-                Ok(lookup) => lookups.found.push((function, lookup)),
-                Err(error) if !errors.contains(&error) => errors.push(error),
-                Err(_) => {}
+            let slot = format!("{prefix}lookup:{}", proof.found.len());
+            let lookup = self.key_lookup(key, &slot, subject, function, exact, proof)?
+                .map_err(CoreError::UnavailableReference)?;
+            proof.found.push((function, lookup));
+            Ok(())
+        };
+        for &function in &dependencies.keys {
+            let inputs = store.inverse_inputs(function)?;
+            if inputs.as_slice() != [function] {
+                // A failed attempt at a whole-domain key cannot lend any
+                // bindings, freshness evidence or choices to its branches.
+                match lookups.trial(|proof| prove(function, true, proof)) {
+                    Ok(()) => continue,
+                    Err(CoreError::UnavailableReference(_)) => {}
+                    Err(error) => return Err(error),
+                }
+            }
+            for input in inputs {
+                match prove(input, false, lookups) {
+                    Ok(()) => {}
+                    Err(CoreError::UnavailableReference(error)) => {
+                        if !errors.contains(&error) {
+                            errors.push(error);
+                        }
+                    }
+                    Err(error) => return Err(error),
+                }
             }
         }
         if !errors.is_empty() {
@@ -965,23 +1106,25 @@ impl Graph {
         slot: &str,
         subject: &str,
         function: CellId,
+        exact: bool,
         outer: &mut Lookups,
     ) -> Result<std::result::Result<KeyLookup, String>> {
         let store = &crate::context::current().store;
         let mut fetch = store.fetch();
         let value = store.require_result(&function)?;
-        let domain = crate::semantic_plan::domains::Domain::metric_cell(&function, &mut fetch)?
-            .ok_or("inverse lookup requires a metric domain")?;
+        let (domain, metric) = store.inverse_input_domain(&function)?;
         let set = match &value.r#type {
             crate::semantic_plan::values::StaticType::Metric(dtype) => {
                 dtype.domain.presentation()?
             }
+            crate::semantic_plan::values::StaticType::Set(dtype) => dtype.presentation()?,
             _ => return Err("inverse lookup requires a metric".into()),
         };
-        let metric = store.physical_declared_metric(&function)?;
         let name = super::derivation::metric_name(store, &metric)?;
         let field = match store.formula(&metric)?.map(|formula| formula.operation) {
-            Some(Operation::SourceField { key, .. }) => key.name,
+            Some(Operation::SourceField { key, .. }) => {
+                crate::semantic_plan::identity::metric_label(&key.name).to_owned()
+            }
             _ => "key".into(),
         };
         // Only automatic declarations are providers. A requirement with a
@@ -1006,7 +1149,10 @@ impl Graph {
             if let Some((other, candidate)) = recovery.reference_target(store, &domain)? {
                 // Coverage was proved by reference_target. Prefer exact
                 // populations when the reverse inclusion holds too.
-                candidates.push((!domain.covers(&candidate)?, declaration, recovery, other));
+                let wider = !domain.covers(&candidate)?;
+                if !(exact && wider) {
+                    candidates.push((wider, declaration, recovery, other));
+                }
             }
         }
         candidates.sort_by(|a, b| (a.0, &a.1).cmp(&(b.0, &b.1)));
@@ -1137,6 +1283,7 @@ impl Graph {
         let RecoveryProperties {
             promised,
             identifying,
+            local_key,
             ..
         } = recovery_properties(store, &other, &visible.cell, &tables)?;
         let candidates = match identifying {
@@ -1158,12 +1305,13 @@ impl Graph {
                 crate::semantic_plan::subject::Term::Leaf(leaf) => leaf,
                 _ => *cell,
             };
-            if cell != metric {
+            if cell != metric && Some(cell) != local_key {
                 hidden.insert(candidate.clone());
             }
             fields.push((candidate.clone(), cell));
         }
-        if !fields.iter().any(|(_, cell)| *cell == metric) {
+        if !matches!(store.require_result(&metric)?.r#type, crate::semantic_plan::values::StaticType::Set(_))
+            && !fields.iter().any(|(_, cell)| *cell == metric) {
             let field = if fields.iter().any(|(known, _)| known == field) {
                 format!("(lookup:{metric})")
             } else {
@@ -1356,6 +1504,15 @@ impl Graph {
         };
         let target = recovery.target.cell(store)?;
         self.require_binding_dimension(&target, "require_storage target must be a dimension")?;
+        // Even a fixed bundle and a failed proof must follow a new,
+        // moved or withdrawn key from a namespace outside the view.
+        if let Some(domain) = store.cell_dimension_domain(&target)? {
+            for root in domain.nominal_roots().unwrap_or_default() {
+                self.catalog_dependencies
+                    .borrow_mut()
+                    .insert(CellNameKey::base_key(&root)?);
+            }
+        }
         let tables = match recovery.role {
             RecoveryRole::Required {
                 explicit: false, ..
@@ -1601,29 +1758,17 @@ impl Graph {
                 reject_recovery(store, name, root.metadata, &diagnostic, error)?;
             } else {
                 store.cell_delete_name(&diagnostic)?;
-                // A column rename preserves the binding address and target.
-                // The wave updates the recipe and slots, but the published
-                // contract must also carry the current column derivations.
-                let target = recovery.target.cell(store)?;
+                // The declaration cell is the contract. A column rename keeps
+                // the binding address; the wave updates the recipe and slots
+                // in a new declaration cell, which the binding then selects.
                 let origin = root.metadata.owner_origin();
                 let current = store.physical_is_published(&key)?
                     && store.cell_get_name(&binding)?.is_some_and(|name| {
-                        name.cell == target && name.metadata.owner_origin() == origin
-                    })
-                    && store.physical_binding(&key)?.is_some_and(|previous| {
-                        previous.owner == origin.declared_by
-                            && previous.factory == origin.is_factory()
-                            && matches!(previous.contract, Contract::Recovery(old) if old == recovery)
+                        name.cell == root.cell && name.metadata.owner_origin() == origin
                     });
                 if !current {
                     store.cell_delete_name(&binding)?;
-                    self.physical_publish(
-                        &key,
-                        target,
-                        Contract::Recovery(recovery),
-                        origin,
-                        None,
-                    )?;
+                    self.physical_publish(&key, root.cell, origin, None)?;
                 }
             }
         }
@@ -1831,17 +1976,26 @@ fn promised_fields(
             }
         }
     }
+    // The stable role no longer has a public name. Keep the same promise
+    // when it is stored directly or as a component of a state's row key.
+    let stable = history
+        .as_ref()
+        .and_then(|d| d.fields.get("id"))
+        .map(|&id| ("(history:id)".to_owned(), id));
     let mut promised = Vec::new();
-    for (index, (name, cell)) in visible.iter().enumerate() {
+    for (index, (name, cell)) in visible.iter().chain(stable.as_ref()).enumerate() {
         let projection = projections
             .iter()
             .flatten()
             .any(|(projection, _)| *projection == index);
         let requested = term_on(cell, target_domain, &mut fetch)?;
+        // An alias of the private key is a computed metric. The canonical
+        // key is added once below, independently of visibility and aliases.
         let declared = match &requested {
             Term::Leaf(leaf) => matches!(
                 store.formula(leaf)?.map(|formula| formula.operation),
-                Some(Operation::SourceField { .. })
+                Some(Operation::SourceField { key, .. })
+                    if key.name != crate::semantic_plan::identity::BASE_KEY_FIELD
             ),
             _ => false,
         };
@@ -1873,6 +2027,7 @@ pub(super) struct RecoveryProperties {
     pub promised: Vec<(String, CellId)>,
     pub identifying: Identifying,
     pub fact_value: Vec<FactProjection>,
+    pub local_key: Option<CellId>,
 }
 
 pub(super) fn recovery_properties(
@@ -1887,6 +2042,12 @@ pub(super) fn recovery_properties(
         .cell_dimension_domain(target)?
         .ok_or("expected a dimension")?;
     let mut promised = promised_fields(store, target, &target_domain, &fields, bindings)?;
+    // A view limits ordinary properties, never the canonical key. Keep it
+    // as a property even when two tables have to join by another injection.
+    let local_key = match target_domain.nominal_roots().as_deref() {
+        Some([root]) => store.cell_base_key(root)?,
+        _ => None,
+    };
     // A view limits the properties to check. The identity can still use
     // an injective key or a complete set of projections outside it.
     // Include a scalar image’s empty role path as well as tuple components.
@@ -1898,6 +2059,15 @@ pub(super) fn recovery_properties(
     for (_, cell) in &promised {
         if store.invertibility(cell)?.is_some() {
             known.push(crate::semantic_plan::subject::term(cell, &mut fetch)?);
+        }
+    }
+    if let Some(key) = local_key {
+        let term = crate::semantic_plan::subject::term(&key, &mut fetch)?;
+        if !known.contains(&term) {
+            // The private storage field is the source of the system key.
+            // Use one stable public label across roots and namespace views.
+            promised.push((crate::semantic_plan::identity::BASE_KEY_LABEL.into(), key));
+            known.push(term);
         }
     }
     // A state is addressed by the logical tuple (id, revision). Its ID
@@ -1950,7 +2120,7 @@ pub(super) fn recovery_properties(
     if known.is_empty() && union_of_bases(store, target)? {
         promised.push((FACT.into(), *target));
     }
-    let (identity, projections) = recovery_identity(store, target, &promised)?;
+    let (identity, projections) = recovery_identity(store, target, &promised, local_key)?;
     let identity = match identity {
         // Keep only hidden fields used by the proven identity. In particular,
         // overlapping projections and unrelated keys are not extra promises.
@@ -1968,11 +2138,12 @@ pub(super) fn recovery_properties(
         promised,
         identifying: identity,
         fact_value: projections,
+        local_key,
     })
 }
 
 /// The identity of the recovered fact (semantics §5.4, §5.4.2): the
-/// promised total injective metrics, ranked by cell; the derivation keeps
+/// local key followed by other injections ranked by cell. Derivation keeps
 /// the first one every table of the record stores. The fact of an image or
 /// a by-key result is the value of its key: the tuple of the target
 /// projections identifies it.
@@ -1980,6 +2151,7 @@ fn recovery_identity(
     store: &crate::storage::Store,
     target: &CellId,
     fields: &[(String, CellId)],
+    local_key: Option<CellId>,
 ) -> Result<(Identifying, Vec<crate::storage::bindings::FactProjection>)> {
     if let crate::semantic_plan::values::StaticType::Set(dtype) =
         store.require_result(target)?.r#type
@@ -2015,7 +2187,7 @@ fn recovery_identity(
     if let Some((name, _)) = fields.iter().find(|(_, cell)| cell == target) {
         return Ok((Identifying::All(vec![name.clone()]), vec![]));
     }
-    // Any of them determines the same fact. The rank depends only on cells
+    // Prefer the local key. For other injections rank by cells only
     // (architecture §3.10): the least cell of the property under the field
     // (a declared property, or the formula of a derived metric), never the
     // order or the place of declarations.
@@ -2029,11 +2201,11 @@ fn recovery_identity(
             crate::semantic_plan::subject::Term::Leaf(leaf) => leaf,
             _ => *cell,
         };
-        ranked.push((rank, name.clone()));
+        ranked.push((Some(rank) != local_key, rank, name.clone()));
     }
     if !ranked.is_empty() {
         ranked.sort();
-        let candidates = ranked.into_iter().map(|(_, name)| name).collect();
+        let candidates = ranked.into_iter().map(|(_, _, name)| name).collect();
         return Ok((Identifying::OneOf(candidates), vec![]));
     }
     let target = match store.require_result(target)?.r#type {
@@ -2289,7 +2461,12 @@ pub(super) fn recovery_formula(
     slots: Vec<(BindingCell, CellId)>,
     origin: &NameOwner,
 ) -> Result<(Operation, Vec<CellInput>)> {
-    let mut inputs = Vec::new();
+    // The target comes first: a published binding answers for it.
+    let target = match slots.iter().find(|(slot, _)| *slot == declaration.target) {
+        Some((_, cell)) => *cell,
+        None => declaration.target.cell(store)?,
+    };
+    let mut inputs = vec![CellInput::Cell(target)];
     for (slot, cell) in slots {
         store.cell_put_name(
             &slot.0,
@@ -2354,6 +2531,7 @@ fn save_recovery_dependencies<'a>(
         .formula(&root.cell)?
         .ok_or("missing recovery dependency formula")?;
     formula.inputs.retain(|input| match input {
+        CellInput::Name(CellNameKey::Project(ProjectName::BaseKey(_))) => false,
         CellInput::Name(CellNameKey::Project(ProjectName::RecoverySource(key))) => {
             !key.starts_with("catalog:")
         }

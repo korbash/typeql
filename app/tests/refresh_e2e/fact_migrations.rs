@@ -56,7 +56,7 @@ fn reject_atomically(c: &Case) {
     assert_eq!(managed(c), before);
 }
 
-fn expanded(c: &Case, mapping: Option<&str>) {
+fn expanded(c: &Case) {
     c.revise(
         &model()
             .replace(
@@ -73,20 +73,28 @@ fn expanded(c: &Case, mapping: Option<&str>) {
                 "states.DISCOUNT = H.discount\ndwh.DEAL_HISTORY =",
             ),
     );
-    c.raw.execute_batch("CREATE TABLE PROMOTION(_batch_id INTEGER NOT NULL,id INTEGER NOT NULL,revision INTEGER NOT NULL,BUYER_ID INTEGER NOT NULL,AMOUNT REAL,STATUS TEXT NOT NULL,DISCOUNT REAL);
-    INSERT INTO PROMOTION VALUES(2,17,3,7,30,'paid',5)").unwrap();
-    c.register_schema("DEALS", 13, 3, "PROMOTION", mapping);
-    producer::manifest(&c.raw, "DEALS", 2, false, &[3]);
+    let [buyer, amount, status] = producer::DEAL else {
+        unreachable!()
+    };
+    let discount = ("DISCOUNT", "REAL", "discount");
+    c.format("DEALS", 3, &[*buyer, *amount, *status, discount]);
+    c.raw
+        .execute_batch("INSERT INTO DEALS_V3 VALUES(2,17,3,7,30,'paid',5)")
+        .unwrap();
+    producer::manifest(&c.raw, "DEALS", 2, false);
 }
 
-fn accept_format(c: &Case) {
-    let before = managed(c);
+#[test]
+fn nullable_addition_keeps_the_old_format_and_continues_with_a_delta() {
+    let c = original();
+    expanded(&c);
+    let before = managed(&c);
     c.reject("DEAL_HISTORY", Some("before_commit"));
-    assert_eq!(managed(c), before);
+    assert_eq!(managed(&c), before);
     let next = c.run("DEAL_HISTORY", &[]);
     assert_eq!(next.plan.migration.added, ["DISCOUNT"]);
     assert_eq!(next.receipt.counters.inserted, 1);
-    publish(c, "DEALS", 3, false, &[Live(17, 4, 1, 7, Some(37), "paid")]);
+    publish(&c, "DEALS", 3, false, &[Live(17, 4, 1, 7, Some(37), "paid")]);
     c.run("DEAL_HISTORY", &[]);
     assert_eq!(
         rows(
@@ -105,39 +113,12 @@ fn accept_format(c: &Case) {
 }
 
 #[test]
-fn nullable_addition_keeps_the_old_format_and_continues_with_a_delta() {
-    let c = original();
-    expanded(&c, None);
-    accept_format(&c);
-}
-#[test]
-fn pending_delta_can_install_a_nullable_field_with_an_explicit_mapping() {
-    let c = original();
-    expanded(
-        &c,
-        Some(
-            r#"{"id":"id","BUYER_ID":"BUYER_ID","AMOUNT":"AMOUNT","STATUS":"STATUS","DISCOUNT":"DISCOUNT"}"#,
-        ),
-    );
-    accept_format(&c);
-}
-#[test]
-fn historical_null_does_not_authorize_an_unmapped_pending_delta() {
-    let c = original();
-    expanded(
-        &c,
-        Some(r#"{"id":"id","BUYER_ID":"BUYER_ID","AMOUNT":"AMOUNT","STATUS":"STATUS"}"#),
-    );
-    reject_atomically(&c);
-}
-
-#[test]
 fn a_reader_can_switch_to_a_new_copy_of_the_physical_fact_key() {
     let c = original();
     c.run("DEALS", &[]);
     let copy = model().replace(
         "dwh.DEAL_HISTORY =",
-        "states.OTHER_ID=H.id\ndwh.DEAL_HISTORY =",
+        "states.OTHER_ID=H.key.id.key[1]\ndwh.DEAL_HISTORY =",
     );
     c.revise(&copy);
     let run = c.run("DEAL_HISTORY", &[]);
@@ -172,22 +153,6 @@ fn retained_equations_cannot_be_renamed_or_lost_even_on_a_break() {
         publish(&c, "DEALS", 2, true, &[Live(17, 3, 1, 8, Some(3), "paid")]);
         reject_atomically(&c);
     }
-}
-
-#[test]
-fn repeated_equations_must_agree_even_on_a_superseded_revision() {
-    let c = setup();
-    c.revise(&model().replace(
-        "dwh.DEAL_HISTORY =",
-        "states.COPY=H.amount\ndwh.DEAL_HISTORY =",
-    ));
-    c.raw.execute_batch("ALTER TABLE DEALS_V1 ADD COLUMN COPY REAL; ALTER TABLE DEALS_V2 ADD COLUMN COPY REAL;
-      UPDATE SCHEMAS SET layout=json_set(layout,'$.COPY',json_extract(layout,'$.AMOUNT')), columns=json_set(columns,'$.COPY','COPY') WHERE source='raw.DEALS' AND version IN (1,2);
-      INSERT INTO DEALS_V1 VALUES(1,17,1,7,10,'paid',10),(2,17,2,7,11,'paid',9),(2,17,3,7,12,'paid',12)").unwrap();
-    producer::manifest(&c.raw, "DEALS", 1, false, &[1]);
-    c.run("DEAL_HISTORY", &[]);
-    producer::manifest(&c.raw, "DEALS", 2, true, &[1]);
-    reject_atomically(&c);
 }
 
 #[test]

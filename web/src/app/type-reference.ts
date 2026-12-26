@@ -1,4 +1,4 @@
-import { navigationAddress } from '../../shared/address';
+import { navigationAddress, objectAddress } from '../../shared/address';
 import { namespaceHint } from './namespace-resolution';
 import { Component, computed, inject, input, output, signal } from '@angular/core';
 import { NgTemplateOutlet } from '@angular/common';
@@ -15,7 +15,7 @@ import { ExplorerState, sourcePath } from './explorer-state';
           @if(expanded()) { <span class="type-choice-panel" role="group" aria-label="Доступные объявления типа"><ng-container *ngTemplateOutlet="candidates" /></span> }
         </span>
       } @else { <ng-container *ngTemplateOutlet="candidates" /> }
-    } @else if(link().path || link().reference) {
+    } @else if(link().saved || link().path || link().reference) {
       <a [href]="url(link())" [title]="namespaceHint(link())" (click)="follow($event,url(link()))">{{link().displayName || link().name}}</a>
     } @else { <span [title]="namespaceHint(link())">{{link().displayName || link().name}}</span> }
     <ng-template #candidates>
@@ -39,7 +39,11 @@ export class TypeReference {
   resolution = computed(() => this.state.resolveType(this.link()));
   source = sourcePath;
   namespaceHint = namespaceHint;
-  url(link: InspectionLink) { return navigationAddress(link.path,this.objectUrl(),{inspect:this.inspect()?'1':undefined,ref:link.path?undefined:link.reference}); }
+  url(link: InspectionLink) {
+    // A graph reference identifies a node within its view, not a document.
+    if (link.saved) return objectAddress({saved:link.saved}) + '?inspect=1';
+    return navigationAddress(link.path,this.objectUrl(),{inspect:this.inspect()?'1':undefined,ref:link.path?undefined:link.reference});
+  }
   follow(event: MouseEvent, url: string) {
     if(event.button || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
     event.preventDefault(); event.stopPropagation(); this.navigate.emit(url);

@@ -42,7 +42,7 @@ n[7] = p.x:eq(n[6])
 n[8] = n[2]:not_()
 n[9] = (n[1] + n[6])
 n[10] = q2:eq(J1)
-n[11] = n[1]:lag{partition_by = p.g, order_by = p.id}
+n[11] = n[1]:lag{partition_by = p.g, order_by = p.id.key[1]}
 n[12] = n[7]:choose(p.b, n[10])
 n[13] = P:case{{p.c, q2}, {n[5], q2}}
 n[14] = P:case{{n[7], n[1]}, default = n[6]}

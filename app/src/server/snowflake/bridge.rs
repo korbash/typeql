@@ -2,7 +2,11 @@
 //! Only the control store may grant write access to one of these plans.
 use super::{api::Store, deploy};
 use crate::{
-    connectors::snowflake::{data_tests, publish::Input},
+    connectors::snowflake::{
+        data_tests,
+        publish::Input,
+        reread::{self, Difference, Slot},
+    },
     model_builder::ModelBuilder,
     refresh::saved_plan,
     saved::{SavedReply, SavedRequest},
@@ -61,6 +65,9 @@ pub(crate) trait Bridge: Store {
     ) -> Result<StatisticsManifest>;
 
     fn inputs(&self, build: &Build, release: Option<&str>) -> Result<Vec<Input>>;
+    /// States that the new slot reads differently from the open one, up to
+    /// the last delivery accepted by the open slot.
+    fn reread(&self, old: Slot<'_>, new: Slot<'_>, last: u64) -> Result<Vec<Difference>>;
     fn history_inputs(
         &self,
         snapshot: &ReleaseSnapshot,
@@ -196,6 +203,10 @@ impl Bridge for Live {
 
     fn inputs(&self, build: &Build, release: Option<&str>) -> Result<Vec<Input>> {
         crate::server::batches::snowflake_inputs(&self.config, build, release)
+    }
+
+    fn reread(&self, old: Slot<'_>, new: Slot<'_>, last: u64) -> Result<Vec<Difference>> {
+        reread::reread(&self.config.scope, old, new, last)
     }
 
     fn history_inputs(

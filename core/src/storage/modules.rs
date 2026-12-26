@@ -21,10 +21,12 @@ pub(super) struct ModuleRecord {
     pub executed: bool,
     pub output: Option<ModuleOutput>,
     pub callables: BTreeMap<String, CallableCode>,
-    pub(super) unavailable_export: Option<(String, String)>,
     pub conservative: Vec<String>,
     pub exports: Vec<CellNameKey>,
     pub(super) inputs: CodeInputs,
+    // The modules whose functions this execution ran without leaving a memo.
+    // The same execution in another Lua process needs their closures.
+    pub(super) closures: BTreeSet<String>,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -265,14 +267,22 @@ impl Store {
         Ok(())
     }
 
-    fn take_module_inputs(&self, name: &str) -> CodeInputs {
+    /// What the execution of the module observed: its inputs and the modules
+    /// whose closures it ran.
+    fn take_module_inputs(&self, name: &str) -> (CodeInputs, BTreeSet<String>) {
         let Some(wave) = self.rebuilding() else {
-            return CodeInputs::default();
+            return Default::default();
         };
-        wave.module_inputs
-            .borrow_mut()
-            .remove(name)
-            .unwrap_or_default()
+        (
+            wave.module_inputs
+                .borrow_mut()
+                .remove(name)
+                .unwrap_or_default(),
+            wave.module_closures
+                .borrow_mut()
+                .remove(name)
+                .unwrap_or_default(),
+        )
     }
 
     fn save_executed_module(&self, mut row: ModuleRecord) -> Result<()> {
@@ -358,8 +368,7 @@ impl Store {
         row.path = path.into();
         row.output = None;
         row.callables.clear();
-        row.inputs = self.take_module_inputs(name);
-        row.unavailable_export = unavailable.clone();
+        (row.inputs, row.closures) = self.take_module_inputs(name);
         if let Some(address) = unavailable {
             // A wait can originate from a cached callable whose body could
             // not be restored. Subscribe to the unavailable address, even
@@ -483,8 +492,7 @@ impl Store {
         row.path = path.into();
         row.output = None;
         row.callables.clear();
-        row.unavailable_export = None;
-        row.inputs = self.take_module_inputs(name);
+        (row.inputs, row.closures) = self.take_module_inputs(name);
         self.save_executed_module(row)?;
         Ok(true)
     }
@@ -561,9 +569,11 @@ impl Store {
         for callable in callables.values_mut() {
             self.position_callable(callable, true)?;
         }
+        let (inputs, closures) = self.take_module_inputs(&result.name);
         self.save_executed_module(ModuleRecord {
             exports: self.cell_module_exports(&result.name)?,
-            inputs: self.take_module_inputs(&result.name),
+            inputs,
+            closures,
             name: result.name.clone(),
             path: result.path,
             output: Some(output.clone()),
@@ -655,7 +665,7 @@ impl Store {
         let mut result = Vec::new();
         for (address, binding) in self.cell_namespace_functions()? {
             let CellNameKey::Object {
-                namespace: NameNamespace::Public(namespace),
+                namespace: NameNamespace(namespace),
                 name,
             } = address
             else {
@@ -780,6 +790,14 @@ impl Store {
         wave.module_files
             .borrow_mut()
             .insert(module.into(), self.canonical_file_path(path));
+    }
+
+    /// The file whose Lua code the builder executes now. A tail call leaves no
+    /// frame of it to take the access file from.
+    pub(crate) fn executing_file(&self) -> Option<String> {
+        let (module, _) = self.saved_name_context()?;
+        let files = self.rebuilding()?.module_files.borrow();
+        files.get(&module).cloned()
     }
 
     /// A file-scope fact recorded while the builder executes a module names that
@@ -910,7 +928,7 @@ impl Store {
                 key => key,
             };
             if let CellNameKey::Object {
-                namespace: NameNamespace::Public(ns),
+                namespace: NameNamespace(ns),
                 name,
             } = key
             {
@@ -957,7 +975,7 @@ impl Store {
             .collect::<Result<Vec<_>>>()?;
         let mut names = std::collections::BTreeSet::new();
         for owner in owners {
-            let source::RegionOwner::Name { key, declared_by } = owner;
+            let source::RegionOwner { key, declared_by } = owner;
             if self.cell_get_name(&key)?.iter().any(|candidate| {
                 candidate.metadata.owner() == declared_by
                     && candidate.metadata.definition().is_some_and(|definition| {

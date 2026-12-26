@@ -1,10 +1,26 @@
 //! Registration is an immutable cell subscribed to a Name family or a view.
 use super::*;
 use crate::{
+    history,
     scope::{FileScope, Import},
     semantic_plan::domains::{Compatibility, Domain},
     storage::CellNameKey,
 };
+
+// Publishing a history also exposes its existing branch fields. Carriers of
+// one family property are that one function, not additional user
+// definitions, however their populations lie relative to one another.
+fn same_family_function(
+    left: CellId,
+    right: CellId,
+    fetch: &mut dyn crate::storage::ReadCells,
+) -> Result<bool> {
+    let mut functions = history::FamilyFunctions::default();
+    let Some(function) = functions.of(left, fetch)? else {
+        return Ok(false);
+    };
+    Ok(functions.of(right, fetch)? == Some(function))
+}
 
 impl Evaluator {
     pub(super) fn select_metric_family(
@@ -131,25 +147,28 @@ impl Evaluator {
                     Value::Error(cause) => cause.clone(),
                     _ => incompatible("compatibility is not proved"),
                 })?;
-            domains.push(domain);
+            domains.push((*cell, domain));
         }
         if domains.len() < 2 {
             return Ok(());
         }
-        // Independent declared roots are disjoint. Compare same-root and
-        // unindexed domains in declaration order so the first error is stable.
+        let roots = domains
+            .iter()
+            .map(|(_, domain)| domain.comparison_root())
+            .collect::<Result<Vec<_>>>()?;
+        // Keep declaration order so the first error is stable.
         let mut by_root = BTreeMap::<_, Vec<_>>::new();
         let mut unknown = Vec::new();
-        for (index, domain) in domains.iter().enumerate() {
-            if let Some(root) = domain.declared_root() {
+        for (index, root) in roots.iter().enumerate() {
+            if let Some(root) = root {
                 by_root.entry(root).or_default().push(index);
             } else {
                 unknown.push(index);
             }
         }
-        for (index, a) in domains.iter().enumerate() {
+        for (index, (left, a)) in domains.iter().enumerate() {
             let mut compatible = Vec::new();
-            let indices = if let Some(root) = a.declared_root() {
+            let indices = if let Some(root) = &roots[index] {
                 let same = &by_root[root];
                 compatible.extend(
                     same[same.partition_point(|other| *other <= index)..]
@@ -167,7 +186,7 @@ impl Evaluator {
                 (index + 1..domains.len()).collect()
             };
             for other in indices {
-                let b = &domains[other];
+                let (right, b) = &domains[other];
                 let reason = match a.compatibility(b)? {
                     Compatibility::Compatible => continue,
                     Compatibility::Equal => {
@@ -177,6 +196,8 @@ impl Evaluator {
                         )
                         .into())
                     }
+                    _ if same_family_function(*left, *right, fetch)? => continue,
+                    Compatibility::Nested => "nested domains are not proved disjoint",
                     Compatibility::Overlap => "overlap without nesting",
                     Compatibility::Unknown => "compatibility is not proved",
                 };

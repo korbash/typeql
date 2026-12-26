@@ -254,7 +254,7 @@ fn nullable_symbolic_checks_match_the_initial_kernel_and_have_boolean_types_and_
         let changed = check(&other_value, &target_cell);
         let changed_result = evaluate(&mut e, &changed, &cells);
         assert_ne!(f.id().unwrap(), changed.id().unwrap());
-        assert_eq!(r.type_hash, changed_result.type_hash);
+        assert_eq!(r.type_id(), changed_result.type_id());
         let all_null = check(&null_value, &target_cell);
         assert!(
             !plan(&evaluate(&mut e, &all_null, &cells))
@@ -330,9 +330,9 @@ fn metric_as_dimension_uses_nonnullness_and_preserves_target_and_filtered_groupe
         r.validate_inputs(&f).unwrap();
         if let Some((old_id, hash)) = &prior {
             assert_ne!(&f.id().unwrap(), old_id);
-            assert_eq!(&r.type_hash, hash);
+            assert_eq!(&r.type_id(), hash);
         }
-        prior = Some((f.id().unwrap(), r.type_hash));
+        prior = Some((f.id().unwrap(), r.type_id()));
     }
     let number_target = set(&mut cells, &types["Number"]);
     let aggregate = CellFormula {
@@ -398,7 +398,7 @@ fn fixed_finite_set_check_and_its_not_complement_lower_to_total_sql_with_an_expl
         ],
     };
     let negative_result = evaluate(&mut e, &negative, &cells);
-    assert_eq!(negative_result.type_hash, cells[&positive].1.type_hash);
+    assert_eq!(negative_result.type_id(), cells[&positive].1.type_id());
     let negative = insert(&mut cells, negative, negative_result);
     for (cell, complement) in [(&positive, false), (&negative, true)] {
         let graph = sql_fixture::dimension(&cells, cell, "checked",
@@ -450,8 +450,8 @@ fn static_namespace_name_reads_reselect_current_cells_with_same_and_different_ty
     let bv = evaluate(&mut e, &b, &cells);
     let cv = evaluate(&mut e, &c, &cells);
     assert_ne!(a.id().unwrap(), b.id().unwrap());
-    assert_eq!(av.type_hash, bv.type_hash);
-    assert_ne!(av.type_hash, cv.type_hash);
+    assert_eq!(av.type_id(), bv.type_id());
+    assert_ne!(av.type_id(), cv.type_id());
     for formula in [&a, &b, &c] {
         assert!(formula.inputs.contains(&CellInput::Name(key.clone())));
         evaluate(&mut e, formula, &cells)

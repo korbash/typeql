@@ -31,6 +31,56 @@ fn union(e: &mut Evaluator, cells: &mut Cells, parts: &[CellId]) -> CellId {
     insert(cells, f, value)
 }
 #[test]
+fn independent_history_domains_do_not_compare_every_pair_of_variants() {
+    use crate::semantic_plan::identity::{BaseIdentity, NominalDeclKey};
+    let (types, _) = setup();
+    let measured = |size| {
+        let mut cells = Cells::new();
+        let mut fields = Vec::new();
+        let mut evaluator = Evaluator::new(&types).unwrap();
+        for i in 0..size {
+            let family = NominalDeclKey {
+                namespace: "sensor".into(),
+                name: format!("Stream{i}"),
+            };
+            let root = Type::Base(BaseIdentity::Declared(family.clone()));
+            let variants = ["branch:1", "branch:deleted"].map(|role| {
+                Type::family_member(
+                    family.clone(),
+                    crate::history::role(&family, role),
+                    root.clone(),
+                )
+            });
+            let dtype = Type::join_parts(variants.into_iter().collect()).unwrap();
+            let source = dimension(&mut cells, &dtype);
+            fields.push(constant(&mut cells, &source, &dtype, &types["Integer"], i));
+        }
+        let mut check = |fields: &[CellId]| {
+            evaluator.check_metric_domains(
+                &"sensor".into(),
+                "reading",
+                fields.iter(),
+                &mut |id: &CellId| Ok(cells[id].clone()),
+            )
+        };
+        let (result, work) = crate::interrupt::measured_work(|| check(&fields));
+        result.unwrap();
+        fields.push(fields[0]);
+        assert!(check(&fields)
+            .unwrap_err()
+            .to_string()
+            .contains("duplicate export"));
+        work
+    };
+    let small = measured(12);
+    let large = measured(48);
+    assert!(
+        large <= 5 * small + 16,
+        "work for 12 and 48 histories: {small}, {large}"
+    );
+}
+
+#[test]
 fn union_preserves_disjoint_nominal_facts_and_deduplicates_type_without_new_base() {
     use crate::semantic_plan::identity::{BaseIdentity, NominalDeclKey};
     let (types, a) = setup();
@@ -45,9 +95,9 @@ fn union_preserves_disjoint_nominal_facts_and_deduplicates_type_without_new_base
     let ab = union(&mut e, &mut cells, &[ai.clone(), bi.clone(), ai.clone()]);
     let ba = union(&mut e, &mut cells, &[bi.clone(), ai.clone()]);
     assert_ne!(ab, ba);
-    assert_eq!(cells[&ab].1.type_hash, cells[&ba].1.type_hash);
+    assert_eq!(cells[&ab].1.type_id(), cells[&ba].1.type_id());
     let aa = union(&mut e, &mut cells, &[ai.clone(), ai.clone()]);
-    assert_eq!(cells[&aa].1.type_hash, cells[&ai].1.type_hash);
+    assert_eq!(cells[&aa].1.type_id(), cells[&ai].1.type_id());
     let ak = a.clone();
     let bk = b.clone();
     assert!(ak.disjoint(&bk).unwrap());
@@ -79,7 +129,7 @@ fn metric_union_uses_defined_input_facts_and_keeps_falsy_values() {
     ] {
         let metric = super::dates::scalar(&mut cells, &rows, &item, &types[name], value, false);
         let result = union(&mut e, &mut cells, &[metric.clone(), metric]);
-        assert_eq!(cells[&result].1.type_hash, cells[&rows].1.type_hash);
+        assert_eq!(cells[&result].1.type_id(), cells[&rows].1.type_id());
         assert!(
             matches!(&cells[&result].1.value,Value::Set{source:Some(Source::Union(parts)),..} if parts.iter().all(|part|matches!(part,Source::Filter{..})))
         );

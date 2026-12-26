@@ -335,6 +335,10 @@ pub(crate) enum SdkOperator {
         label: LuaArgument,
         argument_count: usize,
     },
+    Known {
+        receiver: DimensionInput,
+        argument_count: usize,
+    },
     Current {
         receiver: DimensionInput,
         argument_count: usize,
@@ -373,10 +377,11 @@ pub(crate) enum SdkOperator {
         operator: String,
     },
     UnpublishedDimension,
-    /// `tq.dimension(parent)` that is never published still checks its parent.
+    /// An unpublished constructor still checks its parent or its key type.
     LocalDimension {
         arguments: usize,
         parent: Option<DimensionInput>,
+        options: Option<LuaArgument>,
     },
     NamedProduct {
         fields: LuaArgument,
@@ -422,6 +427,7 @@ impl SdkOperator {
             Self::Duration { .. } => "duration",
             Self::HistoryFamily { .. } => "history",
             Self::HistoryBranch { .. } => "history branch",
+            Self::Known { .. } => "known",
             Self::Current { .. } => "current",
             Self::OneOf { .. } => "one_of",
             Self::Tuple { .. } => "tuple",
@@ -471,7 +477,7 @@ impl SymbolKind {
 #[serde(deny_unknown_fields)]
 pub(crate) struct TableBinding {
     #[serde(default)]
-    pub(crate) json: std::collections::BTreeMap<String, crate::model::DocumentStorage>,
+    pub(crate) json: std::collections::BTreeMap<String, crate::model::DocumentFormat>,
     pub(crate) database: String,
     pub(crate) table: String,
     /// The trusted row key by physical column names (`key = {...}`).
@@ -599,6 +605,7 @@ pub(crate) struct DimensionDeclaration {
     pub(crate) namespace: String,
     pub(crate) arguments: usize,
     pub(crate) parent: Option<DimensionInput>,
+    pub(crate) options: Option<LuaArgument>,
     pub(crate) parent_location: Option<DeclarationLocation>,
     pub(crate) location: DeclarationLocation,
     pub(crate) anchor: Option<usize>,
@@ -1065,6 +1072,9 @@ pub struct DeferredCall {
     pub name: String,
     pub location: DeclarationLocation,
     pub restore: Option<String>,
+    /// With `restore`: the modules whose closures the Lua process holds.
+    #[serde(default)]
+    pub loaded: Vec<String>,
     #[serde(default)]
     pub chain: Vec<DeclarationLocation>,
 }
@@ -1095,7 +1105,6 @@ pub enum StorageRequest {
         path: String,
         source: String,
     },
-    InputVersions {},
     ModuleGet {
         name: String,
         path: String,
@@ -1135,7 +1144,6 @@ pub enum GraphRequest {
 pub enum LuaResponse {
     Acknowledged(bool),
     Captures(Vec<DimensionInput>),
-    InputVersions(std::collections::BTreeMap<String, Option<String>>),
     ModuleInfo(ModuleInfo),
     ModuleOutput(ModuleOutput),
     Callable(Option<CallableCode>),
@@ -1157,9 +1165,6 @@ impl crate::Engine {
                     .map(acknowledge),
                 StorageRequest::RuntimeSource { path, source } => {
                     self.runtime_source(path, source).map(acknowledge)
-                }
-                StorageRequest::InputVersions {} => {
-                    self.input_versions().map(LuaResponse::InputVersions)
                 }
                 StorageRequest::ModuleGet { name, path } => {
                     self.module_get(&name, &path).map(LuaResponse::ModuleInfo)

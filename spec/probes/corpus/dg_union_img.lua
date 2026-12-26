@@ -10,5 +10,5 @@ local T, t = W2.T, W2.t
 local O = tq.file_namespace("output")
 
 local x = tq.one_of{User, Bot}
-local I = x:with_namespace(s).id:image()
+local I = x:with_namespace(s).id.key[1]:image()
 return I

@@ -4,6 +4,7 @@ use crate::formula::ExpressionKind;
 
 mod facts;
 mod history;
+mod relative_types;
 mod transport;
 
 /// `dwh.<table> = Row:materialized_as{database='main', table=<table>, key={}}`
@@ -30,7 +31,7 @@ fn table_with_key(table: &str, columns: Value, key: Value) -> Vec<Value> {
 fn row_fixture(mut records: Vec<Value>) -> Value {
     records.insert(
         0,
-        json!({"kind":"dimension","ref":"@typeql:d","name":"Row","arguments":0}),
+        json!({"kind":"dimension","ref":"@typeql:d","name":"Row","arguments":1,"options":{"kind":"table","entries":{"s:key":{"dimension":{"$typeql_builtin":"Number"}}}}}),
     );
     super::identity_tests::proven_fixture(json!({ "records": records }))
 }
@@ -63,7 +64,7 @@ fn rejected_writers_do_not_reserve_or_partially_publish_a_table() -> Result<()> 
         engine.saved_names_begin("model")?;
         let mut records = vec![
             json!({"kind":"field","ref":"@typeql:id","domain":"@typeql:d",
-            "name":"id","returns":"number",
+            "name":"serial","returns":"number",
             "options":{"kind":"table","entries":{"s:inverse":{"value":true}}}}),
         ];
         for (name, database, table) in [("A", "main.data", "rows"), ("B", "main", "data.rows")] {
@@ -155,15 +156,18 @@ fn storage_checks_are_optional_and_each_requested_table_set_must_suffice() {
         let mut engine = crate::Engine::memory().unwrap();
         engine.command(crate::Transaction::Begin).unwrap();
         engine.saved_names_begin("model").unwrap();
+        let key = crate::storage::CellNameKey::base_key(
+            &crate::semantic_plan::identity::NominalDeclKey {
+                namespace: "fixture".into(), name: "Row".into(),
+            },
+        ).unwrap();
         let mut records = vec![
-            json!({"kind":"field","ref":"@typeql:id","domain":"@typeql:d","name":"id",
-                "returns":"number","options":{"kind":"table","entries":{"s:inverse":{"value":true}}}}),
             json!({"kind":"field","ref":"@typeql:amount","domain":"@typeql:d","name":"amount",
                 "returns":"number"}),
         ];
         if publish {
             for table in ["ids", "full"] {
-                let mut columns = vec![json!({"name":"ID","value":{"reference":"@typeql:id"}})];
+                let mut columns = vec![json!({"name":"ID","value":{"reference":{"$typeql_name":key}}})];
                 if table == "full" {
                     columns.push(json!({"name":"AMOUNT","value":{"reference":"@typeql:amount"}}));
                 }
@@ -324,6 +328,102 @@ fn failed_module_discards_new_binding_before_schema_reads() {
     });
 }
 
+/// The cell of a published table is the only record of its contract: a
+/// republication with other bindings selects a new cell, and a reopened
+/// store reads exactly the literals and inputs of that cell.
+#[test]
+fn table_contract_is_its_cell_across_republication_and_reopen() -> Result<()> {
+    use crate::storage::bindings::{columns, Contract, Storage};
+    use crate::storage::{CellNameKey, ProjectName};
+    let root = std::env::temp_dir().join(format!(
+        "typeql-binding-cells-{}-{:?}",
+        std::process::id(),
+        std::time::SystemTime::now()
+    ));
+    std::fs::create_dir_all(&root).unwrap();
+    let path = root.join("model.redb");
+    // (physical table, column names) as readers see them, and the cell.
+    let read = |engine: &crate::Engine| -> Result<(String, Vec<String>, crate::storage::CellId)> {
+        engine.with(|| {
+            crate::context::with(|c| {
+                let mut tables = c
+                    .store
+                    .physical_bindings()?
+                    .into_iter()
+                    .filter_map(|(key, binding)| match binding.contract {
+                        Contract::Representation(table) => Some((key, table)),
+                        Contract::Recovery(_) => None,
+                    })
+                    .collect::<Vec<_>>();
+                assert_eq!(tables.len(), 1);
+                let (key, table) = tables.pop().unwrap();
+                let Storage::Table(storage) = &table.storage else {
+                    panic!("a physical table");
+                };
+                let names = columns(&c.store, &table.selection.cell(&c.store)?)?
+                    .into_iter()
+                    .map(|(name, _)| name)
+                    .collect();
+                let cell = c
+                    .store
+                    .cell_get_name(&CellNameKey::Project(ProjectName::Binding(key)))?
+                    .unwrap()
+                    .cell;
+                // Every reader goes through the cell the Name selects.
+                let Some(Operation::ImplementationRepresentation { storage: literal, .. }) =
+                    c.store.formula(&cell)?.map(|formula| formula.operation)
+                else {
+                    panic!("the binding selects its table cell");
+                };
+                assert_eq!(literal, table.storage);
+                Ok((storage.table.clone(), names, cell))
+            })
+        })
+    };
+    let publish = |engine: &mut crate::Engine, table: &str, columns: Value| -> Result<()> {
+        engine.command(crate::Transaction::Begin)?;
+        engine.saved_names_begin("model")?;
+        engine.saved_name_scope("model", false, true)?;
+        let mut records = vec![json!({"kind":"field","ref":"@typeql:f","domain":"@typeql:d",
+            "name":"value","returns":"number","location":{"path":"/model.lua","line":2}})];
+        // One table object `dwh.rows`, published again with other bindings.
+        records.extend(table_records(table, columns));
+        records[2]["name"] = json!("rows");
+        append_fixture(engine, row_fixture(records))?;
+        engine.save_module_return(crate::lua_boundary::ModuleSave {
+            name: "model".into(),
+            path: "/model.lua".into(),
+            output: crate::lua_boundary::LuaValue::Literal(crate::datum::Datum::Boolean(true)),
+            callables: Default::default(),
+            conservative: Vec::new(),
+        })?;
+        engine.saved_name_scope_finish("model", false)?;
+        engine.saved_names_finish()?;
+        engine.validate_declarations()?;
+        engine.command(crate::Transaction::Commit)
+    };
+    let mut engine = crate::Engine::open(&path)?;
+    publish(&mut engine, "first", json!([]))?;
+    let (table, names, first) = read(&engine)?;
+    assert_eq!((table.as_str(), names.len()), ("first", 0));
+    publish(
+        &mut engine,
+        "second",
+        json!([{"name":"VALUE","value":{"reference":"@typeql:f"}}]),
+    )?;
+    let republished = read(&engine)?;
+    // The same binding address now selects the new cell only.
+    assert_eq!(republished.0, "second");
+    assert_eq!(republished.1, ["VALUE"]);
+    assert_ne!(republished.2, first);
+    drop(engine);
+    let reopened = crate::Engine::open(&path)?;
+    assert_eq!(read(&reopened)?, republished);
+    drop(reopened);
+    std::fs::remove_dir_all(root).unwrap();
+    Ok(())
+}
+
 #[test]
 fn lua_catalog_registration_is_retired() {
     let error = serde_json::from_value::<crate::lua_boundary::LuaRequest>(json!({
@@ -388,7 +488,7 @@ fn saved_type_projection_reads_its_cell_without_publication() {
     owner.command(crate::Transaction::Begin).unwrap();
     append_fixture(&owner, super::identity_tests::proven_fixture(json!({"records":[
 
-        {"kind":"dimension","ref":"@typeql:d","name":"Row","arguments":0,"location":{"path":"/virtual/cold-type.lua","line":1}}
+        {"kind":"dimension","ref":"@typeql:d","name":"Row","arguments":1,"options":{"kind":"table","entries":{"s:key":{"dimension":{"$typeql_builtin":"Number"}}}},"location":{"path":"/virtual/cold-type.lua","line":1}}
     ]}))).unwrap();
     owner.command(crate::Transaction::Commit).unwrap();
 
@@ -416,7 +516,7 @@ fn changing_realization_does_not_invalidate_a_logical_member() {
     engine.command(crate::Transaction::Begin).unwrap();
     append_fixture(&engine,super::identity_tests::proven_fixture(json!({"records":[
 
-            {"kind":"dimension","ref":"@typeql:d","name":"Row","arguments":0,"location":{"path":"/virtual/cell-model.lua","line":1}},
+            {"kind":"dimension","ref":"@typeql:d","name":"Row","arguments":1,"options":{"kind":"table","entries":{"s:key":{"dimension":{"$typeql_builtin":"Number"}}}},"location":{"path":"/virtual/cell-model.lua","line":1}},
             {"kind":"field","ref":"@typeql:f","domain":"@typeql:d","name":"value","returns":"number","location":{"path":"/virtual/cell-model.lua","line":2}}
         ]}))).unwrap();
     let both = engine
@@ -485,12 +585,12 @@ fn changing_realization_does_not_invalidate_a_logical_member() {
                     key: Some(vec![]),
                     json: Default::default(),
                 });
-                let origin = NameOwner::from_module(binding.owner.clone());
                 use crate::storage::{CellNameKey, ProjectName};
                 let root = c
                     .store
                     .cell_get_name(&CellNameKey::Project(ProjectName::Binding(key.clone())))?
                     .unwrap();
+                let origin = root.metadata.owner_origin();
                 c.store.stage_physical_binding(
                     &key,
                     root.cell,
@@ -498,7 +598,8 @@ fn changing_realization_does_not_invalidate_a_logical_member() {
                     origin,
                     root.metadata.definition().cloned(),
                 )?;
-                assert_eq!(c.store.stats().cells_created, before);
+                // Only the new table cell, which records the contract.
+                assert_eq!(c.store.stats().cells_created, before + 1);
                 Ok(())
             })
         })
@@ -510,13 +611,13 @@ fn changing_realization_does_not_invalidate_a_logical_member() {
 }
 
 #[test]
-fn hidden_specific_declaration_cannot_shadow_visible_general_declaration() {
+fn a_hidden_declaration_is_no_candidate_and_a_visible_narrower_one_has_no_priority() {
     let mut engine = crate::Engine::memory().unwrap();
     engine.command(crate::Transaction::Begin).unwrap();
     append_fixture(&engine, super::identity_tests::proven_fixture(json!({"records":[
 
-        {"kind":"dimension","ref":"@typeql:a","name":"A","arguments":0},
-        {"kind":"dimension","ref":"@typeql:b","name":"B","arguments":0},
+        {"kind":"dimension","ref":"@typeql:a","name":"A","arguments":1,"options":{"kind":"table","entries":{"s:key":{"dimension":{"$typeql_builtin":"Number"}}}}},
+        {"kind":"dimension","ref":"@typeql:b","name":"B","arguments":1,"options":{"kind":"table","entries":{"s:key":{"dimension":{"$typeql_builtin":"Number"}}}}},
         {"kind":"field","ref":"@typeql:specific","namespace":"specific","name":"value",
             "domain":"@typeql:a","returns":"number"},
         {"kind":"namespace","ref":"@typeql:general_ns","name":"general","location":{"path":"fixture.lua","line":1}},
@@ -537,30 +638,51 @@ fn hidden_specific_declaration_cannot_shadow_visible_general_declaration() {
         .with(|| {
             crate::context::with(|c| -> Result<()> {
                 let graph = c.module_graph.borrow();
-                let receiver = reference(&graph, &json!("@typeql:a"))?;
                 let general = reference(&graph, &json!("@typeql:general"))?;
                 let specific = reference(&graph, &json!("@typeql:specific"))?;
-                for (path, namespace, expected, candidate_count) in [
-                    ("hidden.lua", "general", general, 1),
-                    ("visible.lua", "specific", specific, 2),
-                ] {
-                    let selected = graph.lookup_decision(
+                let lookup = |path: &str, receiver: &str| {
+                    graph.lookup_decision(
                         &json!({"name":"value","scope":{"path":path}}),
-                        &receiver,
+                        &reference(&graph, &json!(receiver))?,
                         false,
-                    )?;
-                    assert_eq!(selected.candidates.len(), candidate_count);
+                    )
+                };
+                // A hidden declaration is no candidate. The same read is
+                // ambiguous in the file that sees both: the narrower domain
+                // gives the specific declaration no priority.
+                for (path, receiver) in [("hidden.lua", "@typeql:a"), ("visible.lua", "@typeql:b")]
+                {
+                    let selected = lookup(path, receiver)?;
+                    assert_eq!(selected.candidates.len(), 1);
                     let [(name, cell)] = selected.names.as_slice() else {
-                        panic!("expected one winner for {path}")
+                        panic!("expected one applicable declaration for {path}")
                     };
-                    let (scope, spelling) = name.member().unwrap();
-                    assert_eq!(scope.public(), Some(namespace));
-                    assert_eq!(spelling, "value");
-                    assert_eq!(*cell, expected);
-                    assert_eq!(
-                        selected.formula.inputs[1],
-                        crate::storage::CellInput::Cell(expected)
-                    );
+                    assert_eq!(name.member().unwrap().0.as_str(), "general");
+                    assert_eq!(*cell, general);
+                    assert!(selected.formula.operation.condition().is_none());
+                }
+                let ambiguous = lookup("visible.lua", "@typeql:a")?;
+                let Some(
+                    crate::semantic_plan::evaluation::SelectionCondition::RejectedNameConflict {
+                        conflicts,
+                    },
+                ) =
+                    ambiguous.formula.operation.condition()
+                else {
+                    panic!("two applicable declarations must conflict")
+                };
+                let mut namespaces = conflicts[0]
+                    .bindings
+                    .iter()
+                    .map(|key| key.member().unwrap().0.as_str())
+                    .collect::<Vec<_>>();
+                namespaces.sort_unstable();
+                assert_eq!(namespaces, ["general", "specific"]);
+                for cell in [general, specific] {
+                    assert!(ambiguous
+                        .formula
+                        .inputs
+                        .contains(&crate::storage::CellInput::Cell(cell)));
                 }
                 Ok(())
             })
@@ -823,7 +945,7 @@ fn published_alias_of_defined_dimension_preserves_exact_member_type() -> Result<
         super::identity_tests::proven_fixture(json!({"records":[
             {"kind":"namespace","ref":"@typeql:exports","name":"exports",
                 "location":{"path":"fixture.lua","line":1}},
-            {"kind":"dimension","ref":"@typeql:row","name":"Row","arguments":0},
+            {"kind":"dimension","ref":"@typeql:row","name":"Row","arguments":1,"options":{"kind":"table","entries":{"s:key":{"dimension":{"$typeql_builtin":"Number"}}}}},
             {"kind":"sdk","name":"set_operation","operator":"public_union","ref":"@typeql:nullable-bool",
                 "left":{"dimension":"boolean"},"right":{"dimension":"null"}},
             {"kind":"field","ref":"@typeql:flag","domain":"@typeql:row","name":"confirmed",
@@ -986,7 +1108,7 @@ fn pending_aliases_share_the_missing_name_and_recover_together() -> Result<()> {
     append_fixture(
         &engine,
         super::identity_tests::proven_fixture(json!({"records":[
-            {"kind":"dimension","ref":"@typeql:row","name":"Row","arguments":0},
+            {"kind":"dimension","ref":"@typeql:row","name":"Row","arguments":1,"options":{"kind":"table","entries":{"s:key":{"dimension":{"$typeql_builtin":"Number"}}}}},
             {"kind":"export","ref":"@typeql:source","namespace":"@typeql:ns","name":"Source",
                 "value":"@typeql:row","location":{"path":"fixture.lua","line":4}}
         ]})),
@@ -1017,7 +1139,7 @@ fn resolved_object_aliases_do_not_build_a_temporary_reader_before_repair() -> Re
             {"kind":"namespace","ref":"@typeql:ns","name":"exports","location":{"path":"fixture.lua","line":1}},
             {"kind":"member","ref":"@typeql:reader","receiver":source,"name":"value",
                 "scope":{"namespace":"fixture"},"location":{"path":"fixture.lua","line":2}},
-            {"kind":"dimension","ref":"@typeql:row","name":"Row","arguments":0},
+            {"kind":"dimension","ref":"@typeql:row","name":"Row","arguments":1,"options":{"kind":"table","entries":{"s:key":{"dimension":{"$typeql_builtin":"Number"}}}}},
             {"kind":"field","ref":"@typeql:value","domain":"@typeql:row","name":"value","returns":"number"},
             {"kind":"export","ref":"@typeql:source","namespace":"@typeql:ns","name":"Source",
                 "value":"@typeql:row","location":{"path":"fixture.lua","line":4}}
@@ -1075,11 +1197,11 @@ fn shared_scalar_cases_keep_their_own_projection_scope() -> Result<()> {
             {"input":"number","name":"Number"},{"input":"integer","name":"Integer"},
             {"input":"null","name":"Null"},{"input":"record","name":"Record"},{"input":"boolean","name":"Bool"}
         ],"records":[
-            {"kind":"dimension","ref":"@typeql:d","name":"Deal","arguments":0},
-            {"kind":"dimension","ref":"@typeql:p","name":"P","arguments":0},
-            {"kind":"dimension","ref":"@typeql:q","name":"Q","arguments":0},
+            {"kind":"dimension","ref":"@typeql:d","name":"Deal","arguments":1,"options":{"kind":"table","entries":{"s:key":{"dimension":{"$typeql_builtin":"Number"}}}}},
+            {"kind":"dimension","ref":"@typeql:p","name":"P","arguments":1,"options":{"kind":"table","entries":{"s:key":{"dimension":{"$typeql_builtin":"Number"}}}}},
+            {"kind":"dimension","ref":"@typeql:q","name":"Q","arguments":1,"options":{"kind":"table","entries":{"s:key":{"dimension":{"$typeql_builtin":"Number"}}}}},
             {"kind":"sdk","name":"set_operation","operator":"public_union","ref":"@typeql:nullable","left":{"dimension":"integer"},"right":{"dimension":"null"}},
-            {"kind":"field","ref":"@typeql:id","domain":"@typeql:d","name":"id","returns":"integer"},
+            {"kind":"field","ref":"@typeql:id","domain":"@typeql:d","name":"serial","returns":"integer"},
             {"kind":"field","ref":"@typeql:g","domain":"@typeql:d","name":"g","returns":"@typeql:nullable"},
             {"kind":"field","ref":"@typeql:amt","domain":"@typeql:d","name":"amt","returns":"@typeql:nullable"},
             {"kind":"field","ref":"@typeql:p_ref","domain":"@typeql:d","name":"p","returns":"@typeql:p"},
@@ -1136,8 +1258,8 @@ fn crosschecks_follow_logical_keys_and_the_exact_referenced_image() -> Result<()
     engine.command(crate::Transaction::Begin)?;
     engine.saved_names_begin("model")?;
     let mut records = vec![
-        json!({"kind":"dimension","ref":"@typeql:party","name":"Party","arguments":0}),
-        json!({"kind":"field","ref":"@typeql:id","domain":"@typeql:d","name":"id",
+        json!({"kind":"dimension","ref":"@typeql:party","name":"Party","arguments":1,"options":{"kind":"table","entries":{"s:key":{"dimension":{"$typeql_builtin":"Number"}}}}}),
+        json!({"kind":"field","ref":"@typeql:id","domain":"@typeql:d","name":"serial",
             "returns":"number","options":{"kind":"table","entries":{"s:inverse":{"value":true}}}}),
         json!({"kind":"field","ref":"@typeql:code","domain":"@typeql:party","name":"code",
             "returns":"number","options":{"kind":"table","entries":{"s:inverse":{"value":true}}}}),
@@ -1222,7 +1344,7 @@ fn crosschecks_cannot_use_another_contract_for_the_same_physical_scan() -> Resul
     engine.command(crate::Transaction::Begin)?;
     engine.saved_names_begin("model")?;
     let mut records = vec![
-        json!({"kind":"field","ref":"@typeql:id","domain":"@typeql:d","name":"id",
+        json!({"kind":"field","ref":"@typeql:id","domain":"@typeql:d","name":"serial",
             "returns":"number","options":{"kind":"table","entries":{"s:inverse":{"value":true}}}}),
         json!({"kind":"field","ref":"@typeql:value","domain":"@typeql:d","name":"amount",
             "returns":"number"}),

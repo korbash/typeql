@@ -7,6 +7,107 @@ use std::{
 use typeql_lsp::platform::file_uri;
 
 #[test]
+fn namespace_hover_and_definition_follow_current_publications() {
+    let mut lsp = Lsp::new(0.0);
+    let source = r#"local api = tq.namespace("demo")
+local imported = tq.use('demo', {only = {'field'}})
+local item = imported.Item
+local copy = tq.use(api)
+local unrelated = "demo"
+local function shadow(tq) return tq.namespace("demo") end
+local own = tq.file_namespace("local_only")
+own.Row = tq.dimension{key=tq.Integer}
+local sdk = tq
+local alias = sdk.use(api:only{"field"})
+"#;
+    lsp.open(source);
+    lsp.saved(
+        "demo/extra.lua",
+        "local function make() end\ntq.namespace('demo').make = make\ntq.namespace('demo').more = function() end\n",
+    );
+    lsp.saved(
+        "demo/metrics.lua",
+        "local n = tq.use('demo')\nn.Item:with_namespace(n):declare('cost', tq.Number)\n",
+    );
+    let request = |lsp: &mut Lsp, method: &str, line: usize, token: &str| {
+        let line_text = source.lines().nth(line).unwrap();
+        let character = line_text.find(token).unwrap() + 1;
+        lsp.send(json!({"id":10,"method":format!("textDocument/{method}"),
+            "params":{"textDocument":{"uri":lsp.uri()},"position":{"line":line,"character":character}}}));
+        let reply = lsp.response(10);
+        assert!(reply.get("error").is_none(), "{reply}");
+        reply["result"].clone()
+    };
+    let files = [("extra", 2), ("metrics", 2), ("model", 4)];
+    for (line, token) in [
+        (0, "api"),
+        (0, "namespace"),
+        (0, "demo"),
+        (1, "use"),
+        (1, "demo"),
+        (2, "imported"),
+        (3, "use"),
+        (3, "copy"),
+        (9, "use"),
+        (9, "alias"),
+    ] {
+        let hover = request(&mut lsp, "hover", line, token);
+        let text = hover["contents"]["value"].as_str().unwrap_or_default();
+        assert!(text.contains("**namespace:** `demo`"), "{token}: {hover}");
+        assert!(!text.contains("view.lua"), "{text}");
+        for (file, first) in files {
+            let path = format!("demo/{file}.lua");
+            let uri = file_uri(&lsp.root.join(&path));
+            let link = format!("[`{path}:{first}`]({uri}#L{first})");
+            assert_eq!(text.matches(&link).count(), 1, "{token}: {text}");
+        }
+        if token == "namespace" || token == "use" {
+            let description = if token == "use" {
+                "Импортирует метрики"
+            } else {
+                "Возвращает общее пространство имён"
+            };
+            assert!(text.contains(description), "{text}");
+            assert!(text.contains("namespaces.lua#L"), "{text}");
+        }
+    }
+    for (line, token) in [(0, "demo"), (1, "imported"), (2, "imported")] {
+        let result = request(&mut lsp, "definition", line, token);
+        assert_eq!(result.as_array().unwrap().len(), files.len(), "{result}");
+        for (index, (file, first)) in files.into_iter().enumerate() {
+            let uri = file_uri(&lsp.root.join(format!("demo/{file}.lua")));
+            assert_eq!(result[index]["uri"], uri);
+            assert_eq!(result[index]["range"]["start"]["line"], first - 1);
+        }
+    }
+    let function = request(&mut lsp, "definition", 1, "use");
+    assert!(function["uri"]
+        .as_str()
+        .unwrap()
+        .ends_with("/namespaces.lua"));
+    let own = request(&mut lsp, "definition", 6, "local_only");
+    assert_eq!(own["uri"], lsp.uri(), "{own}");
+    assert_eq!(own["range"]["start"]["line"], 7);
+    let item = request(&mut lsp, "definition", 2, "Item");
+    assert_eq!(item["uri"], file_uri(&lsp.root.join("demo/model.lua")));
+    for (line, token) in [(1, "field"), (4, "demo"), (5, "demo"), (9, "field")] {
+        assert!(request(&mut lsp, "hover", line, token).is_null());
+    }
+    lsp.saved("demo/extra.lua", "local n = tq.namespace('demo')\n");
+    lsp.saved("demo/metrics.lua", "tq.use('demo')\n");
+    let changed = request(&mut lsp, "definition", 1, "demo");
+    assert_eq!(changed["uri"], item["uri"], "{changed}");
+    let hover = request(&mut lsp, "hover", 0, "namespace");
+    let text = hover["contents"]["value"].as_str().unwrap();
+    assert!(text.contains("demo/model.lua:4"), "{text}");
+    assert!(
+        !text.contains("extra.lua") && !text.contains("metrics.lua"),
+        "{text}"
+    );
+    lsp.stop();
+}
+
+#[test]
 fn saved_input_change_during_build_restarts_once_for_the_new_version() {
     let mut lsp = Lsp::baseline();
     let before = lsp.report();
@@ -399,14 +500,21 @@ fn hover_links_the_explorer_unless_autostart_is_disabled() {
                 let output = std::process::Command::new(super::lsp_binary::lsp_test_binary())
                     .current_dir(&lsp.root)
                     .env("TYPEQL_SELECTED_LAUNCHER", "test")
+                    .env("TYPEQL_SNOWFLAKE_OWNER", lsp.root.join("owner.json"))
                     .env_remove("TYPEQL_ROOT")
                     .env_remove("TYPEQL_STORE_FILE")
                     .arg(action)
                     .output()
                     .unwrap();
-                assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
+                assert!(
+                    output.status.success(),
+                    "{}",
+                    String::from_utf8_lossy(&output.stderr)
+                );
                 output.stdout
             };
+            let running: Value = serde_json::from_slice(&web("--web-start")).unwrap();
+            assert!(text.contains(running["access_token"].as_str().unwrap()));
             web("--web-stop");
             let fresh: Value = serde_json::from_slice(&web("--web-start")).unwrap();
             let token = fresh["access_token"].as_str().unwrap();

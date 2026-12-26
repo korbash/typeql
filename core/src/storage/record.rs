@@ -83,6 +83,9 @@ impl<S: Serializer> Serializer for Row<S> {
     fn serialize_str(self, value: &str) -> Encoded<Self::Ok, Self::Error> {
         if matches!(self.1, Context::CellId) {
             let id = value.parse::<super::CellId>().map_err(ser::Error::custom)?;
+            if let Some(slot) = super::cells::input_slot(&id) {
+                return self.0.serialize_u64(slot);
+            }
             return self.0.serialize_bytes(id.as_bytes());
         }
         if matches!(self.1, Context::Field) {
@@ -275,7 +278,7 @@ mod tests {
     use super::*;
     use crate::{
         lua_boundary::{LogicalShape, ModuleOutput},
-        refresh::{Address, Changes, Fill, SchemaPolicy},
+        refresh::{Address, Changes, Fill},
         storage::{
             bindings::{BindingCell, Representation, Storage, TableStorage},
             cell_operation::Operation,
@@ -287,28 +290,38 @@ mod tests {
 
     #[test]
     fn omitted_fields_keep_their_slots_in_nested_contracts() {
-        use crate::model::DocumentStorage;
+        use crate::model::{DocumentFormat, DocumentStorage};
         use crate::refresh::{Refresh, RefreshMode};
 
         let key = Some(vec!["K".to_owned()]);
         let formats = BTreeMap::from([
-            ("BODY".to_owned(), DocumentStorage::Variant),
-            ("META".to_owned(), DocumentStorage::Text),
+            (
+                "BODY".to_owned(),
+                DocumentFormat::Storage(DocumentStorage::Variant),
+            ),
+            (
+                "META".to_owned(),
+                DocumentFormat::Storage(DocumentStorage::Text),
+            ),
+            (
+                "NESTED".to_owned(),
+                DocumentFormat::Mapped(
+                    None,
+                    BTreeMap::from([("child.number".into(), "id".into())]),
+                ),
+            ),
         ]);
         let writer = Fill::Refresh(Refresh {
             mode: RefreshMode::Full,
             every: None,
         });
-        let changes = |on_schema_change| {
-            Fill::Changes(Changes {
-                view: false,
-                input: Address {
-                    database: "db".into(),
-                    table: "history".into(),
-                },
-                on_schema_change,
-            })
-        };
+        let changes = Fill::Changes(Changes {
+            view: false,
+            input: Address {
+                database: "db".into(),
+                table: "history".into(),
+            },
+        });
         // Readers of managed slots infer their format, so their saved map
         // is empty even for a product. In particular, keep the following key.
         for (fill, key, json) in [
@@ -316,8 +329,7 @@ mod tests {
             (Fill::Unmanaged, key.clone(), BTreeMap::new()),
             (writer, None, BTreeMap::new()),
             (Fill::Unmanaged, key, formats),
-            (changes(SchemaPolicy::Compatible), None, BTreeMap::new()),
-            (changes(SchemaPolicy::Stop), None, BTreeMap::new()),
+            (changes, None, BTreeMap::new()),
         ] {
             let rep = Representation {
                 domain: BindingCell(CellNameKey::object("shop", "Item")),
@@ -344,18 +356,17 @@ mod tests {
             assert_eq!(crate::canonical::key(&recovered).unwrap(), bytes);
             assert!(encoded.len() < bytes.len());
             let operation = Operation::ImplementationRepresentation {
-                binding: rep.name,
-                table: Some("sales".into()),
-                key,
-                catalog_rows: None,
-                json,
+                binding: rep.name.clone(),
+                storage: rep.storage,
+                scope: rep.scope,
+                name: rep.name,
                 unused: rep.unused,
                 optional: false,
                 max_lag: rep.max_lag,
                 fill: rep.fill,
             };
             let row = encode(&operation).unwrap();
-            for key in ["operation", "literals", "catalog_rows", "max_lag"] {
+            for key in ["operation", "literals", "storage", "max_lag"] {
                 assert!(!row.windows(key.len()).any(|part| part == key.as_bytes()));
             }
             assert_eq!(decode::<Operation>(&row).unwrap(), operation);

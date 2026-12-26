@@ -9,36 +9,36 @@ tq.set_default_namespace(s)
 local O = tq.file_namespace("output")
 local key = tq.product{source = tq.value(tq.String, "a"), native = tq.Integer}
   | tq.product{source = tq.value(tq.String, "b"), native = tq.Integer}
-s.Item = tq.dimension()
+s.Item = tq.dimension{key = key}
 local item = s.Item:with_namespace(s)
-item:declare("id", key, {inverse = true})
+
 item:declare("kind", tq.String)
 local function part(label, name)
-  local rows = s.Item:filter(item.id.source:eq(label))
+  local rows = s.Item:filter(item.id.key.source:eq(label))
   local stored = rows:materialized_as{database = "fixture", table = name, key = {"ID"}}
-  stored.ID = stored.id.native
+  stored.ID = stored.id.key.native
   stored.KIND = item.kind
   stored.X = tq.unused
   stored:with_inverse(function(r) return r:filter(r.KIND:ne("skip")) end)
   dwh[name] = stored
-  s[label] = tq.dimension()
+  s[label] = tq.dimension{key = tq.Integer}
   local ctx = s[label]:with_namespace(s)
-  ctx:declare("native", tq.Integer, {inverse = true})
+  ctx.native = ctx.id.key[1]
   ctx:declare("x", tq.Integer | nil)
   ctx:declare("ckind", tq.String)
   local detail = s[label]:materialized_as{database = "fixture", table = name, key = {"ID"}}
-  detail.ID = ctx.native
+  detail.ID = ctx.id.key[1]
   detail.X = ctx.x
   detail.KIND = ctx.ckind
   detail:with_inverse(function(r) return r:filter(r.KIND:ne("skip")) end)
   dwh["CTX_" .. name] = detail
   ctx:require_storage{from = {dwh["CTX_" .. name]}}
-  return dwh[name], ctx.native:inverse(rows:with_namespace(s).id.native):with_namespace(s).x
+  return dwh[name], ctx.id.key[1]:inverse(rows:with_namespace(s).id.key.native):with_namespace(s).x
 end
 local ta, xa = part("a", "LW_A")
 local tb, xb = part("b", "LW_B")
 item:require_storage{from = {ta, tb}}
-item.x = s.Item:case{{item.id.source:eq("a"), xa}, {item.id.source:eq("b"), xb}}
+item.x = s.Item:case{{item.id.key.source:eq("a"), xa}, {item.id.key.source:eq("b"), xb}}
 local pairs_ = tq.product{l = s.Item, r = s.Item}
 local l = pairs_.l:with_namespace(s)
 local r = pairs_.r:with_namespace(s)
@@ -46,6 +46,6 @@ O.Pairs = pairs_:filter(l.x:gt(r.x):and_(r.x:gte(40)))
 local out = O.Pairs:with_namespace(O)
 out.lx = l.x
 out.rx = r.x
-out.ln = l.id.native
-out.rn = r.id.native
+out.ln = l.id.key.native
+out.rn = r.id.key.native
 return out

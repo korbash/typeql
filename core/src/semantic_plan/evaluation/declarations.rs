@@ -3,9 +3,33 @@ use super::*;
 use crate::formula::ExpressionKind;
 use crate::formula::Metadata;
 use crate::metric_properties::Properties;
-use crate::semantic_plan::{identity::BaseIdentity, values::SetPlan};
+use crate::semantic_plan::{domains::Domain, identity::BaseIdentity, values::SetPlan};
 mod when;
 pub(crate) use when::when_fields;
+
+use crate::semantic_plan::identity::validate_base_key;
+
+/// A key can be a tuple. Each role, recursively, has a single carrier
+/// across the entire domain. Literals and refinements of one carrier are
+/// compatible. Nullable components are valid; the key itself must be total.
+fn validate_inverse_key(dtype: &Type, null: &Type, role: &str) -> Result<()> {
+    use crate::storage_kind::StorageKind;
+    let present = dtype.without_null(null)?;
+    if present.is_empty()? { return Ok(()); }
+    if let Some(fields) = present.product_layout(null)? {
+        for field in fields.iter() {
+            validate_inverse_key(&field.dtype, null, &format!("{role}.{}", field.name))?;
+        }
+        return Ok(());
+    }
+    if matches!(present.storage_kind()?, StorageKind::Any | StorageKind::Unknown)
+        && !present.is_unit_carrier()
+        && !present.nominal_roots().is_some_and(|roots| roots.len() == 1)
+    {
+        return Err(format!("inverse requires one type per key component across all variants; {role} has type {}", dtype.presentation()?).into());
+    }
+    Ok(())
+}
 
 fn is_defined(value: &Completed) -> bool {
     matches!(
@@ -165,16 +189,9 @@ impl Evaluator {
                         }))
                     }
                     SetOperator::PublicUnion => {
-                        let left = dtype(0)?;
-                        let right = dtype(1)?;
-                        let null = self.builtins.require("Null")?;
-                        if &left != null
-                            && &right != null
-                            && inputs.iter().any(|(_, value)| is_defined(value))
-                        {
-                            return Err("| accepts base dimensions, products and their unions; use intersection for derived dimensions".into());
-                        }
-                        let union = left.public_union(&right, null)?;
+                        // Only the type is normalized. The source retains both
+                        // populations even when their static types coincide.
+                        let union = dtype(0)?.join(&dtype(1)?)?;
                         let source = Source::Union(
                             inputs
                                 .iter()
@@ -226,6 +243,14 @@ impl Evaluator {
                     SetRecipe::Subset(declaration) => {
                         Type::subset(declaration.clone(), set_type(&input(0)?.1)?)
                     }
+                    SetRecipe::FamilyMember {
+                        family,
+                        declaration,
+                    } => Type::family_member(
+                        family.clone(),
+                        declaration.clone(),
+                        set_type(&input(0)?.1)?,
+                    ),
                     SetRecipe::Structural(dtype) => dtype.clone(),
                     SetRecipe::Node(recipe) => {
                         source = match recipe {
@@ -266,7 +291,9 @@ impl Evaluator {
             }
             CheckFieldDestination { explicit } => {
                 let (domain, value) = input(0)?;
-                if let Some(history) = crate::history::domain(*domain, fetch)? {
+                if let Some(history) = crate::history::domain(*domain, fetch)?
+                    .filter(|d| d.kind != crate::history::Kind::Identity)
+                {
                     let Some(names) = explicit else {
                         return Err(
                             "metric publication requires set_default_namespace or with_fields_in"
@@ -279,6 +306,11 @@ impl Evaluator {
                     }
                 }
                 static_set(set_type(value)?, Some(Source::Input(*domain)))
+            }
+            BaseKeyType => {
+                let dtype = set_type(&input(0)?.1)?;
+                validate_base_key(&dtype, self.builtins.require("Null")?)?;
+                static_set(dtype, None)
             }
             CheckDimensionParent => {
                 let mut constraints = Vec::new();
@@ -328,6 +360,7 @@ impl Evaluator {
                 let (selected_id, selected) = input(1)?;
                 self.application(receiver_id, receiver, selected_id, selected, fetch)
             }
+            PiecewiseMember(_) => self.piecewise_application(input(0)?, &inputs[1..], fetch),
             NamedValue { key, .. } => {
                 if inputs.len() != 1 {
                     return Err(format!("no namespace export {key}").into());
@@ -521,6 +554,7 @@ impl Evaluator {
                 if unique && nullable {
                     return Err("invertible metric cannot return null on its domain".into());
                 }
+                if unique { validate_inverse_key(&returns, null, &key.name)?; }
                 let source = Source::Input(domain_id.clone());
                 let expression = Expr::Node(Box::new(Expression {
                     meta: Metadata::default(),
@@ -543,7 +577,7 @@ impl Evaluator {
                     }),
                 )
             }
-            Formula { .. } | DisplayFormula | LiftLiteral => {
+            Formula { .. } | LiftLiteral => {
                 let unique = matches!(formula.operation, Formula { unique: true });
                 let (domain_id, domain_input) = input(0)?;
                 let domain = set_type(domain_input)?;
@@ -600,20 +634,32 @@ impl Evaluator {
                 } else {
                     body.clone()
                 };
+                // A set read as a value is the fact where the fact belongs to
+                // the set and null elsewhere (semantics §2). The static type
+                // of the set is only its upper bound, so the proof compares
+                // the populations themselves.
+                let body_type = match &body.r#type {
+                    StaticType::Set(set) => {
+                        let covered = match (
+                            Domain::dimension_cell(body_id, fetch)?,
+                            Domain::dimension_cell(domain_id, fetch)?,
+                        ) {
+                            (Some(set), Some(domain)) => set.covers(&domain)?,
+                            _ => false,
+                        };
+                        if covered {
+                            set.clone()
+                        } else {
+                            set.union(self.builtins.require("Null")?)?
+                        }
+                    }
+                    _ => set_type(&body)?,
+                };
                 let returns = if inputs.len() > 2 {
                     set_type(&input(2)?.1)?
                 } else {
-                    set_type(&body)?
+                    body_type.clone()
                 };
-                let body_type = set_type(&body)?;
-                if matches!(formula.operation, DisplayFormula)
-                    && (matches!(body.r#type, StaticType::Set(_))
-                        || returns
-                            .display_formula_kind(self.builtins.get("Day"))?
-                            .is_none())
-                {
-                    return Err("_value requires a formula with one SQL scalar type".into());
-                }
                 if !body_type.subtype(&returns)? {
                     return Err("metric formula has incompatible result type".into());
                 }
@@ -621,6 +667,7 @@ impl Evaluator {
                 if unique && nullable {
                     return Err("invertible metric cannot return null on its domain".into());
                 }
+                if unique { validate_inverse_key(&returns, self.builtins.require("Null")?, "key")?; }
                 let unique = unique
                     || (!nullable
                         && matches!(&expression, Expr::Apply { .. })

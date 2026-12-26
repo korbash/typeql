@@ -19,11 +19,11 @@ local V=State(1)
 history.User=tq.one_of{V, State("deleted")}
 local H=history.User
 local h=H:materialized_as{database="dwh",table="USERS_HISTORY",changes={input={database="raw",table="USERS"}}}
-h.id=H.id
+h.id=H.key.id.key[1]
 h.revision=H.revision
 h.VERSION=H.version
 h.GENERATION=H.batch.generation
-h.BATCH_ID=H.batch.id
+h.BATCH_ID=H.batch.batch_id
 dwh.USERS_HISTORY=h
 
 "#;
@@ -50,17 +50,17 @@ local i={i}
     local H=n.H
     local table="GAUGE_"..i
     local h=H:materialized_as{{database="dwh",table=table.."_HISTORY",changes={{input={{database="raw",table=table}}}}}}
-    h.id=H.id
+    h.id=H.key.id.key[1]
     h.revision=H.revision
     h.V=H.version
     h.G=H.batch.generation
-    h.B=H.batch.id
+    h.B=H.batch.batch_id
     h.LEVEL=H.level
     db[table.."_HISTORY"]=h
     n.Current=H:current()
     local C=n.Current
     local t=C:materialized_as{{database="dwh",table=table,refresh={{mode="incremental"}}}}
-    t.ID=C.id
+    t.ID=C.id.key[1]
     t.LEVEL=C.level
     db[table]=t
 "#
@@ -71,7 +71,7 @@ local i={i}
         for i in 2..=size {
             fs::write(dir.join(format!("gauges_{i}.lua")), family(i)).unwrap();
         }
-        case.family("GAUGE_1", ", LEVEL INTEGER NOT NULL");
+        case.family("GAUGE_1", &[("LEVEL", "INTEGER", "level")]);
         let preview = case.invoke_refresh("--preflight", &[], None);
         // The offline command has no adapter. Reject --run even if valid.
         assert!(!preview.status.success());
@@ -104,14 +104,14 @@ local i={i}
         case.raw
             .execute_batch(
                 "WITH RECURSIVE seq(id) AS (SELECT 1 UNION ALL SELECT id+1 FROM seq WHERE id<64)
-            INSERT INTO GAUGE_1(_batch_id,id,LEVEL) SELECT 1,id,10*id FROM seq",
+            INSERT INTO GAUGE_1_V1(_batch_id,id,LEVEL) SELECT 1,id,10*id FROM seq",
             )
             .unwrap();
         for batch in [1, 2] {
             if batch == 2 {
                 case.raw
                     .execute_batch(
-                        "INSERT INTO GAUGE_1(_batch_id,id,LEVEL) VALUES(2,2,42),(2,65,650)",
+                        "INSERT INTO GAUGE_1_V1(_batch_id,id,LEVEL) VALUES(2,2,42),(2,65,650)",
                     )
                     .unwrap();
                 case.delete("GAUGE_1", 2, 1);
@@ -286,7 +286,7 @@ return history.User"#,
     };
 
     case.raw
-        .execute_batch("INSERT INTO USERS(_batch_id,id) VALUES(1,1),(1,2),(1,3),(1,4)")
+        .execute_batch("INSERT INTO USERS_V1(_batch_id,id) VALUES(1,1),(1,2),(1,3),(1,4)")
         .unwrap();
     case.publish("USERS", 1, false);
     let initial = head(&case);
@@ -325,7 +325,7 @@ return history.User"#,
     case.delete("USERS", 2, 3);
     case.delete("USERS", 2, 4);
     case.raw
-        .execute_batch("INSERT INTO USERS(_batch_id,id) VALUES(2,5)")
+        .execute_batch("INSERT INTO USERS_V1(_batch_id,id) VALUES(2,5)")
         .unwrap();
     case.draft("USERS", 2, false);
     let applied = case.run("USERS_HISTORY", &[]);
@@ -416,4 +416,160 @@ return history.User"#,
             "{output:?}"
         );
     }
+}
+
+/// One format promises a live user, the other any known one. Every branch is
+/// verified against its own set.
+#[test]
+fn each_branch_of_a_reference_is_checked_against_the_set_it_promises() {
+    let users = MODEL.replace(
+        "history.User=tq.one_of{V,",
+        "local E=State(\"error\")\nhistory.User=tq.one_of{V, E,",
+    );
+    assert_ne!(users, MODEL);
+    let users = users.replace("dwh.USERS_HISTORY=h", "h:with_inverse{V, E}\ndwh.USERS_HISTORY=h");
+    let model = format!(
+        "{users}{}",
+        r#"
+local identity=tq.namespace("identity")
+identity.User=history.User.key:image()
+shop.User=history.User:current()
+local D=tq.history{id=tq.Integer,revision=tq.Integer}
+local D1,D2=D(1),D(2)
+D1:declare("buyer",shop.User)
+D2:declare("buyer",identity.User)
+history.Deal=tq.one_of{D1,D2,D("deleted")}
+local Deals=history.Deal
+local d=Deals:materialized_as{database="dwh",table="DEALS_HISTORY",changes={input={database="raw",table="DEALS"}}}
+d.id=Deals.key.id.key[1]
+d.revision=Deals.revision
+d.VERSION=Deals.version
+d.GENERATION=Deals.batch.generation
+d.BATCH_ID=Deals.batch.batch_id
+d.BUYER=Deals.buyer.id.key[1]
+dwh.DEALS_HISTORY=d
+"#
+    );
+    let case = Case::new(&model);
+    let dir = Path::new(case.dwh.path().unwrap()).parent().unwrap();
+    let slice = json!({"receipt": {"plan_id": "facts"}});
+    let packet = success(cli(dir, &slice, &["data-tests", "--batch"]));
+    let sql = |promise: &str| {
+        let checks = packet["checks"].as_array().unwrap();
+        let check = checks
+            .iter()
+            .find(|c| c["guarantee"].as_str().unwrap().contains(promise))
+            .unwrap_or_else(|| panic!("no {promise}"));
+        check["evidence"]["sql"].as_str().unwrap().to_owned()
+    };
+    let live = sql("(BUYER) в версиях 1 входит в образ живых ключей");
+    let known = sql("(BUYER) в версиях 2 входит в образ известных ключей");
+    let db = rusqlite::Connection::open_in_memory().unwrap();
+    // User 5 is live, 6 is deleted, 7 never arrived and the last state of 8
+    // is an error.
+    db.execute_batch(
+        "ATTACH ':memory:' AS dwh;
+         CREATE TABLE dwh.USERS_HISTORY(id,revision,VERSION);
+         INSERT INTO dwh.USERS_HISTORY VALUES(5,1,1),(6,1,1),(6,2,NULL),(8,1,1),(8,2,-2);
+         CREATE TABLE dwh.DEALS_HISTORY(id,revision,VERSION,BUYER);
+         INSERT INTO dwh.DEALS_HISTORY VALUES
+             (11,1,1,5),(12,1,1,6),(13,1,1,7),(21,1,2,5),(22,1,2,6),(23,1,2,7),(24,1,2,NULL),
+             (14,1,1,8),(25,1,2,8);",
+    )
+    .unwrap();
+    let broken = |sql: &str| {
+        let mut query = db.prepare(&format!("SELECT id FROM ({sql}) ORDER BY id")).unwrap();
+        let ids = query.query_map([], |row| row.get::<_, i64>(0)).unwrap();
+        ids.map(Result::unwrap).collect::<Vec<_>>()
+    };
+    assert_eq!(broken(&live), [12, 13, 14]);
+    assert_eq!(broken(&known), [23]);
+}
+
+/// Two selections of the known users, neither inside the other, beside a live
+/// and a merely known user. Every format is held to its own promise only.
+#[test]
+fn a_selection_of_known_users_is_checked_for_its_own_format() {
+    let model = format!(
+        "{MODEL}{}",
+        r#"
+shop.User=history.User:current()
+local K=history.User:known()
+shop.Known=K
+local D=tq.history{id=tq.Integer,revision=tq.Integer}
+local D1,D2,D3,D4=D(1),D(2),D(3),D(4)
+D1:declare("buyer",shop.User)
+D2:declare("buyer",K)
+D3:declare("buyer",K:filter(K.latest:is()))
+D4:declare("buyer",K:filter(K.id.key[1]:gt(6)))
+history.Deal=tq.one_of{D1,D2,D3,D4,D("deleted")}
+local Deals=history.Deal
+local d=Deals:materialized_as{database="dwh",table="DEALS_HISTORY",changes={input={database="raw",table="DEALS"}}}
+d.id=Deals.key.id.key[1]
+d.revision=Deals.revision
+d.VERSION=Deals.version
+d.GENERATION=Deals.batch.generation
+d.BATCH_ID=Deals.batch.batch_id
+d.BUYER=Deals.buyer.id.key[1]
+dwh.DEALS_HISTORY=d
+"#
+    );
+    let case = Case::new(&model);
+    let dir = Path::new(case.dwh.path().unwrap()).parent().unwrap();
+    let slice = json!({"receipt": {"plan_id": "facts"}});
+    let packet = success(cli(dir, &slice, &["data-tests", "--batch"]));
+    let db = rusqlite::Connection::open_in_memory().unwrap();
+    // User 5 is live, 6 is deleted, 7 and 4 have never arrived. Every format
+    // names each of them.
+    db.execute_batch(
+        "ATTACH ':memory:' AS dwh;
+         CREATE TABLE dwh.USERS_HISTORY(id,revision,VERSION,GENERATION,BATCH_ID);
+         INSERT INTO dwh.USERS_HISTORY VALUES(5,1,1,'g',1),(6,1,1,'g',1),(6,2,NULL,'g',1);
+         CREATE TABLE dwh.DEALS_HISTORY(id,revision,VERSION,BUYER,GENERATION,BATCH_ID);
+         INSERT INTO dwh.DEALS_HISTORY
+             SELECT 10*f.v+u.v,1,f.v,u.v,'g',1
+             FROM (SELECT 1 AS v UNION ALL SELECT 2 UNION ALL SELECT 3 UNION ALL SELECT 4) f,
+                  (SELECT 4 AS v UNION ALL SELECT 5 UNION ALL SELECT 6 UNION ALL SELECT 7) u;",
+    )
+    .unwrap();
+    let broken = |parts: [&str; 2], key: &str| {
+        let checks = packet["checks"].as_array().unwrap();
+        let mut found = checks.iter().filter(|c| {
+            let guarantee = c["guarantee"].as_str().unwrap();
+            parts.iter().all(|part| guarantee.contains(part))
+        });
+        let check = found.next().unwrap_or_else(|| panic!("no {parts:?}"));
+        assert!(found.next().is_none(), "{parts:?}");
+        let sql = check["evidence"]["sql"].as_str().unwrap_or_else(|| panic!("{check}"));
+        let mut query = db.prepare(&format!("SELECT {key} FROM ({sql}) ORDER BY 1")).unwrap();
+        let ids = query.query_map([], |row| row.get::<_, i64>(0)).unwrap();
+        ids.map(Result::unwrap).collect::<Vec<_>>()
+    };
+    assert_eq!(broken(["(BUYER) в версиях 1", "живых ключей"], "id"), [14, 16, 17]);
+    let selected = "принадлежит объявленному подмножеству";
+    assert_eq!(broken(["buyer в версиях 3", selected], "source_key"), [35, 36]);
+    assert_eq!(broken(["buyer в версиях 4", selected], "source_key"), [44, 45, 46]);
+    // A plain known user is evidence itself and has nothing to violate.
+    let checks = packet["checks"].as_array().unwrap();
+    assert!(checks.iter().all(|c| !c["guarantee"].as_str().unwrap().contains("в версиях 2")));
+}
+
+/// Unrelated scalar types of one column leave its table without evidence and
+/// do not stop the checks of the others.
+#[test]
+fn one_unreadable_column_does_not_stop_the_other_checks() {
+    let model = MODEL
+        .replace(
+            "history.User=tq.one_of{V,",
+            "local E=State(\"error\")\nV:declare(\"name\",tq.String)\n\
+             E:declare(\"name\",tq.Integer)\nhistory.User=tq.one_of{V, E,",
+        )
+        .replace("dwh.USERS_HISTORY=h", "h.NAME=H.name\ndwh.USERS_HISTORY=h");
+    assert!(model.contains("E:declare") && model.contains("h.NAME"));
+    let case = Case::new(&model);
+    let dir = Path::new(case.dwh.path().unwrap()).parent().unwrap();
+    let slice = json!({"receipt": {"plan_id": "facts"}});
+    let packet = success(cli(dir, &slice, &["data-tests", "--batch"]));
+    let checks = packet["checks"].as_array().unwrap();
+    assert!(checks.iter().any(|c| c["evidence"]["kind"] == "no_evidence"));
 }

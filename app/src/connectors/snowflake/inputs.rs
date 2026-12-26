@@ -83,16 +83,14 @@ pub(super) fn discover(db: &Db, plan: &RefreshPlan, time: u64) -> Result<Discove
         now: time,
         previous,
         intervals: Vec::new(),
-        history: None,
     };
     let mut missing = false;
     for a in &plan.reads {
         if d.input.as_ref() == Some(a) {
             let prior = archive.as_ref().map(|ar| &ar.head.plan);
-            let (raw, history) = registry::discover(db, plan, prior, time)?;
-            discovery.intervals.push(raw);
-            discovery.history = Some(history);
-
+            discovery
+                .intervals
+                .push(registry::discover(db, plan, prior, time)?);
             continue;
         }
         let lower = discovery
@@ -165,9 +163,6 @@ pub(super) fn discover(db: &Db, plan: &RefreshPlan, time: u64) -> Result<Discove
     if independent && !db.coordinated {
         return Err("refresh: independent Snowflake inputs require coordinated delivery".into());
     }
-    if discovery.history.is_some() {
-        registry::bind_approvals(db, plan, &mut discovery)?;
-    }
     discovery.pin = db.archive_pin(fingerprint(&(
         &db.database,
         &db.schema,
@@ -175,7 +170,6 @@ pub(super) fn discover(db: &Db, plan: &RefreshPlan, time: u64) -> Result<Discove
         d,
         &discovery.previous,
         &discovery.intervals,
-        &discovery.history,
         independent,
     )));
     Ok(discovery)
@@ -443,14 +437,7 @@ pub(super) fn inspect(db: &Db, request: &ReleaseRequest) -> Result<ReleaseSnapsh
             .ok_or_else(|| format!("refresh: missing Snowflake release head for {name}"))?;
         let r = &archive.head.receipt;
         for run in &archive.writes {
-            if let Some(history) = &run.bound()?.history {
-                raw.extend(
-                    history
-                        .formats
-                        .values()
-                        .map(|format| format.address.clone()),
-                );
-            }
+            raw.extend(run.receipt.definition.input.clone());
         }
         state::verify(db, &archive.head.plan, Some(&archive))?;
         archive.proofs(db, &mut evidence)?;
@@ -485,7 +472,7 @@ pub(super) fn inspect(db: &Db, request: &ReleaseRequest) -> Result<ReleaseSnapsh
         .map(|a| key(db, a))
         .collect::<BTreeSet<_>>();
     if raw.iter().any(|a| targets.contains(&key(db, a))) {
-        return Err("refresh: a raw history part overlaps a managed target".into());
+        return Err("refresh: a history input overlaps a managed target".into());
     }
     let snapshot = ReleaseSnapshot {
         version: request.version,

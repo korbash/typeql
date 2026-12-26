@@ -37,7 +37,6 @@ fn direct_reference(stages: &[(String, Query)], output: &Query) -> bool {
                 _ => direct = false,
             }
             direct &= select.joins.is_empty()
-                && !select.distinct
                 && select.clauses.iter().all(|c| matches!(c, Clause::Where(_)));
             direct &= select.expressions().all(|value| {
                 !value.reads_lookup()
@@ -104,6 +103,27 @@ fn align(ctes: &mut Ctes, rows: &mut Rows, other: &Rows) -> Result<()> {
         rows.source = stage(ctes, query.query());
     }
     Ok(())
+}
+
+pub(crate) enum Assertion {
+    Inverse(CellId),
+    Reference { field: CellId, target: CellId },
+    /// Input positions with another possibly intersecting branch.
+    Partition(Vec<usize>),
+}
+
+pub(crate) fn contract(
+    store: &Store, root: &CellId, assertion: &Assertion, inputs: Arc<BTreeSet<String>>,
+) -> Result<Comparison> {
+    relation::with_interning(|| Type::with_proof_memo(|| {
+        let (mut stages, query) = QueryRecoveries::contract(store, root, assertion, inputs)?;
+        let mut scans = BTreeSet::new();
+        for part in stages.iter().map(|(_, body)| body).chain([&query]) {
+            part.visit_tables(&mut |name| { scans.insert(name.to_owned()); });
+        }
+        let (violations, summary) = crosschecks::render(&mut stages, query)?;
+        Ok(Comparison { violations, summary, scans, direct: false })
+    }))
 }
 
 pub(crate) fn compile(
@@ -243,7 +263,7 @@ mod tests {
             extra.from = Some(from("db.other"));
             let tables = reference_scans(
                 &[],
-                &Query::union(vec![measures.query(), extra.query()], true),
+                &Query::union(vec![measures.query(), extra.query()]),
                 &ReadConstraint::Excluding("db.summary".into(), SchemaProfile::Snowflake),
             )
             .unwrap();

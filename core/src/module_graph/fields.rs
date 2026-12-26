@@ -8,6 +8,12 @@ use crate::storage::{CellInput, CellNameKey};
 #[cfg(test)]
 mod field_when;
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum PublicationKind {
+    Formula,
+    Property,
+}
+
 impl Graph {
     pub(super) fn publish_field(&mut self, field: FieldPublication) -> Result<()> {
         let FieldPublication {
@@ -24,16 +30,6 @@ impl Graph {
             let mut result = self.syntax_cell(
                 returns.ok_or("source metric requires a declared result dimension")?,
             )?;
-            let mut key_name = None;
-            let store = &crate::context::current().store;
-            if let Some((key, wrapper)) = Self::field_reference(result, None, &mut store.fetch())? {
-                if let Some(keys) =
-                    Self::history_identity_type(&key, &mut store.names(), &mut store.fetch())?
-                {
-                    result = Self::wrap_field_type(keys, wrapper)?;
-                    key_name = Some(key);
-                }
-            }
             let mut inverse = false;
             let mut doc = None;
             let mut when = None;
@@ -62,6 +58,16 @@ impl Graph {
                     );
                 }
             }
+            let mut key_name = None;
+            let store = &crate::context::current().store;
+            if let Some((key, wrapper)) = Self::field_reference(result, None, &mut store.fetch())? {
+                if let Some(keys) =
+                    Self::history_identity_type(&key, &mut store.names(), &mut store.fetch())?
+                {
+                    result = Self::wrap_field_type(keys, wrapper)?;
+                    key_name = Some(key);
+                }
+            }
             Ok((result, inverse, doc, when, key_name))
         })();
         let (result, inverse, doc, when, key_name) = match options {
@@ -73,20 +79,26 @@ impl Graph {
         };
         // Keep both the declared type and the predicate as ordinary cell
         // inputs. A change to either retypes the field in the name wave.
-        self.publish_metric(declaration, true, domain_location, doc, |_, key, domain| {
-            let mut inputs = vec![CellInput::Cell(domain), CellInput::Cell(result)];
-            inputs.extend(when.map(CellInput::Cell));
-            inputs.extend(key_name.map(CellInput::Name));
-            Ok(CellFormula {
-                operation: Operation::SourceField {
-                    key: key.clone(),
-                    #[cfg(test)]
-                    fixture_identity: false,
-                    unique: inverse,
-                },
-                inputs,
-            })
-        })
+        self.publish_metric(
+            declaration,
+            PublicationKind::Property,
+            domain_location,
+            doc,
+            |_, key, domain| {
+                let mut inputs = vec![CellInput::Cell(domain), CellInput::Cell(result)];
+                inputs.extend(when.map(CellInput::Cell));
+                inputs.extend(key_name.map(CellInput::Name));
+                Ok(CellFormula {
+                    operation: Operation::SourceField {
+                        key: key.clone(),
+                        #[cfg(test)]
+                        fixture_identity: false,
+                        unique: inverse,
+                    },
+                    inputs,
+                })
+            },
+        )
     }
 
     pub(super) fn publish_formula(&mut self, formula: FormulaPublication) -> Result<()> {
@@ -102,7 +114,9 @@ impl Graph {
         };
         // A local result can prepare fields before its symbolic inputs
         // are available. Keep their formula recipes for the name wave.
-        if declaration.name != "_value" && self.local_dimension(domain, declaration.qualified)? {
+        if !matches!(declaration.name.as_str(), "_value" | "id")
+            && self.local_dimension(domain, declaration.qualified)?
+        {
             return self.prepare_field(&site, next, domain, formula);
         }
         let published = matches!(receiver, CellInput::Name(_)) || declaration.namespace.is_some();
@@ -116,24 +130,16 @@ impl Graph {
             return Ok(());
         }
         if declaration.name == "_value" {
-            if declaration.qualified {
-                self.constructor_error(
-                    &site,
-                    "_value",
-                    "cannot set _value through a qualified receiver".into(),
-                )?;
-            } else {
-                self.publish_display_value(formula)?;
-            }
+            self.constructor_error(&site, "_value", super::REMOVED_VALUE.into())?;
         } else {
             self.publish_metric(
                 formula.declaration,
-                false,
+                PublicationKind::Formula,
                 None,
                 None,
                 |graph, _, domain| {
                     let body = graph.syntax_cell(formula.formula.reference)?;
-                    Ok(CellFormula {
+                    graph.lift_totals(CellFormula {
                         operation: Operation::Formula { unique: false },
                         inputs: vec![CellInput::Cell(domain), CellInput::Cell(body)],
                     })
@@ -144,73 +150,10 @@ impl Graph {
         Ok(())
     }
 
-    fn publish_display_value(&mut self, publication: FormulaPublication) -> Result<()> {
-        let declaration = publication.declaration;
-        let location = declaration.location;
-        let publish = || -> Result<CellId> {
-            if let Some(namespace) = &declaration.namespace {
-                crate::storage::NameNamespace::check_publication(namespace)?;
-            }
-            let domain = self.syntax_cell(declaration.domain)?;
-            let domain_key = match crate::context::with(|c| c.store.cell_dimension_domain(&domain))?
-            {
-                Some(domain) => domain.key()?,
-                None if self.error_message(&domain)?.is_some() => domain,
-                None => return Err("display setting requires a dimension".into()),
-            };
-            let body = self.syntax_cell(publication.formula.reference)?;
-            let cell = complete_at(
-                CellFormula {
-                    operation: Operation::DisplayFormula,
-                    inputs: vec![CellInput::Cell(domain), CellInput::Cell(body)],
-                },
-                &location,
-                Vec::new(),
-                "_value",
-            )?;
-            crate::context::with(|c| {
-                let owner = c.store.name_owner(Some(&location))?;
-                let key =
-                    CellNameKey::Project(crate::storage::ProjectName::DisplayValue(domain_key));
-                if c.store.cell_get_name(&key)?.is_some() {
-                    return Err("duplicate _value display setting for dimension".into());
-                }
-                c.store.cell_put_name(
-                    &key,
-                    &CellName {
-                        source: None,
-                        cell,
-                        metadata: NameMetadata::new(
-                            owner,
-                            NameProvenance::DisplayValue(location.clone()),
-                        ),
-                    },
-                )?;
-                Ok(cell)
-            })
-        };
-        let cell = match publish() {
-            Ok(cell) => cell,
-            Err(error) if !error.invalidates_command() => complete_at(
-                CellFormula {
-                    operation: Operation::Error(error.to_string()),
-                    inputs: vec![],
-                },
-                &location,
-                Vec::new(),
-                "_value",
-            )?,
-            Err(error) => return Err(error),
-        };
-        self.values
-            .insert(declaration.reference, AddressValue::Cell(cell));
-        Ok(())
-    }
-
     fn publish_metric(
         &mut self,
         declaration: MetricPublication,
-        field: bool,
+        kind: PublicationKind,
         domain_location: Option<DeclarationLocation>,
         explicit_doc: Option<String>,
         build: impl FnOnce(&Self, &MetricDeclKey, CellId) -> Result<CellFormula>,
@@ -227,8 +170,11 @@ impl Graph {
         } = declaration;
         let mut related = Vec::new();
         let publish = || -> Result<_> {
+            if name == "id" {
+                return Err("id is reserved for the system identity".into());
+            }
             if name == "_value" {
-                return Err("_value is reserved for fact display".into());
+                return Err(super::REMOVED_VALUE.into());
             }
             if !super::formulas::identifier(&name) {
                 return Err("invalid metric name".into());
@@ -239,7 +185,7 @@ impl Graph {
             let mut domain = self.syntax_cell(domain)?;
             // Strip a *local* branch descriptor, never a named import. The
             // latter is the dependency that follows a later alias rebind.
-            if field
+            if kind != PublicationKind::Formula
                 && matches!(
                     crate::context::with(|c| c.store.formula(&domain))?.map(|f| f.operation),
                     Some(Operation::PreparedFields(_))
@@ -260,7 +206,9 @@ impl Graph {
                 Some(owner) => owner.key()?,
                 // The failed domain cell is the exact key of this declaration.
                 None if failed_domain => domain,
-                None if field => return Err("metric domain must be a dimension".into()),
+                None if kind != PublicationKind::Formula => {
+                    return Err("metric domain must be a dimension".into())
+                }
                 None => return Err("metric receiver must be a dimension".into()),
             };
             let namespace = match namespace {
@@ -274,27 +222,28 @@ impl Graph {
                 name: name.clone(),
                 domain: domain_key,
             };
-            let mut waiting = None;
-            if let Err(error) =
-                crate::context::with(|c| c.store.cell_check_metric_declaration(&key))
-            {
-                let previous = crate::context::with(|c| c.store.cell_get_name(&key.name_key()))?;
+            let mut check = |address: &CellNameKey| -> Result<Option<CellName>> {
+                let store = &crate::context::current().store;
+                let Err(error) = store.cell_check_export(address, None) else {
+                    return Ok(None);
+                };
                 // Another receiver of this module whose domain is proved equal
                 // to the holder's: the publication waits at its parked address
                 // and follows its own domain, as when a warm rebuild makes two
                 // domains equal (architecture §3.4).
-                match previous {
+                match store.cell_get_name(address)? {
                     Some(holder) if self.parks_behind(&holder, &location, domain)? => {
-                        waiting = Some(holder);
+                        Ok(Some(holder))
                     }
                     Some(previous) => {
                         related.extend(previous.metadata.related(None));
                         related.push(location.clone().into());
-                        return Err(error);
+                        Err(error)
                     }
-                    None => return Err(error),
+                    None => Err(error),
                 }
-            }
+            };
+            let waiting = check(&key.name_key())?;
             let cell = complete_at_subject(
                 build(self, &key, domain)?,
                 &location,
@@ -313,11 +262,9 @@ impl Graph {
                             definition: location.clone(),
                             doc: match explicit_doc {
                                 Some(text) => PublicationDoc::Explicit(text),
-                                None => {
-                                    PublicationDoc::source(
-                                        c.store.source_documentation(&location, anchor)?,
-                                    )
-                                }
+                                None => PublicationDoc::source(
+                                    c.store.source_documentation(&location, anchor)?,
+                                ),
                             },
                         },
                     },
@@ -327,8 +274,10 @@ impl Graph {
                     cell: cell.clone(),
                     metadata,
                 };
-                match &waiting {
-                    Some(holder) => c.store.cell_park_duplicate(&key.name_key(), &value, holder),
+                match waiting {
+                    Some(holder) => c
+                        .store
+                        .cell_park_duplicate(&key.name_key(), &value, &holder),
                     None => c.store.cell_put_name(&key.name_key(), &value),
                 }
             })?;
@@ -389,6 +338,7 @@ impl Graph {
         &self,
         domain: &CellId,
         fields: impl Iterator<Item = (&'a str, &'a CellId)>,
+        reported: &BTreeSet<String>,
         namespace: Option<&str>,
         location: &DeclarationLocation,
     ) -> Result<Vec<(MetricDeclKey, CellId)>> {
@@ -401,7 +351,12 @@ impl Graph {
         } else {
             self.default_metric_namespace(&location.path)?
         };
-        let domain_ready = self.error_message(domain)?.is_none();
+        use crate::semantic_plan::values::Value;
+        let domain_error = match crate::context::with(|c| c.store.require_result(domain))?.value {
+            Value::Error(cause) => Some(cause),
+            _ => None,
+        };
+        let domain_ready = domain_error.is_none();
         let domain_key = match crate::context::with(|c| c.store.cell_dimension_domain(domain))? {
             Some(domain) => domain.key()?,
             None if !domain_ready => *domain,
@@ -410,19 +365,34 @@ impl Graph {
         crate::context::with(|c| {
             fields
                 .map(|(name, cell)| {
-                    if domain_ready {
-                        if let crate::semantic_plan::values::Value::Error(cause) =
-                            c.store.require_result(cell)?.value
-                        {
-                            return Err(cause.into());
-                        }
-                    }
+                    // A field in error is published like any other: its cell
+                    // keeps the inputs and the names it checked, so the error
+                    // follows a later declaration of a missing name
+                    // (architecture §3.8). Its readers get the same cause.
                     let key = MetricDeclKey {
                         namespace: namespace.clone(),
                         name: name.into(),
                         domain: domain_key.clone(),
                     };
                     c.store.cell_check_metric_declaration(&key)?;
+                    // The publication reports the error of a field that has
+                    // no line of its own. The diagnostic is a user of the
+                    // cell and leaves with the error. A field that only
+                    // repeats the error of its failed domain has nothing of
+                    // its own to report: the cause is reported where the
+                    // domain fails.
+                    let own_error = match c.store.require_result(cell)?.value {
+                        Value::Error(cause) => domain_error.as_ref() != Some(&cause),
+                        _ => false,
+                    };
+                    if own_error && !reported.contains(name) {
+                        c.store.cell_publish_error_subject_at(
+                            cell,
+                            DiagnosticSite::from(location.clone()),
+                            None,
+                            crate::storage::DiagnosticSubject::Name(key.name_key()),
+                        )?;
+                    }
                     Ok((key, cell.clone()))
                 })
                 .collect()

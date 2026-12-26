@@ -8,5 +8,5 @@ local P, p, out, dd, day = m.P, m.p, m.out, m.dd, m.day
 local F = P:filter(p.ok:and_(dd:gt(day("2026-01-15"))))
 local o = m.view(F)
 local fv = F:with_namespace(m.s)
-o.w = fv.ok2:choose(fv.d:to_date():lag{order_by = fv.id}, nil)
+o.w = fv.ok2:choose(fv.d:to_date():lag{order_by = fv.id.key[1]}, nil)
 return o

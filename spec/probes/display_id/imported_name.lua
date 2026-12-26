@@ -6,7 +6,7 @@ local output = tq.file_namespace("output")
 local user = probes.users(fields, storage, "uid", "missing")
 local visit, out = probes.report(fields, storage, output, "uid")
 local other = tq.namespace("chosen_ids")
-tq.use(other, {rename = {public_code = "id"}})
+tq.use(other, {rename = {public_code = "identifier"}})
 fields.User:with_namespace(other).public_code = user.uid + 1000
-out.ref = visit.user
+out.ref = visit.user.identifier
 return out

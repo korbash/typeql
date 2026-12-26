@@ -20,11 +20,11 @@ impl Store {
             .key()?;
         history::BATCH_FIELDS
             .into_iter()
-            .map(|name| {
+            .map(|(name, role)| {
                 Ok((
                     key,
                     name.into(),
-                    complete(history::field(batch, name), None)?,
+                    complete(history::field(batch, role), None)?,
                 ))
             })
             .collect()
@@ -85,7 +85,7 @@ impl Store {
         let after = self.history_shape(new)?;
         let fields = |d: &Option<history::Domain>| {
             d.iter()
-                .flat_map(|d| d.fields.keys().cloned())
+                .flat_map(|d| d.fields.keys().filter(|name| *name != "id").cloned())
                 .collect::<BTreeSet<_>>()
         };
         let previous = fields(&before);

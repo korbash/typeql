@@ -9,10 +9,11 @@ local W2 = tq.use("probe_w2").build(s, dwh)
 local T, t = W2.T, W2.t
 local O = tq.file_namespace("output")
 
-User._value = user.name
-Bot._value = bot.power
+user.caption = user.name
+bot.caption = bot.power
+local label = ref:with_namespace(s).caption
 local out = Deal:with_namespace(O)
-out.id = deal.id
-out.j = tq.tuple(ref, deal.id)
-out.o = tq.tuple{r = ref, n = tq.tuple(ref, deal.isu)}
+out.identifier = deal.id.key[1]
+out.j = tq.tuple(label, deal.id.key[1])
+out.o = tq.tuple{r = label, n = tq.tuple(label, deal.isu)}
 return out

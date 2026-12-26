@@ -269,15 +269,15 @@ fn omitted_job_is_incomplete_but_error_and_no_evidence_are_explicit_gaps() {
 }
 
 #[test]
-fn missing_observed_hash_blocks_a_clean_conflict_check_but_not_its_counterexample() {
+fn an_unverified_delivery_blocks_a_clean_conflict_check_but_not_its_counterexample() {
     let (mut manifest, mut run, context) = fixture();
     manifest.checks[1].kind = CheckKind::HistoryConflict;
     manifest.checks[1].unit = Unit::Keys;
     manifest.checks[1].prerequisites.push("observed".into());
     manifest.checks.push(Check {
-        kind: CheckKind::HistoryPart,
+        kind: CheckKind::HistoryDelivery,
         evidence: Evidence::NoEvidence {
-            reason: "missing observed hash".into(),
+            reason: "unverified delivery".into(),
         },
         ..check("observed")
     });

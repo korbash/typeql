@@ -332,11 +332,9 @@ pub(super) const REGIONS: redb::TableDefinition<&[u8], &[u8]> =
 pub(super) const REGION_FILES: redb::MultimapTableDefinition<&str, &[u8]> =
     redb::MultimapTableDefinition::new("regions.by_file");
 #[derive(Clone, Serialize, Deserialize)]
-pub(super) enum RegionOwner {
-    Name {
-        key: CellNameKey,
-        declared_by: String,
-    },
+pub(super) struct RegionOwner {
+    pub key: CellNameKey,
+    pub declared_by: String,
 }
 pub(super) fn region_key(owner: &RegionOwner) -> Result<Vec<u8>> {
     encode(owner)
@@ -404,7 +402,7 @@ impl Store {
             location.line = line;
         }
         self.record_owned_region(
-            RegionOwner::Name {
+            RegionOwner {
                 key: key.clone(),
                 declared_by: value.metadata.owner().into(),
             },
@@ -419,7 +417,7 @@ impl Store {
         declared_by: &str,
     ) -> Result<()> {
         self.set_region(
-            &RegionOwner::Name {
+            &RegionOwner {
                 key: key.clone(),
                 declared_by: declared_by.into(),
             },
@@ -673,7 +671,7 @@ mod propagation_tests {
 
     #[test]
     fn source_regions_follow_utf8_trivia_and_token_edits() -> Result<()> {
-        let original = "local tq = require(\"typeql\")\nlocal p = tq.namespace(\"probe\")\np.Row = tq.dimension()\nlocal Row = p.Row:with_namespace(p)\n--- baseline\nRow:declare(\"a\", tq.String)\nRow:declare(\"b\", tq.String)\nRow:declare(\"c\", tq.String)\nreturn Row\n";
+        let original = "local tq = require(\"typeql\")\nlocal p = tq.namespace(\"probe\")\np.Row = tq.dimension{key=tq.Integer}\nlocal Row = p.Row:with_namespace(p)\n--- baseline\nRow:declare(\"a\", tq.String)\nRow:declare(\"b\", tq.String)\nRow:declare(\"c\", tq.String)\nreturn Row\n";
         let changed = original
             .replace("--- baseline", "--- жжжжж")
             .replace("c\", tq.String", "c\", tq.Integer");
@@ -785,13 +783,12 @@ mod propagation_tests {
     fn member_region_index_cancels_only_opposite_changes_for_the_same_owner() -> Result<()> {
         use crate::semantic_plan::values::{Completed, StaticType, Value as OwnedValue};
         let db = Store::memory()?;
-        let cell = db.cell_put(&CellFormula {
-            operation: crate::storage::cell_operation::Operation::Namespace("ns".into()),
-            inputs: vec![],
-        })?;
-        db.cell_complete(
-            &cell,
-            &Completed::new(OwnedValue::Namespace("ns".into()), StaticType::Namespace)?,
+        let cell = db.save_cell(
+            CellFormula {
+                operation: crate::storage::cell_operation::Operation::Namespace("ns".into()),
+                inputs: vec![],
+            },
+            Completed::new(OwnedValue::Namespace("ns".into()), StaticType::Namespace)?,
         )?;
         let key = |module: &str| {
             CellNameKey::Project(ProjectName::MemberRead {
@@ -859,18 +856,14 @@ mod propagation_tests {
         db.file(first.to_str().unwrap()).unwrap();
         db.file(second.to_str().unwrap()).unwrap();
         let cell = |name: &str| {
-            let cell = db
-                .cell_put(&CellFormula {
+            db.save_cell(
+                CellFormula {
                     operation: crate::storage::cell_operation::Operation::Namespace(name.into()),
                     inputs: vec![],
-                })
-                .unwrap();
-            db.cell_complete(
-                &cell,
-                &Completed::new(OwnedValue::Namespace(name.into()), StaticType::Namespace).unwrap(),
+                },
+                Completed::new(OwnedValue::Namespace(name.into()), StaticType::Namespace).unwrap(),
             )
-            .unwrap();
-            cell
+            .unwrap()
         };
         let one = cell("one");
         let two = cell("two");

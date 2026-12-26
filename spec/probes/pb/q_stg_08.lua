@@ -43,7 +43,7 @@ n[8] = n[1]:or_(n[1])
 n[9] = n[2]:sum{by = p.g}:at(p.g)
 n[10] = n[8]:or_(p.e)
 n[11] = P:case{{n[10], n[8]}, {p.e, n[8]}}
-n[12] = n[4]:lag{partition_by = p.g, order_by = p.id}
+n[12] = n[4]:lag{partition_by = p.g, order_by = p.id.key[1]}
 n[13] = n[10]:not_()
 n[14] = P:case{{n[8], q}}:max{by = p.g}:at(p.g)
 n[15] = n[4]:gt(1)

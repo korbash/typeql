@@ -53,7 +53,7 @@ n[18] = n[7]:coalesce(n[9], D0)
 n[19] = n[18]:coalesce(n[18], D0)
 n[20] = n[16]:not_()
 n[21] = P:case{{n[14], n[19]}, {n[10], n[19]}}
-n[22] = n[5]:lag{partition_by = p.g, order_by = p.id}
+n[22] = n[5]:lag{partition_by = p.g, order_by = p.id.key[1]}
 n[23] = n[13]:and_(n[8])
 n[24] = n[9]:coalesce(n[21], D0)
 n[25] = n[20]:or_(n[8])

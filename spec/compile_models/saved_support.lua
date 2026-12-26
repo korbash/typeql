@@ -18,7 +18,10 @@ function M.bind(dimension, view, fields, table_name, rows)
   else
     source=dimension:materialized_as{database='fixture',table=table_name}
   end
-  for _,field in ipairs(fields) do source[field:upper()]=view[field] end
+  for _,field in ipairs(fields) do
+    if field == 'id' or field == 'stored_id' then source[field:upper()] = view.id.key[1]
+    else source[field:upper()] = view[field] end
+  end
   local tables=tq.namespace('saved_tables')
   tables[table_name]=source
   view:require_storage{from = {tables[table_name]}}

@@ -1,17 +1,106 @@
 use super::*;
 
+#[path = "images/branches.rs"]
+mod branches;
+
 const SETUP: &str = r#"
 
 local shop = tq.namespace('shop')
 local reports = tq.namespace('reports')
 tq.set_default_namespace(shop)
 tq.use(shop)
-shop.Order = tq.dimension()
+shop.Order = tq.dimension{key=tq.Integer}
 local Order = shop.Order
 Order:declare('customer', tq.String)
 Order:declare('purchase_day', tq.Integer)
 local key = tq.tuple(Order.customer, Order.purchase_day)
 "#;
+
+#[test]
+fn conditional_image_publishes_all_named_roles_before_and_after_its_provider() {
+    let source = r#"
+local n = tq.namespace("sensor")
+n.Event = tq.dimension{key=tq.Integer}
+local e = n.Event:with_namespace(n)
+e:declare("site", tq.String | nil)
+local t = n.Event:materialized_as{database="main",table="Events"}
+t.K = e.id.key[1]
+t.SITE = e.site
+n.Events = t
+"#;
+    let image = r#"
+local n = tq.namespace("sensor")
+local e = n.Event:with_namespace(n)
+local key = n.Event:case{{e.id.key[1]:gt(0), tq.tuple{num=e.id.key[1], place=e.site}}}
+local a = key:image()
+a.samples = n.Event:count{by=key}
+n:with_fields_in(n).Readings = a
+"#;
+    let report = r#"
+local n = tq.namespace("sensor")
+local a = n.Readings:with_namespace(n)
+local out = n.Readings:with_namespace(tq.file_namespace())
+out.event = a.num
+out.location = a.place
+out.total = a.samples
+return out
+"#;
+    for (first, last) in [(source, image), (image, source)] {
+        let model = Model::new(&[("a.lua", first), ("z.lua", last), ("zz.lua", report)]);
+        let saved = model.rebuild();
+        assert_errors(&saved, &[]);
+        for field in ["num", "place", "samples"] {
+            assert_eq!(metric_cells(&saved, "sensor", field).len(), 1, "{field}");
+        }
+        let query = aggregate_sql(&model, "zz.lua");
+        assert_eq!(
+            sql_execution::check(
+                &json!({
+                    "tables":[{
+                        "database":"main", "name":"Events",
+                        "fields":[{"name":"K","kind":"integer"},{"name":"SITE","kind":"string"}],
+                        "rows":[{"K":0,"SITE":"skip"},{"K":1,"SITE":"north"},{"K":2,"SITE":null}]
+                    }],
+                    "queries":[{
+                        "name":"conditional tuple", "sql":query["sql"], "parameters":query["parameters"],
+                        "expected":[{"event":1,"location":"north","total":1},{"event":2,"location":null,"total":1}]
+                    }]
+                }),
+                false
+            ),
+            1
+        );
+    }
+}
+
+#[test]
+fn conditional_image_requires_a_common_layout_even_with_late_nested_branches() {
+    let provider = r#"
+local n = tq.namespace("sensor")
+n.Event = tq.dimension{key=tq.Integer}
+n.Event:with_namespace(n):declare("site", tq.String | nil)
+"#;
+    let formula = r#"
+local n = tq.namespace("sensor")
+local e = n.Event:with_namespace(n)
+local coords = tq.tuple{num=e.id.key[1], place=e.site}
+local fallback = n.Event:case{{e.id.key[1]:lt(0), coords}}
+local key = n.Event:case{{e.id.key[1]:gt(0), coords}, default=fallback}
+n:with_fields_in(n).Readings = key:image{"order_no", "location"}
+return n.Readings:with_namespace(n)
+"#;
+    let mixed = formula
+        .replace("default=fallback", "default=tq.tuple{other=e.id.key[1], zone=e.site}")
+        .replace("key:image{\"order_no\", \"location\"}", "key:image()");
+    for (fields, base) in [("a.lua", "z.lua"), ("z.lua", "a.lua")] {
+        let model = Model::new(&[(fields, formula), (base, provider)]);
+        assert_errors(&model.rebuild(), &[]);
+        assert_eq!(column_names(&display(&model, fields)), ["location", "order_no"]);
+        let heterogeneous = Model::new(&[(fields, &mixed), (base, provider)]);
+        assert_errors(&heterogeneous.rebuild(), &[]);
+        assert_eq!(column_names(&display(&heterogeneous, fields)), ["id"]);
+    }
+}
 
 #[test]
 fn local_image_shows_prepared_fields_without_publishing_names() {
@@ -168,25 +257,35 @@ return Days:with_namespace(reports)
     );
     let model = Model::new(&[("demo/model.lua", &source)]);
     let report = model.rebuild();
-    assert_eq!(
-        messages(&report),
-        [
-            "cannot export a qualified local dimension",
-            "cannot prepare a field through a qualified local dimension",
-            "duplicate prepared field day",
-        ],
-        "{report}"
-    );
-    assert!(column_names(&display(&model, "demo/model.lua")).is_empty());
+    let found = messages(&report);
+    assert_eq!(found.len(), 3, "{report}");
+    assert_eq!(found[0], "cannot export a qualified local dimension", "{report}");
+    assert_eq!(found[2], "duplicate prepared field day", "{report}");
+    // The refusal names the local set by what it is and where it was built
+    // (the image on the line above the write), and how to write the field.
+    let built = report["errors"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|error| error["message"] == found[1])
+        .map(|error| error["line"].as_u64().unwrap() - 2)
+        .unwrap();
+    assert!(found[1].starts_with("cannot prepare a field through a qualified local dimension"), "{report}");
+    for part in ["image".to_owned(), format!("line {built}"), "not published".to_owned(), "without with_namespace".to_owned()] {
+        assert!(found[1].contains(&part), "{part}: {report}");
+    }
+    assert_eq!(column_names(&display(&model, "demo/model.lua")), ["id"]);
 }
 
 #[test]
-fn image_projections_and_imports_use_the_same_specificity_and_ambiguity_rules() {
+fn image_projections_and_imports_use_the_same_ambiguity_rule() {
+    // The image of a string key holds strings, never integers: the
+    // imported metric cannot apply and the local role is the one function.
     let source = format!(
         "{SETUP}{}",
         r#"
 local broad = tq.namespace('broad')
-tq.String:with_namespace(broad).address = 23
+tq.Integer:with_namespace(broad).address = 23
 tq.use(broad)
 local addresses = Order.customer:image{'address'}
 local published = Order.customer:image()
@@ -213,6 +312,21 @@ return addresses
     let model = Model::new(&[("demo/model.lua", &equal)]);
     let report = model.rebuild();
     assert_eq!(messages(&report), ["ambiguous metric address"], "{report}");
+
+    // An imported metric on every string applies to the facts of the image
+    // too. The local role is narrower and covers the image, yet neither
+    // gives it priority: the read and the display are ambiguous.
+    let wide = source.replace("tq.Integer:with_namespace(broad)", "tq.String:with_namespace(broad)");
+    let report = Model::new(&[("demo/model.lua", &wide)]).rebuild();
+    let found = messages(&report);
+    assert!(!found.is_empty(), "{report}");
+    assert!(
+        found.iter().all(|message| *message == "ambiguous metric address"),
+        "{report}"
+    );
+    let hidden = wide.replace("tq.use(broad)", "tq.use(broad, {hide={'address'}})");
+    let report = Model::new(&[("demo/model.lua", &hidden)]).rebuild();
+    assert_eq!(report["errors"], json!([]), "{report}");
 }
 
 #[test]
@@ -254,7 +368,7 @@ fn local_root_defers_formula_reads_and_method_calls_until_its_export() {
 local shop = tq.namespace('shop')
 tq.set_default_namespace(shop)
 tq.use(shop)
-local D = tq.dimension()
+local D = tq.dimension{key=tq.Integer}
 D.amount = 7
 D.total = D.amount + 1
 local F = D:filter(true)
@@ -473,7 +587,7 @@ return Days
         .iter()
         .map(|item| item["label"].as_str().unwrap())
         .collect();
-    assert_eq!(labels, ["buyer", "day", "orders"], "{completion}");
+    assert_eq!(labels, ["buyer", "day", "id", "orders"], "{completion}");
     let hover = editor("textDocument/hover", "local used = Days.ord");
     assert!(
         hover["contents"]["value"]
@@ -561,7 +675,14 @@ return shop.Days
 
     let export = "shop:with_fields_in(reports).Days";
     let receiver = image_editor_request(&model, file, &source, "textDocument/hover", export, 2);
-    assert_eq!(receiver["contents"]["value"], "**namespace:** `shop`");
+    let first = source[..source.find("shop.Order =").unwrap()].lines().count() + 1;
+    let uri = typeql_lsp::platform::file_uri(&model.0.join(file));
+    assert_eq!(
+        receiver["contents"]["value"],
+        format!(
+            "**namespace:** `shop`\n\n**Объявления в файлах**\n\n- [`{file}:{first}`]({uri}#L{first})"
+        )
+    );
     let target_offset = export.len() - 2;
     let target = image_editor_request(
         &model,
@@ -724,7 +845,7 @@ fn factory_preserves_actual_all_and_unit_keys_at_each_level() {
 local Deal = tq.namespace('metric_sql').Deal:with_namespace(tq.namespace('metric_sql'))
 local report = tq.use('probe_cube').build
 local Rows = report(Deal, tq.namespace('metric_sql'), function(input)
-  return {buyer=input:case{{input.id:eq(3),tq.unit},default=input.buyer}}
+  return {buyer=input:case{{input.id.key[1]:eq(3),tq.unit},default=input.buyer}}
 end, {'buyer'}, {{},{'buyer'}}, {
   orders=function(input,key) return input:count{by=key} end,
   mean=function(input,key) return input.amount:avg{by=key} end,
@@ -755,7 +876,7 @@ return Rows
 }
 
 #[test]
-fn scalar_image_without_fields_displays_the_scalar_once() {
+fn scalar_image_without_fields_displays_each_system_id_once() {
     let model = Model::new(&[
         (
             "demo/model.lua",
@@ -764,34 +885,36 @@ fn scalar_image_without_fields_displays_the_scalar_once() {
         ("demo/deals.lua", DEALS),
     ]);
     assert_eq!(model.rebuild()["errors"], json!([]));
-    assert_eq!(column_names(&display(&model, "demo/model.lua")), ["_value"]);
+    assert_eq!(column_names(&display(&model, "demo/model.lua")), ["id"]);
     let query = aggregate_sql(&model, "demo/model.lua");
     let fixture = json!({
         "tables":[deal_table(json!([
             {"id":1,"buyer":"A"}, {"id":2,"buyer":"A"}, {"id":3,"buyer":""}, {"id":4}
         ]))],
         "queries":[{"name":"unlabelled scalar image","sql":query["sql"],"parameters":query["parameters"],
-            "expected":[{"_value":"A"},{"_value":""}]}]
+            "expected":[{"id":r#"{"type":"String","key":["A"]}"#},{"id":r#"{"type":"String","key":[""]}"#}]}]
     });
     assert_eq!(sql_execution::check(&fixture, false), 1);
 }
 
 #[test]
-fn scalar_image_display_setting_is_terminal_and_keeps_null_labels() {
+fn scalar_image_explicit_report_preserves_empty_and_null_labels() {
     let source = r#"
 local Deal = tq.namespace('metric_sql').Deal:with_namespace(tq.namespace('metric_sql'))
 local Buyers = Deal.buyer:image{'address'}
-Buyers._value = Buyers:case{{Buyers.address:eq('A'), ''}}
 
 local shop = tq.namespace('display_shop')
 local printed = tq.namespace('printed')
 shop:with_fields_in(printed).Buyers = Buyers
-return shop.Buyers:with_namespace(tq.namespace('without_fields'))
+local view=shop.Buyers:with_namespace(printed)
+local out=shop.Buyers:with_namespace(tq.file_namespace('labels'))
+out.caption=view:case{{view.address:eq('A'),''}}
+return out
 "#;
     let model = Model::new(&[("demo/model.lua", source), ("demo/deals.lua", DEALS)]);
     let report = model.rebuild();
     assert_eq!(report["errors"], json!([]), "{report}");
-    assert_eq!(column_names(&display(&model, "demo/model.lua")), ["_value"]);
+    assert_eq!(column_names(&display(&model, "demo/model.lua")), ["caption"]);
     assert!(!report["names"]
         .as_array()
         .unwrap()
@@ -803,17 +926,17 @@ return shop.Buyers:with_namespace(tq.namespace('without_fields'))
                                    {"id":3,"buyer":"B"},{"id":4}]))],
         "queries":[{"name":"nullable display label","sql":query["sql"],
                     "parameters":query["parameters"],
-                    "expected":[{"_value":""},{"_value":null}]}]
+                    "expected":[{"caption":""},{"caption":null}]}]
     });
     assert_eq!(sql_execution::check(&fixture, false), 1);
 }
 
 #[test]
-fn display_setting_is_reserved_and_unique_on_equivalent_dimensions() {
+fn removed_display_setting_is_rejected_on_every_receiver() {
     let source = r#"
 
 local ns = tq.use('shop')
-ns.Item = tq.dimension()
+ns.Item = tq.dimension{key=tq.Integer}
 local Item = ns.Item
 Item._value = 'label'
 local Same = Item | Item
@@ -827,13 +950,12 @@ return true
     let report = model.rebuild();
     assert_eq!(
         messages(&report),
-        [
-            "_value is reserved for fact display",
-            "cannot set _value through a qualified receiver",
-            "duplicate _value display setting for dimension",
-            "x._value is not available as an operand; publish the display computation as an ordinary metric",
-        ]
+        ["_value has been removed. Select id or an explicit metric in the report"]
     );
+    let mut lines: Vec<_> = report["errors"].as_array().unwrap().iter()
+        .map(|error| error["line"].as_u64().unwrap()).collect();
+    lines.sort_unstable();
+    assert_eq!(lines, [6, 8, 9, 10, 11], "{report}");
 }
 
 #[test]
@@ -867,8 +989,8 @@ return out
         1
     );
     let configured = source.replace(
-        "return out",
-        "BuyerCountry._value = BuyerCountry.buyer .. ':' .. BuyerCountry.country\nreturn out",
+        "out.pair = tq.tuple{buyer=Deal.buyer,country=Deal.country}",
+        "out.pair = Deal.buyer .. ':' .. Deal.country",
     );
     assert_eq!(
         model.save("demo/model.lua", &configured)["errors"],

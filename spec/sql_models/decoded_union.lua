@@ -16,19 +16,19 @@ tq.set_default_namespace(tq.file_namespace('prepared'))
 
 local tables = 'sql.decoded_union.tables'
 local function actor(name, rows)
-  schema[name] = tq.dimension()
+  schema[name] = tq.dimension{key = tq.Integer}
   local dimension = schema[name]
   local view = dimension:with_namespace(schema)
-  view:declare('id', tq.Integer, {inverse=true})
+  view.identifier = view.id.key[1]
   local source = fixture.rows(dimension, view, tables, name, rows or {{id=42}}, {{'id'}})
   view:require_storage{from = {source}}
   return dimension, view, source
 end
 local User, user, people = actor('User')
 local Bot, bot, bots = actor('Bot')
-schema.Order = tq.dimension()
+schema.Order = tq.dimension{key = tq.Integer}
 local Order = schema.Order:with_namespace(schema)
-Order:declare('id', tq.Integer, {inverse=true})
+Order.identifier = Order.id.key[1]
 Order:declare('buyer', User | Bot | nil)
 Order:declare('year', tq.Integer)
 Order:declare('stamp', tq.Time | nil)
@@ -41,7 +41,7 @@ Order:declare('fixed', tq.Number)
 local buyer = Order.buyer
 schema.Buyer = tq.one_of{User, Bot}
 local Buyer = schema.Buyer
-Buyer:with_namespace(schema).key = Buyer:case{{Buyer:is(User), user.id}, {Buyer:is(Bot), bot.id}}
+Buyer:with_namespace(schema).key = Buyer:case{{Buyer:is(User), user.id.key[1]}, {Buyer:is(Bot), bot.id.key[1]}}
 local orders = fixture.table(schema.Order, Order, tables, 'Orders', {table='decoder_orders'}, {
   {'id'}, {'year'}, {'stamp'}, {'email'}, {'amount'}, {'booked'}, {'fixed'},
   {'base', schema.Order:case{{buyer:is(User), 'user'}, {buyer:is(Bot), 'bot'}}},
@@ -50,23 +50,23 @@ local orders = fixture.table(schema.Order, Order, tables, 'Orders', {table='deco
 Order:require_storage{from = {orders}}
 
 local Buyers = Order.buyer:image{'buyer'}
-query('buyers', Buyers, {label=Buyers.buyer}, true)
+query('buyers', Buyers, {label=Buyers.buyer:with_namespace(schema).key}, true)
 query('counts', registry.buyers, {orders=Order:count{by=Order.buyer}})
 query('unique', tq.Unit, {buyers=Order.buyer:uniq()})
 query('ordered', Order, {
-  id=Order.id,
-  buyer=Order.buyer,
+  identifier=Order.id.key[1],
+  buyer=Order.buyer:with_namespace(schema).key,
   is_bot=Order.buyer:is(Bot),
-  position=Order.id:row_number{partition_by=Order.buyer, order_by=Order.id},
+  position=Order.id.key[1]:row_number{partition_by=Order.buyer, order_by=Order.id.key[1]},
 })
 query('nullable_day', Order, {day=Order.stamp:to_day()})
-local day_or_email = Order:case{{Order.id:eq(1), Order.booked}, default=Order.email}
+local day_or_email = Order:case{{Order.id.key[1]:eq(1), Order.booked}, default=Order.email}
 query('mixed_day_union', Order, {label=day_or_email})
-schema.Order._value = Order:case{{Order.id:eq(1), Order.booked}, default='n/a'}
-query('mixed_day_display', Order, {label=Order.id:inverse(Order.id)})
+Order.caption = Order:case{{Order.id.key[1]:eq(1), Order.booked}, default='n/a'}
+query('mixed_day_display', Order, {label=Order.id.key[1]:inverse(Order.id.key[1]):with_namespace(schema).caption})
 query('fixed_decimal_text', Order, {
-  plain=Order:case{{Order.id:eq(0), tq.unit}, default=Order.fixed},
-  mixed=Order:case{{Order.id:eq(0), 'n/a'}, default=Order.fixed},
+  plain=Order:case{{Order.id.key[1]:eq(0), tq.unit}, default=Order.fixed},
+  mixed=Order:case{{Order.id.key[1]:eq(0), 'n/a'}, default=Order.fixed},
 })
 local Emails = Order.email:image{'address'}
 local Amounts = Order.amount:image{'amount'}
@@ -74,11 +74,11 @@ local mixed = tq.one_of{Emails, Amounts}
 query('mixed', mixed, {label=mixed:case{{mixed:is(Emails), Emails.address}, {mixed:is(Amounts), Amounts.amount}}})
 local mixed_facts = tq.one_of{Amounts, User}
 query('mixed_fact_union', tq.Unit, {facts=mixed_facts:count()})
-local mixed_key = Order:case{{Order.id:eq(1), Order.buyer}, default=Order.amount}
+local mixed_key = Order:case{{Order.id.key[1]:eq(1), Order.buyer}, default=Order.amount}
 query('mixed_fact_case', tq.Unit, {facts=mixed_key:uniq()})
-local mixed_number = Order:case{{Order.id:eq(1), tq.unit}, default=Order.amount}
-local mixed_ratio = Order:case{{Order.id:eq(1), 'summary'}, default=Order.amount / 2}
-local mixed_tenth = Order:case{{Order.id:eq(1), 0.1}, default='other'}
+local mixed_number = Order:case{{Order.id.key[1]:eq(1), tq.unit}, default=Order.amount}
+local mixed_ratio = Order:case{{Order.id.key[1]:eq(1), 'summary'}, default=Order.amount / 2}
+local mixed_tenth = Order:case{{Order.id.key[1]:eq(1), 0.1}, default='other'}
 query('canonical_amount', Order, {amount=mixed_number})
 query('canonical_ratio', Order, {ratio=mixed_ratio, tenth=mixed_tenth})
 
@@ -94,20 +94,20 @@ end,
 query('year_cube', cube, {year=cube.year, orders=cube.orders}, true)
 query('year_cube_axes', registry.year_cube, {year=cube.year})
 
-local rolled = Order:case{{Order.id:eq(1), tq.unit}, default=Order.buyer}
-query('unit_equality', Order, {id=Order.id, rolled=rolled:eq(tq.unit)})
+local rolled = Order:case{{Order.id.key[1]:eq(1), tq.unit}, default=Order.buyer}
+query('unit_equality', Order, {identifier=Order.id.key[1], rolled=rolled:eq(tq.unit)})
 
 local Badge, badge = actor('Badge', {{id=1},{id=2},{id=3}})
-Badge._value = badge:case{{badge.id:eq(1), 'primary'}, {badge.id:eq(2), 1.5}}
-local badge_ref = badge.id:inverse(badge.id)
+badge.caption = badge:case{{badge.id.key[1]:eq(1), 'primary'}, {badge.id.key[1]:eq(2), 1.5}}
+local badge_ref = badge.id.key[1]:inverse(badge.id.key[1]):with_namespace(schema).caption
 query('mixed_display', Badge, {
-  label=badge:case{{badge.id:eq(3), 2.5}, default=badge_ref},
+  label=badge:case{{badge.id.key[1]:eq(3), 2.5}, default=badge_ref},
   plain=badge_ref,
 })
 
 local grid = tq.product{order=Order, marker=tq.Unit}
-local partial_grid = tq.product{order=Order:filter(Order.id:lte(2)), marker=tq.Unit}
-local grids = tq.one_of{grid,partial_grid}
+local partial_grid = tq.product{order=Order:filter(Order.id.key[1]:lte(2)), marker=tq.Unit}
+local grids = grid | partial_grid
 query('products', tq.Unit, {products=grids:count()})
 local distinct_roles = tq.one_of{grid, tq.product{other=Order, marker=tq.Unit}}
 query('product_roles', tq.Unit, {products=distinct_roles:count()})

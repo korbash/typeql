@@ -269,6 +269,48 @@ fn disconnected_writer_aborts_and_unblocks_another_session() {
 }
 
 #[test]
+fn module_plan_timeout_interrupts_the_engine_before_rollback_and_allows_retry() {
+    use std::sync::atomic::Ordering;
+
+    let (root, host) = fixture();
+    let path = root.join("project.lua");
+    std::fs::write(&path, "return true").unwrap();
+    let files = host.saved_files().unwrap();
+    files.record(&path, None).unwrap();
+    let pending = files.pending().unwrap();
+    let revision = host.published().unwrap().revision().unwrap();
+    host.rebuild_begin().unwrap();
+    let failure = host
+        .run_module_plan(
+            vec![ModulePath {
+                name: "project".into(),
+                path: crate::platform::normalized(&path),
+            }],
+            || Err(crate::deadline::Deadline::new(crate::deadline::Budget::Rebuild).failure()),
+            |_| unreachable!("module executed after deadline"),
+        )
+        .unwrap_err();
+    assert_eq!(failure.reason, crate::saved::FailureReason::TimedOut);
+    assert!(host.interrupt().load(Ordering::Acquire));
+    assert!(!host.rebuild_finish(false, pending.clone()).unwrap().committed);
+    // Same reset point as the owner after finishing the failed attempt.
+    host.interrupt().store(false, Ordering::Release);
+    assert_eq!(host.published().unwrap().revision().unwrap(), revision);
+    assert_eq!(files.pending().unwrap(), pending);
+
+    let workspace = fixture_workspace(root.clone());
+    host.rebuild_begin().unwrap();
+    host.refresh(workspace.clone()).recv().unwrap().unwrap();
+    let mut worker = crate::worker::Worker::builder(host.clone());
+    worker.build_model(&workspace, &pending).unwrap();
+    assert!(host.rebuild_finish(true, pending).unwrap().committed);
+    assert!(files.pending().unwrap().is_empty());
+    drop(files);
+    drop((worker, host));
+    std::fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
 fn engine_planning_panic_aborts_rebuild_and_keeps_owner_available() {
     let (root, host) = fixture();
     let path = root.join("project.lua");
@@ -458,20 +500,20 @@ fn failed_write_is_reported_at_its_boundary_and_rolls_back_the_callback() {
         let script = root.join("fault.lua");
         std::fs::write(&script,r#"local N=require('typeql.native')
 local tq,J=require('typeql'),require('typeql.json')
-local ns=tq.namespace('fault_fixture');ns.Row=tq.dimension()
+local ns=tq.namespace('fault_fixture');ns.Row=tq.dimension{key=tq.Integer}
 require('typeql.runtime.declarations').flush()
 local invalid=SYNCHRONOUS and {operation='storage',method='module_save',name='fault_fixture',path=debug.getinfo(1,'S').source:sub(2),
   output={kind='Symbolic',value={shape='Dimension',input='@typeql:missing-fault-fixture'}},
   callables=J.object(),conservative=J.array()} or {operation='module_graph',method='invalid-fault-fixture'}
 assert(pcall(SYNCHRONOUS and N.request or N.emit,invalid)==not SYNCHRONOUS,'only synchronous writes fail at the call')
-assert(pcall(N.request,{operation='storage',method='input_versions'})==not SYNCHRONOUS)
+assert(pcall(N.request,{operation='storage',method='stats'})==not SYNCHRONOUS)
 local f=assert(io.open('callback-completed','w'));f:write('yes');f:close()
     "#.replace("SYNCHRONOUS", if synchronous { "true" } else { "false" })).unwrap();
         let mut probe = Client::new(&host);
         probe.command("begin");
         assert!(
             probe
-                .call(json!({"operation":"storage","method":"input_versions"}))
+                .call(json!({"operation":"storage","method":"stats"}))
                 .ok
         );
         probe.command("abort");
@@ -492,7 +534,7 @@ local f=assert(io.open('callback-completed','w'));f:write('yes');f:close()
         client.command("begin");
         assert!(
             client
-                .call(json!({"operation":"storage","method":"input_versions"}))
+                .call(json!({"operation":"storage","method":"stats"}))
                 .ok
         );
         let published = host.published.read().unwrap();

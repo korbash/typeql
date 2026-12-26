@@ -7,6 +7,6 @@ local W = tq.use("probe_w3").build(s, dwh)
 local G, g = W.G, W.g
 local O = tq.file_namespace("output")
 local out = G:with_namespace(O)
-out.id = g.id
-out.c = G:case{{g.ok, tq.tuple(tq.tuple(g.ds:to_date(), tq.tuple(g.ds:to_date(), g.id)), g.big)}}
+out.identifier = g.id.key[1]
+out.c = G:case{{g.ok, tq.tuple(tq.tuple(g.ds:to_date(), tq.tuple(g.ds:to_date(), g.id.key[1])), g.big)}}
 return out

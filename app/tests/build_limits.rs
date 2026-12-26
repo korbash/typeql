@@ -47,7 +47,9 @@ impl Model {
             .env("TYPEQL_EXPLORER_AUTOSTART", "0")
             .env("TYPEQL_EDITOR_BRIDGE", "0")
             .env_remove("TYPEQL_ROOT")
-            .env_remove("TYPEQL_STORE_FILE");
+            .env_remove("TYPEQL_STORE_FILE")
+            .env_remove("TYPEQL_SNOWFLAKE_OWNER")
+            .env_remove("TYPEQL_SNOWFLAKE_SLOT");
         for (name, value) in &self.environment {
             command.env(name, value);
         }
@@ -124,7 +126,7 @@ fn sites(root: &Path, report: &Value) -> Vec<String> {
 }
 
 const ITEM: &str =
-    "\nlocal ns=tq.namespace('probe')\nns.Item=tq.dimension()\n";
+    "\nlocal ns=tq.namespace('probe')\nns.Item=tq.dimension{key=tq.Integer}\n";
 
 fn single(source: &str, environment: &[(&'static str, &str)]) -> Vec<String> {
     Model::new(
@@ -312,7 +314,7 @@ fn a_chain_beyond_the_depth_limit_stops_at_its_loop_without_storing_every_link()
             "tq.use(ns)\nns.Item:with_namespace(ns):declare('amount',tq.Number)\nlocal x=ns.Item.amount\nfor i=1,20000 do x=x+1 end\nns.Item:with_namespace(ns).deep=x",
             7,
         ),
-        ("local x=tq.dimension()\nfor i=1,3000 do x=x|tq.dimension() end\nns.U=x", 5),
+        ("local x=tq.dimension{key=tq.Integer}\nfor i=1,3000 do x=x|tq.dimension{key=tq.Integer} end\nns.U=x", 5),
         (
             "tq.use(ns)\nns.Item:with_namespace(ns):declare('amount',tq.Number)\nlocal a=ns.Item.amount\nlocal x=a\nfor i=1,3000 do x=tq.tuple(x,a) end\nns.Item:with_namespace(ns).deep=x",
             8,
@@ -416,6 +418,105 @@ return out
     }
 }
 
+/// Report the cost of the request barrier separately from correctness
+/// assertions. Rotate tree order on the same warm project and CLI binary.
+#[test]
+#[ignore = "local inventory measurement"]
+fn measure_saved_tree_requests() {
+    let model = Model::new(&[("report.lua", "return tq.Unit")], &[]);
+    for i in 0..200 {
+        fs::create_dir_all(model.root.join(format!("node_modules/dirs/{i}"))).unwrap();
+        for j in 0..20 {
+            model.write(&format!("node_modules/files/{i}/{j}.txt"), b"x");
+        }
+    }
+    let run = || {
+        let start = std::time::Instant::now();
+        let reply = model.command(&model.root, &["sql", "report.lua"]);
+        let elapsed = start.elapsed().as_micros();
+        assert!(reply.status.success(), "{}", String::from_utf8_lossy(&reply.stderr));
+        elapsed
+    };
+    let mut samples = [Vec::new(), Vec::new(), Vec::new()];
+    let names = ["baseline", "dirs", "files"];
+    for round in 0..6 {
+        for step in 0..3 {
+            let index = (round + if round < 3 { step } else { 2 - step }) % 3;
+            let stored = model.root.join("node_modules").join(names[index]);
+            let current = model.root.join("extra");
+            if index != 0 {
+                fs::rename(&stored, &current).unwrap();
+            }
+            run();
+            samples[index].extend((0..4).map(|_| run()));
+            if index != 0 {
+                fs::rename(&current, &stored).unwrap();
+            }
+        }
+    }
+    for (name, mut times) in names.into_iter().zip(samples) {
+        times.sort_unstable();
+        eprintln!("{name} median {} us over {} requests", (times[11] + times[12]) / 2, times.len());
+    }
+}
+
+#[test]
+fn caught_diagnostics_use_stable_model_labels() {
+    let source = r#"
+local key={}
+local ok,why=pcall(function() return _G[key] end)
+assert(not ok)
+local label=why:match("undeclared global .*$")
+local ok2,option=pcall(collectgarbage,key)
+assert(not ok2 and option:find(tostring(key),1,true))
+local out=tq.Unit:with_namespace(tq.namespace("out"))
+out.msg=label
+return out
+"#;
+    let sql = |m: &Model| {
+        let run = m.command(&m.root, &["sql", "report.lua"]);
+        assert!(
+            run.status.success(),
+            "{}",
+            String::from_utf8_lossy(&run.stderr)
+        );
+        String::from_utf8(run.stdout).unwrap()
+    };
+    let m = Model::new(&[("report.lua", source)], &[]);
+    let cold = sql(&m);
+    assert!(cold.contains("undeclared global table: #1"), "{cold}");
+    for i in 1..=3 {
+        m.write("report.lua", format!("-- rebuild {i}\n{source}").as_bytes());
+        assert_eq!(sql(&m), cold);
+        assert_eq!(sql(&Model::new(&[("report.lua", source)], &[])), cold);
+    }
+}
+
+#[test]
+fn managed_names_in_values_and_aliases_do_not_require_a_slot() {
+    let source = r#"
+local out=tq.Unit:with_namespace(tq.namespace("out"))
+out.label=[[x"__typeql_input"y]]
+out.__typeql_input=15
+return out
+"#;
+    let m = Model::new(&[("report.lua", source)], &[]);
+    for args in [
+        vec!["sql", "report.lua"],
+        vec!["sql", "report.lua", "--explain-cost"],
+    ] {
+        let run = m.command(&m.root, &args);
+        assert!(
+            run.status.success(),
+            "{}",
+            String::from_utf8_lossy(&run.stderr)
+        );
+        let sql = String::from_utf8(run.stdout).unwrap();
+        assert!(sql.contains(r#"x"__typeql_input"y"#), "{sql}");
+        assert!(sql.contains(r#"AS "__typeql_input""#), "{sql}");
+    }
+}
+
 #[test]
 fn mixed_object_keys_deletion_and_formatting_preserve_lua_behavior() {
     let source = r#"
@@ -478,9 +579,9 @@ fn literal_parts(parts: usize, body: &str) -> String {
     format!(
         "{ITEM}tq.use(ns)\nlocal K={parts}\nlocal keys\n\
          for i=1,K do local key=tq.product{{origin=tq.value(tq.String,'k'..i),native=(i%2==1) and tq.Integer or tq.String}} keys=keys and (keys|key) or key end\n\
-         local Item=ns.Item:with_namespace(ns)\nItem:declare('id',keys)\n\
-         local function val(i) if i%2==1 then return Item.id.native+i else return Item.id.native..('s'..i) end end\n\
-         local function cond(i) return Item.id.origin:eq('k'..i) end\n\
+         local Item=ns.Item:with_namespace(ns)\nItem:declare('identifier',keys)\n\
+         local function val(i) if i%2==1 then return Item.identifier.native+i else return Item.identifier.native..('s'..i) end end\n\
+         local function cond(i) return Item.identifier.origin:eq('k'..i) end\n\
          {body}\nreturn ns.Item\n"
     )
 }
@@ -495,13 +596,13 @@ fn case_over_heterogeneous_literal_parts() {
         // Branches in another order than the parts.
         "local arms={} for j=0,K-1 do local i=(j*37)%K+1 arms[#arms+1]={cond(i),val(i)} end\nItem.x=Item:case(arms)",
         // Two literals of the same payload type per branch.
-        "local arms={} for b=0,K//4-1 do for o=1,2 do local i=4*b+o arms[#arms+1]={Item.id.origin:is('k'..i,'k'..(i+2)),val(i)} end end\nItem.x=Item:case(arms)",
+        "local arms={} for b=0,K//4-1 do for o=1,2 do local i=4*b+o arms[#arms+1]={Item.identifier.origin:is('k'..i,'k'..(i+2)),val(i)} end end\nItem.x=Item:case(arms)",
         // A binary tree of nested cases.
         "local function range(lo,hi) local t={} for i=lo,hi do t[#t+1]='k'..i end return t end\n\
-         local function tree(lo,hi) if lo==hi then return val(lo) end local mid=(lo+hi)//2 return Item:case{{Item.id.origin:is(range(lo,mid)),tree(lo,mid)},{Item.id.origin:is(range(mid+1,hi)),tree(mid+1,hi)}} end\n\
+         local function tree(lo,hi) if lo==hi then return val(lo) end local mid=(lo+hi)//2 return Item:case{{Item.identifier.origin:is(range(lo,mid)),tree(lo,mid)},{Item.identifier.origin:is(range(mid+1,hi)),tree(mid+1,hi)}} end\n\
          Item.x=tree(1,K)",
         // A filter that excludes one part, then the remaining branches.
-        "local report=tq.namespace('report')\nreport.Rows=ns.Item:filter(Item.id.origin:is_not('k1'))\nlocal F=report.Rows\n\
+        "local report=tq.namespace('report')\nreport.Rows=ns.Item:filter(Item.identifier.origin:is_not('k1'))\nlocal F=report.Rows\n\
          local arms={} for i=2,K do arms[#arms+1]={cond(i),val(i)} end\nF:with_namespace(report).x=F:case(arms)",
     ];
     for form in forms {
@@ -517,14 +618,14 @@ fn case_over_heterogeneous_literal_parts() {
 fn check_and_sql_prepare_the_same_wide_lookup_plan() {
     let source = r#"
 local ns=tq.namespace('budget');tq.set_default_namespace(ns);tq.use(ns)
-ns.Rows=tq.dimension();local D=ns.Rows
-D:declare('id',tq.Integer,{inverse=true})
+ns.Rows=tq.dimension{key=tq.Integer};local D=ns.Rows
+
 D:declare('label',tq.String)
 local t=D:materialized_as{database='fixture',table='ITEMS'}
-t.ID=D.id;t.LABEL=D.label;ns.ITEMS=t
+t.ID=D.id.key[1];t.LABEL=D.label;ns.ITEMS=t
 D:require_storage{from={ns.ITEMS}}
 local output=D:with_namespace(tq.file_namespace('output'))
-for i=1,200 do output['c'..i]=D.id:inverse(D.id+i).label end
+for i=1,200 do output['c'..i]=D.id.key[1]:inverse(D.id.key[1]+i).label end
 return output
 "#;
     let model = Model::new(&[("demo/model.lua", source)], &[]);
@@ -541,7 +642,7 @@ return output
 #[test]
 fn shared_sdk_arguments_stop_at_the_call_and_recover() {
     let source = "local x={}\nfor i=1,18 do x={x,x} end\ntq.one_of(x)\n";
-    let good = "local ns=tq.namespace('ok')\nns.D=tq.dimension()\nreturn ns.D\n";
+    let good = "local ns=tq.namespace('ok')\nns.D=tq.dimension{key=tq.Integer}\nreturn ns.D\n";
     let model = Model::new(
         &[("a.lua", source), ("b.lua", good)],
         &[("TYPEQL_LUA_INSTRUCTION_BUDGET", "131072")],
@@ -570,7 +671,7 @@ fn nominal_dependencies_and_depth_distinguish_references_from_literal_strings() 
         package.path = ... .. '/lua/?.lua'
         local forced,serial,records=nil,0,{}
         package.loaded['typeql._host']={
-          abi=26,array_metatable={},null={},max_formula_depth=3,
+          abi=27,array_metatable={},null={},max_formula_depth=3,
           file_access=function(f) return f end,
           file_context=function(f) return f end,
           file_default=function(f) return f end,
@@ -592,7 +693,7 @@ fn nominal_dependencies_and_depth_distinguish_references_from_literal_strings() 
           records={}
           local scope=d.begin_nominals()
           forced=address
-          d.virtual_dimension()
+          d.virtual_dimension{key=core.sets.Integer}
           for _,suffix in ipairs{'',':type',':receiver'} do
             d.value(core.sets.String,'@typeql:2:11'..suffix)
           end
@@ -608,7 +709,7 @@ fn nominal_dependencies_and_depth_distinguish_references_from_literal_strings() 
         -- Real references in shared arguments and transitive calls still wait.
         records={}
         local scope=d.begin_nominals()
-        local root=d.virtual_dimension()
+        local root=d.virtual_dimension{key=core.sets.Integer}
         local shared={nested={root}}
         local tuple=d.tuple(shared,shared)
         local result=d.builtin(tuple,{name='upper',location={path='a.lua',line=5}},table.pack(),false)
@@ -627,7 +728,7 @@ fn nominal_dependencies_and_depth_distinguish_references_from_literal_strings() 
 
         records={}
         scope=d.begin_nominals()
-        local owner=d.virtual_dimension()
+        local owner=d.virtual_dimension{key=core.sets.Integer}
         d.publish_metric(owner,'copy',d.member(owner,'value'),nil,'a.lua',true)
         d.reference(d.member(owner,'copy'))
         d.flush()
@@ -746,7 +847,7 @@ fn shared_sdk_arguments_batch_by_bytes_without_splitting_records() {
         package.path = ... .. '/lua/?.lua'
         local packets,ref={},0
         package.loaded['typeql._host']={
-          abi=26,array_metatable={},null={},
+          abi=27,array_metatable={},null={},
           file_access=function(f) return f end,
           file_location=function() return 'a.lua',3 end,
           reference_generation=function() return 1 end,
@@ -813,7 +914,7 @@ fn shared_sdk_arguments_batch_by_bytes_without_splitting_records() {
         -- Waiting on a nominal must inspect both references without
         -- expanding the DAG on each attempt to drain the queue.
         local scope=d.begin_nominals()
-        local tree={d.virtual_dimension(),d.virtual_dimension()}
+        local tree={d.virtual_dimension{key=core.sets.Integer},d.virtual_dimension{key=core.sets.Integer}}
         for i=1,14 do tree={tree,tree} end
         d.union(tree)
         d.literal(1)
@@ -827,7 +928,7 @@ fn shared_sdk_arguments_batch_by_bytes_without_splitting_records() {
         -- Deferred reads in Lua options must reach the host in the same
         -- order across VMs, including sparse indices and named fields.
         local function member(name) return d.member(core.sets.Integer,name) end
-        local options={partition_by=member('g'),order_by=member('id')}
+        local options={partition_by=member('g'),order_by=member('seq')}
         local lag=d.builtin(member('v'),{name='lag'},table.pack(options),false)
         d.reference(lag)
         local parts={[100]=member('c'),[20]=member('b'),[1]=member('a')}
@@ -847,7 +948,7 @@ fn shared_sdk_arguments_batch_by_bytes_without_splitting_records() {
         d.tuple(parts,dynamic)
         d.flush()
         local ordered=packets[10].records
-        assert(ordered[1].name=='id' and ordered[2].name=='g' and ordered[3].name=='v')
+        assert(ordered[1].name=='seq' and ordered[2].name=='g' and ordered[3].name=='v')
         assert(ordered[4].method=='lag')
         assert(ordered[5].name=='a' and ordered[6].name=='b' and ordered[7].name=='c')
         for i=1,12 do assert(ordered[i+7].name=='part'..i) end

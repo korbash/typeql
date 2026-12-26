@@ -6,8 +6,8 @@ tq.set_default_namespace(s)
 local W = tq.use("probe_w9").build(s, dwh)
 local P, p, Cal, cal, Num, num = W.P, W.p, W.Cal, W.cal, W.Num, W.num
 local O = tq.file_namespace("output")
-local function cn(k) return cal.id:inverse(k):with_namespace(s) end
-local function nn(k) return num.id:inverse(k):with_namespace(s) end
+local function cn(k) return cal.id.key[1]:inverse(k):with_namespace(s) end
+local function nn(k) return num.id.key[1]:inverse(k):with_namespace(s) end
 local N1, N2, N3 = nn(p.d), nn(p.c), nn(p.v)
 local function lcube(roles, levels, names)
   local branches = {}
@@ -28,16 +28,6 @@ local function lcube(roles, levels, names)
   local list = {}
   for i, b in ipairs(branches) do list[i] = b.rows end
   local rows = tq.one_of(list)
-  local function project(name)
-    local cases = {}
-    for _, b in ipairs(branches) do
-      if not names[name] or b.measures[name] then cases[#cases + 1] = {rows:is(b.rows), b.rows[name]} end
-    end
-    rows[name] = rows:case(cases)
-  end
-  for _, r in ipairs(roles) do project(r) end
-  project('level')
-  for name in pairs(names) do project(name) end
   return rows
 end
 local cnt = function(v, key) return v:count{by = key} end

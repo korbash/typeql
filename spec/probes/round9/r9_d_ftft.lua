@@ -6,17 +6,17 @@ tq.set_default_namespace(s)
 local W = tq.use("probe_w9").build(s, dwh)
 local P, p, Cal, cal, Num, num = W.P, W.p, W.Cal, W.cal, W.Num, W.num
 local O = tq.file_namespace("output")
-local function cn(k) return cal.id:inverse(k):with_namespace(s) end
-local function nn(k) return num.id:inverse(k):with_namespace(s) end
+local function cn(k) return cal.id.key[1]:inverse(k):with_namespace(s) end
+local function nn(k) return num.id.key[1]:inverse(k):with_namespace(s) end
 s.V0 = P:filter(p.ok:choose(p.ds:to_date():gt(tq.value(tq.Day, "2025-01-01")), false))
 local v0 = s.V0:with_namespace(s)
 s.V1 = s.V0:filter(v0.c:ne(3))
 local v1 = s.V1:with_namespace(s)
 s.V2 = s.V1:filter(cn(v1.at:to_timezone(v1.zone):to_day()).name:ne("zz"))
 local v2 = s.V2:with_namespace(s)
-s.V3 = s.V2:filter(v2.id:ne(6))
+s.V3 = s.V2:filter(v2.id.key[1]:ne(6))
 local v3 = s.V3:with_namespace(s)
 local out = s.V3:with_namespace(O)
-out.id = v3.id
+out.identifier = v3.id.key[1]
 out.f = cn(v3.ds:to_date()).name
 return out

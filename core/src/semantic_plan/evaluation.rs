@@ -18,17 +18,18 @@ use crate::{
 };
 use std::collections::BTreeMap;
 type Result<T> = std::result::Result<T, crate::CoreError>;
+pub(crate) mod identity;
 mod aggregate;
 mod application;
 mod basic;
 mod case;
 mod premises;
-pub(crate) use premises::{FilterAssumptions, Interval, Refinement};
+pub(crate) use premises::{FilterAssumptions, Interval, Known, Refinement};
 pub(crate) use premises::{truncation_preimage, TruncationTest};
 #[cfg(test)]
 pub(crate) use premises::End;
 pub(crate) use case::{
-    current_fact_input, same_fact_population, Assumption, FilterBound, PartPopulation,
+    current_fact_input, same_fact_population, Assumption, CellSupport, FilterBound, PartPopulation,
     PredicateProof,
 };
 mod declarations;
@@ -47,6 +48,8 @@ mod support;
 mod top;
 mod union;
 mod window;
+#[cfg(test)]
+mod work;
 
 pub(crate) use declarations::{declaration_inputs, is_base_declaration, set_type, when_fields};
 #[cfg(test)]
@@ -65,6 +68,16 @@ pub(crate) struct TypeEvidence<'a>(&'a mut Evaluator);
 impl TypeEvidence<'_> {
     pub(crate) fn builtins(&self) -> &crate::temporal::Types {
         &self.0.builtins
+    }
+
+    pub(crate) fn condition_decision(
+        &mut self,
+        predicate: CellId,
+        facts: &FilterAssumptions,
+        fetch: &mut dyn crate::storage::ReadCells,
+    ) -> Result<super::domains::Decision> {
+        self.0
+            .condition_decision(predicate, |term| facts.known(term), fetch)
     }
 
     pub(crate) fn conditional_bound(
@@ -206,11 +219,20 @@ impl Evaluator {
         mut fetch: impl crate::storage::ReadCells,
     ) -> Result<Completed> {
         use Operation::*;
+        #[cfg(test)]
+        work::note(|work| {
+            work.rules += 1;
+            if work.inside == 0 {
+                work.calls += 1;
+                work.computed += 1;
+                work.solved.insert((formula.id().unwrap(), None));
+            }
+        });
         match &formula.operation {
             Defined | Witness => self.support(formula, &mut fetch),
             Image => self.image(formula, &mut fetch),
             HistoryFamily(_) | HistoryBranch(_) | History | HistoryBatch | HistoryProjection(_)
-            | Current => self.history(formula, &mut fetch),
+            | Current | KnownKeys | KnownReference => self.history(formula, &mut fetch),
             PreparedProjection(path) => self.prepare_projection(formula, path, &mut fetch),
             PreparedFields(_) => self.prepared_fields(formula, &mut fetch),
             Error(cause) => Completed::new(Value::Error(cause.clone().into()), StaticType::Error),
@@ -232,6 +254,8 @@ impl Evaluator {
                 }
                 Evaluation::Parameter => self.parameter(formula, arguments, &mut fetch),
                 Evaluation::Apply => self.application_call(formula, arguments, &mut fetch),
+                Evaluation::Identity if *method == Method::Id => self.fact_identity(formula, arguments, &mut fetch),
+                Evaluation::Identity => self.identity_projection(formula, *method, arguments, &mut fetch),
                 Evaluation::Lookup => self.lookup_call(formula, *method, arguments, &mut fetch),
                 Evaluation::Window => self.window(formula, *method, arguments, &mut fetch),
                 Evaluation::Top => self.top(formula, arguments, &mut fetch),
@@ -252,19 +276,21 @@ impl Evaluator {
             } => Self::import_options(consumer, import, unknown),
             Scope(_)
             | Member(_)
+            | PiecewiseMember(_)
             | Interface(_)
             | NamedValue { .. }
             | Set(_)
             | SetExpression { .. }
             | Dimension { .. }
             | CheckDimensionParent
+            | BaseKeyType
             | CheckFieldDestination { .. }
             | SourceField { .. }
             | Unit
             | Literal(_)
             | TypedLiteral { .. }
             | Formula { .. }
-            | DisplayFormula
+
             | LiftLiteral
             | Namespace(_)
             | CodeExport(_)
@@ -389,7 +415,7 @@ impl Evaluator {
                 inputs
                     .iter()
                     .find(|i| i.cell == *id)
-                    .ok_or("binary source is not an input")?,
+                    .ok_or_else(broken("binary source is not an input"))?,
             )?
             .1
             .domain
@@ -420,6 +446,57 @@ impl Evaluator {
 #[cfg(test)]
 mod tests;
 
+/// A formula and its inputs always agree, so this is no error of the model.
+fn broken(invariant: &'static str) -> impl FnOnce() -> crate::CoreError {
+    move || crate::CoreError::Internal(invariant.into())
+}
+
+/// The set a metric is read on, as its author wrote it: a published name
+/// and the filters over it (`None`: it has no such description).
+fn read_set(metric: CellId, fetch: &mut dyn crate::storage::ReadCells) -> Result<Option<String>> {
+    use crate::storage::CellNameKey;
+    let cell = fetch.cell(&metric)?;
+    let Value::Metric(plan) = &cell.result.value else {
+        return Ok(None);
+    };
+    let mut source = plan.source.clone();
+    let mut filters = Vec::new();
+    let base = loop {
+        crate::interrupt::check()?;
+        source = match source {
+            Source::Filter { input, predicate, .. } => {
+                let test = match &predicate {
+                    Expr::Input(test) => match &fetch.cell(test)?.formula.operation {
+                        Operation::Member(member) => member.name.clone(),
+                        _ => None,
+                    },
+                    _ => None,
+                };
+                filters.push(test.unwrap_or_else(|| "…".into()));
+                *input
+            }
+            Source::Input(set) => {
+                let cell = fetch.cell(&set)?;
+                if let Operation::NamedValue { key: key @ CellNameKey::Object { .. }, .. } = &cell.formula.operation {
+                    break key.diagnostic();
+                }
+                match &cell.result.value {
+                    Value::Set { source: Some(source), .. } => source.clone(),
+                    Value::Set { source: None, .. } => match &cell.result.r#type {
+                        StaticType::Set(dtype) => break dtype.qualified()?,
+                        _ => return Ok(None),
+                    },
+                    Value::Metric(plan) => plan.source.clone(),
+                    _ => return Ok(None),
+                }
+            }
+            Source::Nominal { domain } => break domain.qualified()?,
+            _ => return Ok(None),
+        };
+    };
+    Ok(Some(filters.iter().rev().fold(base, |set, test| format!("{set}:filter({test})"))))
+}
+
 /// Names the domains of operands whose facts differ, instead of the kernel's
 /// anonymous source keys (for example `Deal.amount / Deal.amount:sum()`).
 fn source_mismatch(
@@ -434,33 +511,46 @@ fn source_mismatch(
     if !cause.starts_with("metric source mismatch") {
         return error;
     }
-    let mut receiver: Option<(super::values::ResolvedSourceKey, Type)> = None;
+    let mut receiver: Option<(super::values::ResolvedSourceKey, Type, CellId)> = None;
     for input in inputs {
         let (Value::Metric(_), StaticType::Metric(dtype)) =
             (&input.value.value, &input.value.r#type)
         else {
             continue;
         };
-        let Ok(resolved) = source::for_cell(&input.cell, fetch) else {
-            return error;
+        let resolved = match source::for_cell(&input.cell, fetch) {
+            Ok(resolved) => resolved,
+            Err(failure) if failure.is_ill_typed() => return error,
+            Err(failure) => return failure,
         };
         let key = resolved.comparison_key();
-        if key.is_unit()
-            || matches!(
-                super::values::is_parameter(&input.cell, &mut *fetch),
-                Ok(true)
-            )
-        {
+        let parameter = match super::values::is_parameter(&input.cell, &mut *fetch) {
+            Ok(parameter) => parameter,
+            Err(failure) if failure.is_ill_typed() => false,
+            Err(failure) => return failure,
+        };
+        if key.is_unit() || parameter {
             continue;
         }
         match &receiver {
-            None => receiver = Some((key, dtype.domain.clone())),
-            Some((first, domain)) if *first != key => {
-                let (Ok(other), Ok(domain)) = (dtype.domain.qualified(), domain.qualified()) else {
+            None => receiver = Some((key, dtype.domain.clone(), input.cell)),
+            Some((first, domain, cell)) if *first != key => {
+                let (Ok(mut other), Ok(mut domain)) = (dtype.domain.qualified(), domain.qualified()) else {
                     return error;
                 };
+                // Two selections of one set have one type. Name the sets
+                // themselves wherever both have a description.
+                match (read_set(input.cell, fetch), read_set(*cell, fetch)) {
+                    (Ok(Some(operand)), Ok(Some(set))) => (other, domain) = (operand, set),
+                    (Err(failure), _) | (_, Err(failure)) if !failure.is_ill_typed() => return failure,
+                    _ => {}
+                }
+                if other == domain {
+                    other = format!("another selection of {other}");
+                }
                 return format!(
-                    "{name} operand on {other} is not applicable to receiver domain {domain}"
+                    "{name} operand on {other} is not applicable to receiver domain {domain}; \
+                     the operands of one operation are read on one set"
                 )
                 .into();
             }

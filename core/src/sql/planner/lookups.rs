@@ -8,7 +8,7 @@ use super::layout::{lookup_keys, LookupKeys, Value};
 use super::{defect, Planner, Result};
 use crate::formula::ExpressionKind;
 use crate::semantic_plan::values::{Source, Value as Plan};
-use crate::semantic_plan::Expr;
+use crate::semantic_plan::{source::ResolvedSource, Expr};
 use crate::sql::relation::{Clause, Lookup, LookupKind, Select};
 use crate::sql::{scalar, scalar::PhysicalType, ParameterRole, Sql};
 use crate::storage::{CellFormula, CellId};
@@ -95,7 +95,19 @@ impl Planner<'_> {
             // An image is looked up in its own rows by the columns of its key.
             None => {
                 let mut targets = Vec::new();
-                for scope in self.rows_of(&formula, &plan.source, &[])? {
+                let scopes = self.rows_of(&formula, &plan.source, &[])?;
+                if let [scope] = scopes.as_slice() {
+                    // The scalar projection of an image is its own inverse
+                    // exactly on the image. A missing probe still gives null.
+                    if matches!(lookup, Operation::Inverse)
+                        && self.contributes_to_image(&probe, rows, scope)?
+                        && crate::semantic_plan::subject::image_projection(*function, self.fetch())?
+                            .is_some_and(|(_, _, path)| path.is_empty())
+                    {
+                        return Ok(probe.as_fact(None, None));
+                    }
+                }
+                for scope in scopes {
                     if self.rows(scope.rows).part.is_some() && matches!(lookup, Operation::Inverse) {
                         let probe_type = self.inverse_key_range(receiver, rows)?;
                         let stored_type = self.type_on_rows(function, stored_type.clone(), scope.rows)?;
@@ -117,6 +129,9 @@ impl Planner<'_> {
                 continue;
             }
             let stored = self.cell(function, target)?;
+            if stored.excludes_tuple_key(&probe) {
+                continue;
+            }
             let (target, stored) = self.keyed(target, &stored)?;
             let probe = match probe.tagged() {
                 true => probe.clone().with_sql(self.tag(&probe)),
@@ -141,9 +156,19 @@ impl Planner<'_> {
                 None => lookup,
             };
             let rows_found = self.found(target, lookup.clone());
-            let identity = self.fact_of(&key, rows_found)?;
             let witness = Sql::found(&lookup, &witness, carrier);
-            let strict = identity.sql.nulls_with(&witness);
+            let mut identity = self.found_fact(&key, rows_found, witness.clone())?;
+            // Keep the witness of a scalar image fact on the exact row
+            // found by this inverse, just as for facts of declared bases.
+            if self.rows(rows_found).scalar_image(identity.sql.physical()) {
+                if let super::layout::Access::Fact {
+                    base: None, rows: rows @ None, product: None, ..
+                } = &mut identity.shape {
+                    *rows = Some(rows_found);
+                }
+            }
+            let strict = identity.held_row().map_or(&identity.sql, |(_, key)| key)
+                .nulls_with(&witness);
             let present = witness.is_null(true);
             // Tuple reconstruction is not strict in its components. Guard
             // the whole decoded fact by evidence that a row actually matched.
@@ -444,9 +469,8 @@ impl Planner<'_> {
             hint: "asof_",
             present: None,
         });
-        Ok(Value::plain(
-            Sql::found(&lookup, "__value", physical).typed_nullable(physical, true),
-        ))
+        let value = Sql::found(&lookup, "__value", physical).typed_nullable(physical, true);
+        Ok(self.stage_value(index, value))
     }
 
     /// `x:is(parameter)` for a set parameter: one lookup of the distinct
@@ -515,126 +539,243 @@ impl Planner<'_> {
             }
         }
         let found = self.expr(formula, probe, rows)?;
-        // A fact of rows that enumerate the population (read there, found
-        // there, or a role of a product over it) is in it exactly when it is
-        // present.
-        if self.fact_identity(formula, candidate)? {
-            let key = self.population_key(candidate_source, formula)?;
-            if let super::layout::Access::Fact { rows: Some(at), .. } = &found.shape {
-                if self.rows(*at).binding(&key).is_some() {
-                    return Ok(found.sql.is_null(true));
+        // Compare fact types before looking at storage. A nominal fact, its
+        // scalar key and a tuple containing that key are distinct values.
+        // The probe can narrow on this part, the candidate lives on its own
+        // population and must not inherit the probe's row assumptions.
+        if let (Some(probe_type), Some(candidate_type)) = (
+            self.operand_type(probe, Some(rows))?,
+            self.operand_type(candidate, None)?,
+        ) {
+            if !super::reads::inverse_keys_overlap(&candidate_type, &probe_type)? {
+                return Ok(Sql::case(
+                    [(super::layout::missing(&found, false), Sql::null())],
+                    Sql::bool(false),
+                ));
+            }
+        }
+        // A set operand names its own current fact directly. An arbitrary
+        // scalar projection on the same population does not.
+        let set_fact = matches!((candidate, candidate_source),
+            (Expr::Input(cell), Source::Input(owner))
+                if cell == owner && matches!(self.fetch().read(cell)?.1.value, Plan::Set { .. })
+        );
+        if set_fact || self.fact_identity(formula, candidate)? {
+            if let Source::Input(set) = candidate_source {
+                if let Some(holds) = self.branch_membership(*set, &found, rows)? {
+                    return Ok(holds);
                 }
             }
-            // A known base decides membership without enumerating that base.
-            if let super::layout::Access::Fact {
-                base: Some(base), ..
-            } = &found.shape
-            {
-                if let Some(candidate) = self.whole_base(formula, candidate_source)? {
-                    return Ok(if *base == candidate {
-                        found.sql.clone().is_null(true)
-                    } else {
-                        Sql::bool(false)
-                    });
-                }
+            let source = crate::semantic_plan::source::resolve(candidate_source, formula, self.fetch())?;
+            if let Some(condition) = self.known_membership(formula, &found, &source)? {
+                return Ok(condition);
             }
-            // A fact whose identity carries its base is in a whole base when
-            // it has that base.
             if found.tagged() {
-                if let Some(base) = self.whole_base(formula, candidate_source)? {
-                    return Ok(self.of_base(&found, &base));
+                if let Some(crate::semantic_plan::Type::Base(base)) = source.nominal_domain() {
+                    return self.of_base(&found, base);
                 }
             }
         }
-        if let Some(member) = self.member_by_filters(formula, &found, candidate, candidate_source)? {
-            return Ok(member);
-        }
-        self.membership(formula, &found, candidate, candidate_source)
+        self.membership(formula, &found, candidate, candidate_source, rows)
     }
 
-    /// A fact of rows that enumerate a set which filters (through views)
-    /// narrow to `source` is in `source` exactly when it passes those
-    /// filters (`filters_on_rows`). A missing fact gives NULL.
-    fn member_by_filters(
+    /// For a choice, every branch must carry an actual lookup of the
+    /// exact set. A matching carrier alone says nothing about membership.
+    pub(super) fn holds_population(&self, fact: &Value, population: &str) -> bool {
+        let held = |v: &Value| v.held_row().is_some_and(|(at, _)| {
+            self.rows(at).binding(population).is_some()
+        });
+        match &fact.shape {
+            super::layout::Access::Routes(routes) => routes.arms().iter().all(|(_, v)| held(v)),
+            _ => held(fact),
+        }
+    }
+
+    /// A state belongs to a branch of its stored history where it has the
+    /// label of the branch: read on the rows that hold the state, or, for a
+    /// state known by its identity, on the row of the history it names.
+    fn branch_membership(&mut self, set: CellId, fact: &Value, rows: RowsId) -> Result<Option<Sql>> {
+        // A formula or a property named as a set stands for its population
+        // here: the test asks whether the function applies to the fact.
+        let named = self.fetch().cell(&set)?;
+        let set = match (&named.formula.operation, named.formula.inputs.first()) {
+            (
+                crate::storage::cell_operation::Operation::Formula { .. }
+                | crate::storage::cell_operation::Operation::SourceField { .. },
+                Some(crate::storage::CellInput::Cell(domain)),
+            ) => *domain,
+            _ => set,
+        };
+        if let super::layout::Access::Fact { rows: Some(at), .. } = &fact.shape {
+            if let Some(branch) = self.held_branch(set, *at)? {
+                return Ok(Some(Sql::predicates(true, true, [fact.sql.clone().is_null(true), branch.holds])));
+            }
+        }
+        let Some(holds) = self.labelled_state(set, fact, rows)? else {
+            return Ok(None);
+        };
+        // A missing state gives null, as a lookup of the branch would.
+        Ok(Some(Sql::case([(super::layout::missing(fact, false), Sql::null())], holds)))
+    }
+
+    /// The same evidence serves both a membership test and the domain check
+    /// on a pointwise application. Presence belongs to the fact, not to the
+    /// requested field (a matched row may have a NULL in that field).
+    /// None means that proving membership requires an actual lookup.
+    pub(super) fn known_membership(
         &mut self,
         formula: &CellFormula,
-        found: &Value,
-        candidate: &Expr,
-        source: &Source,
+        fact: &Value,
+        source: &ResolvedSource,
     ) -> Result<Option<Sql>> {
-        let super::layout::Access::Fact { rows: Some(at), .. } = &found.shape else { return Ok(None) };
-        if !self.fact_identity(formula, candidate)? {
+        if source.union_members().is_some() && self.holds_population(fact, source.address()) {
+            return Ok(Some(super::layout::missing(fact, true)));
+        }
+        let super::layout::Access::Fact { base, rows, .. } = &fact.shape else {
+            return Ok(None);
+        };
+        let present = || fact.sql.clone().is_null(true);
+        let held = |planner: &Self, target: &ResolvedSource| {
+            rows.is_some_and(|at| planner.rows(at).binding(target.address()).is_some())
+        };
+        if held(self, source) {
+            return Ok(Some(present()));
+        }
+        let dtype = base.clone().map(crate::semantic_plan::Type::Base);
+        let mut filters = Vec::new();
+        let mut unknown = false;
+        // A single included member proves a union, whereas excluding it
+        // requires excluding *all* members. Don't evaluate sibling predicates
+        // when a whole population already supplies the answer.
+        for member in source.alternatives() {
+            crate::interrupt::check()?;
+            if held(self, member) {
+                return Ok(Some(present()));
+            }
+            if let (Some(dtype), Some(domain)) = (&dtype, member.unfiltered().nominal_domain()) {
+                if dtype.disjoint(domain)? {
+                    continue;
+                }
+                if member.filter().is_none() && dtype.subtype(domain)? {
+                    return Ok(Some(present()));
+                }
+            }
+            if let (Some(at), Some(_)) = (rows, member.filter()) {
+                filters.push((*at, member));
+            } else {
+                unknown = true;
+            }
+        }
+        if unknown {
             return Ok(None);
         }
-        let Some((tests, _)) = self.filters_on_rows(formula, source, *at)? else { return Ok(None) };
-        Ok(Some(Sql::case([(super::layout::missing(found, false), Sql::null())], tests)))
+        let mut conditions = Vec::new();
+        for (at, member) in filters {
+            let Some((condition, _)) = self.filters_on_rows(formula, member, at)? else {
+                return Ok(None);
+            };
+            conditions.push(condition);
+        }
+        if conditions.is_empty() {
+            return Ok(Some(Sql::bool(false)));
+        }
+        let accepted = Sql::predicates(false, true, conditions);
+        Ok(Some(Sql::predicates(true, true, [present(), accepted])))
     }
 
-    /// When `rows` enumerate a set that filters (through views) narrow to
-    /// `source`: the filters' predicates read on the rows (NULL read as not
-    /// passing) and the key of the enumerated set. The current fact is in
-    /// `source` exactly when the predicates hold. A predicate that may fail
-    /// is not read here (it is evaluated only where the filters below it
-    /// pass).
+    /// Collect filter predicates only down to an exact population held
+    /// by these rows. Leave fallible tests on their original population.
     pub(super) fn filters_on_rows(
         &mut self,
         formula: &CellFormula,
-        source: &Source,
+        source: &ResolvedSource,
         rows: RowsId,
     ) -> Result<Option<(Sql, String)>> {
-        let mut level = (formula.clone(), source.clone());
+        let mut level = source;
         let mut predicates = Vec::new();
-        for _ in 0..crate::semantic_plan::depth::MAX_FORMULA_DEPTH {
-            let (current, source) = level.clone();
-            level = match source {
-                Source::Filter { input, predicate, .. } => {
-                    predicates.push((current.clone(), predicate));
-                    (current, *input)
-                }
-                Source::Input(cell) => {
-                    let (inner, value) = self.fetch().read(&cell)?;
-                    match value.value {
-                        Plan::Set { source: Some(below), .. } => (inner, below),
-                        Plan::Metric(plan) => (inner, plan.source),
-                        _ => return Ok(None),
-                    }
-                }
-                _ => return Ok(None),
-            };
-            if predicates.is_empty() {
-                continue;
-            }
-            let key = self.population_key(&level.1, &level.0)?;
-            if self.rows(rows).binding(&key).is_none() {
+        while let Some((below, predicate)) = level.filter() {
+            crate::interrupt::check()?;
+            predicates.push(predicate);
+            level = below;
+            if self.rows(rows).binding(below.address()).is_none() {
                 continue;
             }
             let mut tests = Vec::new();
-            for (formula, predicate) in predicates.iter().rev() {
+            for predicate in predicates.iter().rev() {
+                // A resolved inline subquery belongs to the filter's original
+                // formula. Only move predicates whose operands carry their
+                // own cell recipes; other cases use the normal lookup.
+                if !matches!(predicate, Expr::Input(_)) && !matches!(predicate, Expr::Node(node)
+                    if matches!(node.kind, crate::formula::ExpressionKind::NullCheck { value: Expr::Input(_) })) {
+                    return Ok(None);
+                }
                 let test = self.expr(formula, predicate, rows)?.sql;
                 if test.row_may_raise() {
                     return Ok(None);
                 }
                 tests.push(Sql::native(crate::sql::relation::NativeOp::Coalesce, [test, Sql::bool(false)]));
             }
-            return Ok(Some((Sql::predicates(true, true, tests), key)));
+            return Ok(Some((Sql::predicates(true, true, tests), below.address().to_owned())));
         }
         Ok(None)
     }
 
     /// Whether `probe` is a value of `candidate` on some fact of `source`: a
     /// lookup of the distinct non-null candidates. A null probe gives null.
-    fn membership(
+    pub(super) fn membership(
         &mut self,
         formula: &CellFormula,
         probe: &Value,
         candidate: &Expr,
         source: &Source,
+        rows: RowsId,
     ) -> Result<Sql> {
         let population = self.population_key(source, formula)?;
         let unique = self.fact_identity(formula, candidate)?;
-        let probe_bases = probe.bases();
         let mut matches = Vec::new();
-        for mut scope in self.rows_of(formula, source, &[])? {
+        let scopes = self.rows_of(formula, source, &[])?;
+        // The guard of an application projects the current fact. An
+        // explicit is(set) uses the set itself as its candidate.
+        let own = match (candidate, source) {
+            (Expr::Node(node), Source::Input(input)) => matches!(&node.kind,
+                ExpressionKind::Field { plan: Source::Input(plan), name }
+                    if plan == input && name == crate::model::FACT_IDENTITY),
+            (Expr::Input(a), Source::Input(b)) => a == b,
+            _ => false,
+        };
+        if let [scope] = scopes.as_slice() {
+            if own && self.contributes_to_image(probe, rows, scope)? {
+                return Ok(Sql::case(
+                    [(super::layout::missing(probe, false), Sql::null())],
+                    Sql::bool(true),
+                ));
+            }
+            // An unfiltered scalar image already has one row per non-null
+            // key. Read presence on the same lookup as the group's measures.
+            // A missing group must still mask defaults such as COALESCE(0).
+            let image = self.rows(scope.rows);
+            if own && image.whole.as_deref() == Some(&population)
+                && self.scalar_image_stage(probe, scope).is_some()
+            {
+                let relation = image.relation.clone();
+                let fact = self.fact_of(&population, scope.rows)?;
+                let key = self.lookup_key(probe, &fact)?;
+                let lookup = Lookup::group(relation, key, "member_")?;
+                let present = Sql::found(&lookup, "value", fact.sql.physical()).is_null(true);
+                return Ok(Sql::case(
+                    [(super::layout::missing(probe, false), Sql::null())],
+                    present,
+                ));
+            }
+        }
+        // The facts of the set itself are the rows its metrics are read on,
+        // one row for each fact: the test finds the fact by the same lookup
+        // as they do.
+        if own {
+            let held = self.held_by_parts(formula, source, &population, probe)?;
+            return Ok(Sql::case([(super::layout::missing(probe, false), Sql::null())], held));
+        }
+        for mut scope in scopes {
             if unique && !probe.can_name_part(self.rows(scope.rows).part.as_deref()) {
                 continue;
             }
@@ -642,10 +783,7 @@ impl Planner<'_> {
             if let super::layout::Access::Fact { rows: Some(member_rows), .. } = &member.shape {
                 if !probe.can_name_part(self.rows(*member_rows).part.as_deref()) { continue; }
             }
-            let member_bases = member.bases();
-            if !probe_bases.is_empty() && !member_bases.is_empty()
-                && !member_bases.iter().any(|base| probe_bases.contains(base))
-            {
+            if !probe.may_share_fact(&member) {
                 continue;
             }
             let probe = self.lookup_key(probe, &member)?;

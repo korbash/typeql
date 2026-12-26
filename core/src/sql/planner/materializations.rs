@@ -162,7 +162,7 @@ pub(crate) struct Decision {
 /// A recovery record as one query reads it. Resolve only requested recipes.
 pub(crate) struct Record {
     pub binding: String,
-    pub recovery: Recovery,
+    pub recovery: Arc<Recovery>,
     pub index: FieldIndex,
     pub decision: Decision,
 }
@@ -178,12 +178,12 @@ impl Record {
         }).collect();
         Arc::new(Self {
             binding: "record".into(),
-            recovery: Recovery {
+            recovery: Arc::new(Recovery {
                 role: RecoveryRole::Automatic, target: target.clone(), target_selection: target,
                 target_view: Default::default(), identity: "id".into(), fact_value: vec![],
                 reads, parts: vec![], discriminator: None, sources: BTreeMap::new(),
                 tables: vec![], lookups: vec![], stored: vec![],
-            },
+            }),
             index: FieldIndex { declared: Default::default(), applications: Default::default() },
             decision: Decision {
                 enumerator: 0, reads: vec![0, 1], fields: BTreeMap::new(),
@@ -298,7 +298,22 @@ pub(super) fn reference_keys(
             }
             planning_charge(1)?;
             let dependencies = store.recipe_dependencies(&cell)?;
-            functions.extend(dependencies.keys.iter().copied());
+            for &function in &dependencies.keys {
+                let inputs = store.inverse_inputs(function)?;
+                if inputs.as_slice() != [function] {
+                    let cell = crate::storage::ReadCells::source_cell(&mut fetch, &function)?;
+                    if let Some(source) = crate::semantic_plan::source::cell_source(&cell, &mut fetch)? {
+                        if let Some((_, record)) = attempt.recovery(source.address())? {
+                            let stored = crate::semantic_plan::values::stored_key(function, &mut fetch)?;
+                            if record.stored_recipes(&stored).next().is_some() {
+                                functions.insert(function);
+                                continue;
+                            }
+                        }
+                    }
+                }
+                functions.extend(inputs);
+            }
             for &choice in &dependencies.choices {
                 if choices.insert(choice) {
                     if let Some(selected) = attempt.choose_component_recipe(choice)? {
@@ -547,7 +562,7 @@ struct Selection {
 /// complete cover or construct a greedy one. Every
 /// demanded stage is read from the chosen reads (their measures are wants);
 /// a forced choice also builds each one from its input in turn.
-fn legacy(
+fn cheapest_cover(
     recovery: &Recovery,
     demand: &Demand,
     requests: &Requests<'_>,
@@ -758,10 +773,11 @@ pub(super) fn decide(
     let Selection { decision, alternatives, approximate, rejected } = if costed {
         let enumerators = recovery.options(RecoveryGoal::Facts).map(|option| option.index).collect::<Vec<_>>();
         let decision = suppliers::select(binding, &enumerators, demand, &requests, |key, options| attempt.choose_read(key, options))?;
-        // The global search owns the alternatives, not the legacy mixed radix.
+        // The global search owns the alternatives, not the forced-choice radix
+        // of `cheapest_cover`.
         Selection { decision, alternatives: 1, approximate: false, rejected: Vec::new() }
     } else {
-        legacy(recovery, demand, &requests, &wanted, first, forced, every, deadline)?
+        cheapest_cover(recovery, demand, &requests, &wanted, first, forced, every, deadline)?
     };
     let mut labels = BTreeMap::new();
     for want in decision.demand.iter()
@@ -947,6 +963,7 @@ fn scalar_expression(
         Expr::Lookup { .. } => Ok(false),
         Expr::Node(node) => match &node.kind {
             ExpressionKind::Window { .. }
+            | ExpressionKind::First { .. }
             | ExpressionKind::Aggregate { .. }
             | ExpressionKind::Top { .. }
             | ExpressionKind::InQuery { .. } => Ok(false),

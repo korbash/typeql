@@ -47,7 +47,7 @@ n[12] = n[2]:coalesce(n[2], D0)
 n[13] = n[11]:choose(p.e, p.c)
 n[14] = n[5]:coalesce(n[2], D0)
 n[15] = (p.x + 3)
-n[16] = n[15]:lag{partition_by = p.g, order_by = p.id}
+n[16] = n[15]:lag{partition_by = p.g, order_by = p.id.key[1]}
 n[17] = n[14]:to_month()
 n[18] = n[11]:coalesce(n[11])
 n[19] = (n[15] - n[1])

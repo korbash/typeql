@@ -106,8 +106,8 @@ struct App {
     settings: Settings,
     model: Arc<crate::model_builder::ModelBuilder>,
     queue: Queue,
-    backend: Arc<dyn QueryBackend>,
-    databases: OnceLock<Value>,
+    backend: tokio::sync::Mutex<Arc<dyn QueryBackend>>,
+    refresh: tokio::sync::Mutex<()>,
     token: String,
     queries: Arc<tokio::sync::Semaphore>,
     sql_tasks: tokio_util::task::TaskTracker,
@@ -140,8 +140,8 @@ impl App {
             settings,
             queue,
             model,
-            backend,
-            databases: OnceLock::new(),
+            backend: tokio::sync::Mutex::new(backend),
+            refresh: tokio::sync::Mutex::new(()),
             token,
             queries: Arc::new(tokio::sync::Semaphore::new(3)),
             sql_tasks: tokio_util::task::TaskTracker::new(),
@@ -157,16 +157,27 @@ impl App {
             .run(key, move |contexts| contexts.explore(request))
             .await
     }
-    fn databases(&self) -> ApiResult<Value> {
+    fn databases(&self, backend: &dyn QueryBackend) -> ApiResult<Value> {
         if self.settings.read_sqlite.is_some() {
             return Ok(json!([{"id":"sqlite","name":"SQLite","engine":"sqlite"}]));
         }
-        if let Some(value) = self.databases.get() {
-            return Ok(value.clone());
+        backend.databases()
+    }
+    async fn refresh_connection(&self) -> ApiResult<()> {
+        let _guard = self.refresh.try_lock()
+            .map_err(|_| ApiError::new(409, "Подключение уже обновляется"))?;
+        let current = self.backend.lock().await.clone();
+        if self.settings.read_sqlite.is_some() || !current.can_refresh() {
+            return Err(ApiError::new(409, "Обновление подключения недоступно"));
         }
-        let value = self.backend.databases()?;
-        let _ = self.databases.set(value.clone());
-        Ok(value)
+        let limits = self.settings.execution.clone();
+        let next = tokio::task::spawn_blocking(move || current.refreshed(&limits))
+            .await
+            .ok()
+            .and_then(Result::ok)
+            .ok_or_else(|| ApiError::new(503, "Не удалось создать клиент Snowflake. Сохранено прежнее подключение."))?;
+        *self.backend.lock().await = next;
+        Ok(())
     }
 }
 // JavaScript Number.isInteger accepts JSON numbers written as 3.0 as well.
@@ -345,7 +356,16 @@ async fn route(
             } else {
                 json!(app.settings.snowflake.database)
             };
-            json!({"token":app.token,"defaultDatabaseId":database,"maxRows":app.settings.execution.max_rows()})
+            let refresh = app.settings.read_sqlite.is_none() && app.backend.lock().await.can_refresh();
+            json!({"token":app.token,"defaultDatabaseId":database,"maxRows":app.settings.execution.max_rows(),
+                "canRefreshConnection":refresh})
+        }
+        (_, true, "/api/connection/refresh") => {
+            if !params.is_empty() || input != json!({}) {
+                return Err(ApiError::new(400, "Обновление подключения не принимает параметры"));
+            }
+            app.refresh_connection().await?;
+            json!({"refreshed":true})
         }
         (true, _, "/api/explorer/catalog") => {
             let key = app.request_key("explorer/catalog")?;
@@ -462,10 +482,12 @@ async fn route(
                 selector: target,
                 scope: None,
             };
+            // Hold the same client through release pinning, compilation and execution.
+            let backend = app.backend.lock().await.clone();
             let mut permit = None;
             let (mut preview, pin) = if path == "/api/execute" && app.settings.read_scope.is_some() {
                 permit = Some(app.query_permit()?);
-                app.compile_release(display, cancel.clone()).await?
+                app.compile_release(display, cancel.clone(), backend.clone()).await?
             } else {
                 (app.explore(ExplorerRequest::Compile(display)).await?, None)
             };
@@ -503,7 +525,7 @@ async fn route(
                         "Модель изменилась. Скомпилируйте запрос заново перед выполнением.",
                     ));
                 }
-                let available = app.databases()?;
+                let available = app.databases(backend.as_ref())?;
                 let available = available.as_array().unwrap();
                 let database = input["database"].as_str().or_else(|| {
                     if app.settings.read_sqlite.is_none() && !app.settings.snowflake.database.is_empty() {
@@ -538,7 +560,6 @@ async fn route(
                     Some(permit) => permit,
                     None => app.query_permit()?,
                 };
-                let backend = app.backend.clone();
                 let parameters = input["parameters"].clone();
                 // Detached cleanup survives the HTTP future being dropped. The
                 // connection token interrupts SQL and sends bounded cancellation.

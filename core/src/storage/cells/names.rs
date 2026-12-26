@@ -2,7 +2,7 @@
 use super::index::{NameIndex, RecoverySelector};
 use super::*;
 use crate::semantic_plan::{identity::NominalDeclKey, values::StaticType};
-use crate::storage::bindings::{BindingKind, Contract, PhysicalBinding};
+use crate::storage::bindings::{BindingKind, Contract};
 use crate::storage::cell_operation::Operation;
 #[cfg(test)]
 use serde_json::json;
@@ -36,17 +36,6 @@ fn binding_member(key: &NameKey) -> bool {
     )
 }
 
-/// The saved contract of a binding parked by `module`.
-fn parked_contract(key: &NameKey) -> Option<String> {
-    match key {
-        NameKey::Project(ProjectName::Parked { module, key }) => match key.as_ref() {
-            NameKey::Project(ProjectName::Binding(binding)) => Some(format!("{binding}@{module}")),
-            _ => None,
-        },
-        _ => None,
-    }
-}
-
 #[derive(Default)]
 pub(in crate::storage) struct Draft {
     pub(in crate::storage) depth: usize,
@@ -56,7 +45,6 @@ pub(in crate::storage) struct Draft {
     modules_replaced: std::collections::HashSet<String>,
     factories_replaced: std::collections::HashSet<String>,
     names: NameIndex,
-    bindings: BTreeMap<String, PhysicalBinding>,
     exports: BTreeMap<String, BTreeSet<NameKey>>,
     changes: BTreeSet<NameKey>,
     selection_changes: BTreeSet<NameKey>,
@@ -164,16 +152,6 @@ impl Store {
                     _ => None,
                 }
             }
-            NameKey::Project(ProjectName::DisplayValue(_)) => {
-                let cell = self.cell(&name.cell)?;
-                let Some(Input::Cell(receiver)) = cell.formula.inputs.first() else {
-                    return None;
-                };
-                match &self.cell(receiver)?.result.r#type {
-                    StaticType::Set(dtype) => dtype.nominal_root().cloned(),
-                    _ => None,
-                }
-            }
             _ => None,
         }
     }
@@ -184,8 +162,9 @@ impl Store {
         crate::semantic_plan::domains::Domain::metric_cell(cell, &mut self.fetch())
             .ok()
             .flatten()?
-            .declared_root()
-            .cloned()
+            .comparison_root()
+            .ok()
+            .flatten()
     }
 
     fn visible_namespace_member(&self, key: &NameKey, name: &Name) -> bool {
@@ -271,13 +250,6 @@ impl Store {
             .transpose()?
             .flatten();
         if let NameKey::Project(ProjectName::Binding(binding)) = &key {
-            if value
-                .as_ref()
-                .and_then(|name| self.forwarded_target(name))
-                .is_some()
-            {
-                draft.bindings.remove(binding);
-            }
             let previous = draft
                 .names
                 .get(&key)
@@ -347,7 +319,7 @@ impl Store {
         }
         // Another module's publication of the same key is ordered by the
         // names table (`cell_put_name`), independently of execution order.
-        if (key.public_export() || binding_member(key))
+        if (key.single_publication() || binding_member(key))
             && self
                 .saved_name_context()
                 .is_some_and(|(module, _)| owner(&candidate) != module)
@@ -377,62 +349,22 @@ impl Store {
         crate::semantic_plan::domains::Domain::dimension_cell(cell, &mut self.fetch())
     }
 
-    pub(crate) fn has_display_values(&self) -> bool {
-        !self.raw_names(NameKey::DISPLAY_PREFIX, None, None).is_empty()
-    }
-
-    pub(crate) fn cell_display_value(
-        &self,
-        domain: &crate::semantic_plan::domains::Domain,
-    ) -> Result<Option<Name>> {
-        let mut selected = None;
-        for (_, value) in self.raw_names(
-            NameKey::DISPLAY_PREFIX,
-            domain.declared_root().map(std::slice::from_ref),
-            None,
-        ) {
-            if !matches!(
-                self.require_result(&value.cell)?.r#type,
-                StaticType::Metric(_)
-            ) {
-                continue;
-            }
-            let expected = self
-                .formula(&value.cell)?
-                .ok_or("missing display formula")?;
-            let Some(CellInput::Cell(receiver)) = expected.inputs.first() else {
-                return Err("display formula has no receiver".into());
-            };
-            if let Some(previous) = self.cell_dimension_domain(receiver)? {
-                if domain.equivalent(&previous)? {
-                    if selected.is_some() {
-                        return Err("duplicate _value display setting for dimension".into());
-                    }
-                    selected = Some(value);
-                }
-            }
+    pub(crate) fn cell_base_key(&self, root: &NominalDeclKey) -> Result<Option<CellId>> {
+        let Some(name) = self.cell_get_name(&NameKey::base_key(root)?)? else {
+            return Ok(None);
+        };
+        let field = self.require_cell(&name.cell)?;
+        // The key lives exclusively at its private address. Its constructor
+        // is the only publisher, irrespective of imports and namespace views.
+        if !matches!(field.formula.operation, Operation::SourceField { unique: true, .. }) {
+            return Err(crate::CoreError::Internal(
+                "invalid local key declaration".into(),
+            ));
         }
-        Ok(selected)
-    }
-
-    pub(crate) fn cell_display_value_for_type(
-        &self,
-        dtype: &crate::semantic_plan::Type,
-    ) -> Result<Option<CellId>> {
-        use crate::{semantic_plan::domains::Domain, sets::Node};
-        let mut dtype = dtype;
-        loop {
-            if let Some(setting) = self.cell_display_value(&Domain::typed(dtype.clone()))? {
-                return Ok(Some(setting.cell));
-            }
-            dtype = match dtype.refinement_parent() {
-                Some(parent) => parent,
-                None => match dtype.logical_node() {
-                    Some(Node::Literal { primitive, .. }) => primitive,
-                    _ => return Ok(None),
-                },
-            };
+        if !matches!(field.result.r#type, StaticType::Metric(_)) {
+            return Ok(None);
         }
+        Ok(Some(name.cell))
     }
 
     pub(crate) fn cell_check_dimension_declaration(
@@ -745,36 +677,24 @@ impl Store {
             value.metadata.forget_declaration_ref();
             value
         });
-        let value = saved.as_ref();
-        self.store_name(key, value)?;
-        if let (Some(_), NameKey::Project(ProjectName::Binding(key))) = (value, key) {
-            if let Some(binding) = draft.bindings.get(key) {
-                self.physical_put(key, binding)?;
-            }
-        }
-        if let (Some(_), Some(key)) = (value, parked_contract(key)) {
-            if let Some(binding) = draft.bindings.get(&key) {
-                self.physical_put(&key, binding)?;
-            }
-        }
-        Ok(())
+        self.store_name(key, saved.as_ref())
     }
 
-    pub(crate) fn stage_physical_binding(
+    /// Publish the binding `key` as the cell that records its contract: a
+    /// table representation (possibly inside writer claims) or a recovery
+    /// declaration. The Name is the only record of the binding.
+    pub(crate) fn publish_physical_binding(
         &self,
         key: &str,
         root: CellId,
-        contract: Contract,
         origin: NameOwner,
         definition: Option<crate::lua_boundary::DeclarationLocation>,
     ) -> Result<()> {
         let address = NameKey::Project(ProjectName::Binding(key.into()));
-        let kind = contract.kind();
-        let binding = PhysicalBinding {
-            owner: origin.declared_by.clone(),
-            factory: origin.is_factory(),
-            contract,
-        };
+        let kind = self
+            .contract(&root)?
+            .ok_or("a physical binding needs a table or recovery cell")?
+            .kind();
         let name = Name {
             source: None,
             cell: root,
@@ -789,20 +709,15 @@ impl Store {
             .is_some_and(|holder| holder.cell == root && owner(&holder) == owner(&name))
         {
             // Parked behind another module's table: that module's object
-            // reports the duplicate; the contract waits with the parked Name.
-            let parked = Self::parked_key(&address, owner(&name));
-            let key = parked_contract(&parked).expect("a parked binding");
-            return self.stage_contract(&parked, &key, binding);
+            // reports the duplicate; the contract waits in the parked Name.
+            return Ok(());
         }
         self.cell_publish_error(
             &root,
             &name.metadata,
             DiagnosticSubject::Name(address.clone()),
         )?;
-        if let Some(draft) = self.writer()?.name_draft.borrow_mut().as_mut() {
-            self.stage_name(draft, address.clone(), Some(name.clone()))?;
-        }
-        self.stage_contract(&address, key, binding)
+        Ok(())
     }
 
     /// Neither a failed implementation nor a failed requirement retains the
@@ -827,8 +742,8 @@ impl Store {
         }
     }
 
-    /// Index the role saved in the name, even on reopen before the physical
-    /// contracts are loaded. The planner and its manifest use this same range.
+    /// Index the role saved in the name by the target of its declaration.
+    /// The planner and its manifest use this same range.
     fn recovery_selector(&self, key: &NameKey, name: &Name) -> Result<Option<RecoverySelector>> {
         use crate::semantic_plan::values::{population_key, population_of};
 
@@ -844,7 +759,11 @@ impl Store {
             return Ok(None);
         }
         let forwarded = self.forwarded_target(name);
-        let target = self.require_cell(forwarded.as_ref().unwrap_or(&name.cell))?;
+        let target = match forwarded {
+            Some(target) => target,
+            None => self.binding_subject(&name.cell)?,
+        };
+        let target = self.require_cell(&target)?;
         population_of(target.result.value.clone())
             .map(|source| {
                 Ok((
@@ -898,45 +817,6 @@ impl Store {
         Ok(eligible)
     }
 
-    /// Save `binding` under `key` with the Name at `address`.
-    fn stage_contract(&self, address: &NameKey, key: &str, binding: PhysicalBinding) -> Result<()> {
-        if let Some(draft) = self.writer()?.name_draft.borrow_mut().as_mut() {
-            draft.changes.insert(address.clone());
-            draft.bindings.insert(key.into(), binding);
-            return Ok(());
-        }
-        self.physical_put(key, &binding)
-    }
-
-    /// The contract waiting with a parked binding Name.
-    fn parked_binding(&self, parked: &NameKey) -> Result<Option<PhysicalBinding>> {
-        let Some(key) = parked_contract(parked) else {
-            return Ok(None);
-        };
-        if let Some(binding) = self
-            .draft()
-            .as_ref()
-            .and_then(|draft| draft.bindings.get(&key))
-        {
-            return Ok(Some(binding.clone()));
-        }
-        self.physical_binding(&key)
-    }
-
-    pub(in crate::storage) fn draft_physical_binding(
-        &self,
-        key: &str,
-    ) -> Option<Option<PhysicalBinding>> {
-        let current = self.draft();
-        let draft = current.as_ref()?;
-        let address = NameKey::Project(ProjectName::Binding(key.into()));
-        match draft.names.get(&address)? {
-            Some(name) if self.forwarded_target(name).is_some() => Some(None),
-            Some(_) => draft.bindings.get(key).cloned().map(Some),
-            None => Some(None),
-        }
-    }
-
     /// Current binding keys of one kind with the cause of each failed root.
     pub(in crate::storage) fn binding_keys_with_causes(
         &self,
@@ -955,7 +835,7 @@ impl Store {
                     _ => None,
                 }
             })
-            .map(|(key, cell)| match self.require_result(&cell)?.value {
+            .map(|(key, cell)| match self.require_result(&self.binding_subject(&cell)?)?.value {
                 crate::semantic_plan::values::Value::Error(cause) => Ok((key, Some(cause.into()))),
                 _ => Ok((key, None)),
             })
@@ -1003,7 +883,7 @@ impl Store {
         if let Some(previous) =
             previous.filter(|previous| !self.cell_declaration_retiring(owner(previous), key))
         {
-            if key.public_export() {
+            if key.single_publication() {
                 if owner(&previous) != owner(&value)
                     && !self.cell_declaration_retiring(owner(&previous), key)
                 {
@@ -1144,7 +1024,10 @@ impl Store {
     }
 
     fn cell_park_publication(&self, key: &NameKey, value: &Name, holder: &Name) -> Result<()> {
-        self.cell_park(key, value, Some(holder), false)
+        // The local key belongs to its root: the duplicate object of that
+        // root is reported once, the key waits without a second diagnostic.
+        let reported = !matches!(key, NameKey::Project(ProjectName::BaseKey(_)));
+        self.cell_park(key, value, reported.then_some(holder), false)
     }
 
     /// A publication of the holder's module on another receiver whose domain
@@ -1244,17 +1127,8 @@ impl Store {
         }
         let mut value = candidate.clone();
         value.metadata.blocked_metric_key = None;
-        let contract = self.parked_binding(parked)?;
         self.cell_delete_name(parked)?;
         self.cell_put_name(key, &value)?;
-        if let (Some(contract), NameKey::Project(ProjectName::Binding(binding))) =
-            (contract, key.as_ref())
-        {
-            if let Some(draft) = self.writer()?.name_draft.borrow_mut().as_mut() {
-                self.stage_name(draft, (**key).clone(), Some(value.clone()))?;
-            }
-            self.stage_contract(key, binding, contract)?;
-        }
         let mut moved = self.cell_remove_parked_diagnostics(parked)?;
         moved.extend([parked.clone(), (**key).clone()]);
         Ok(Some(moved))
@@ -1304,14 +1178,6 @@ impl Store {
         if !key.builtin() {
             if let Some(draft) = self.writer()?.name_draft.borrow_mut().as_mut() {
                 draft.changes.insert(key.clone());
-                if value.is_none() {
-                    if let NameKey::Project(ProjectName::Binding(binding)) = key {
-                        draft.bindings.remove(binding);
-                    }
-                    if let Some(binding) = parked_contract(key) {
-                        draft.bindings.remove(&binding);
-                    }
-                }
                 return self.stage_name(draft, key.clone(), value);
             }
         }
@@ -1365,41 +1231,22 @@ impl Store {
                 reference: format!("{site}:{cell}"),
             }));
         }
-        if !matches!(
-            key,
-            NameKey::Metric {
-                namespace: NameNamespace::Public(_),
-                ..
-            } | NameKey::Project(ProjectName::DisplayValue(_))
-        ) {
+        let NameKey::Metric { namespace: namespace @ NameNamespace(_), name, .. } = key else {
+            // Base keys stay at their independent nominal root.
             return Ok(key.clone());
-        }
+        };
         let domain = crate::semantic_plan::domains::Domain::metric_cell(cell, &mut self.fetch())?;
-        match (key, domain) {
-            (
-                NameKey::Metric {
-                    namespace, name, ..
-                },
-                Some(domain),
-            ) => Ok(NameKey::metric(namespace.clone(), name, domain.key()?)),
-            (NameKey::Project(ProjectName::DisplayValue(_)), Some(domain)) => {
-                Ok(NameKey::Project(ProjectName::DisplayValue(domain.key()?)))
-            }
-            (NameKey::Metric { .. }, None)
-            | (NameKey::Project(ProjectName::DisplayValue(_)), None) => {
+        let address = match domain {
+            Some(domain) => domain.key()?,
+            None => {
                 let formula = self.formula(cell)?.ok_or("missing publication formula")?;
                 let Some(CellInput::Cell(domain)) = formula.inputs.first() else {
                     return Ok(key.clone());
                 };
-                match key {
-                    NameKey::Metric {
-                        namespace, name, ..
-                    } => Ok(NameKey::metric(namespace.clone(), name, *domain)),
-                    _ => Ok(NameKey::Project(ProjectName::DisplayValue(*domain))),
-                }
+                *domain
             }
-            _ => Ok(key.clone()),
-        }
+        };
+        Ok(NameKey::metric(namespace.clone(), name, address))
     }
 
     pub(crate) fn cell_retarget_candidate(
@@ -1488,14 +1335,6 @@ impl Store {
             .transpose()?
             .flatten();
         let old = previous.as_ref();
-        if let NameKey::Project(ProjectName::Binding(name)) = key {
-            if value.is_none_or(|name| self.forwarded_target(name).is_some()) {
-                self.physical_remove(name)?;
-            }
-        }
-        if let (None, Some(name)) = (value, parked_contract(key)) {
-            self.physical_remove(&name)?;
-        }
         if let NameKey::Project(ProjectName::MemberRead {
             module, path, field, ..
         }) = key
@@ -1808,7 +1647,7 @@ impl Store {
             let mut places = Vec::new();
             let mut metric_shapes = BTreeMap::new();
             if let DiagnosticSubject::Name(NameKey::Metric {
-                namespace: NameNamespace::Public(namespace),
+                namespace: NameNamespace(namespace),
                 name,
                 ..
             }) = &subject
@@ -2049,7 +1888,6 @@ impl Store {
                 }
             }
         }
-        #[cfg(test)]
         crate::interrupt::count_work_units(
             crate::interrupt::WorkKind::DiagnosticOrigins,
             (failures.len() + reported.values().map(BTreeSet::len).sum::<usize>()) as u64,
@@ -2154,8 +1992,7 @@ impl Store {
         };
         match formula.operation {
             operation::Operation::Formula { .. }
-            | operation::Operation::SourceField { .. }
-            | operation::Operation::DisplayFormula => match formula.inputs.first() {
+            | operation::Operation::SourceField { .. } => match formula.inputs.first() {
                 Some(Input::Cell(domain)) => failed(domain),
                 _ => Ok(false),
             },
@@ -2515,7 +2352,7 @@ impl Store {
             .collect()
     }
 
-    fn cell_name_prefix(&self, prefix: &[u8]) -> Result<Vec<(NameKey, Name)>> {
+    pub(in crate::storage) fn cell_name_prefix(&self, prefix: &[u8]) -> Result<Vec<(NameKey, Name)>> {
         self.raw_names(prefix, None, None)
             .into_iter()
             .map(|(key, mut name)| {
@@ -2533,6 +2370,11 @@ impl Store {
                 matches!(key, NameKey::Object { .. }) && value.metadata.is_function()
             })
             .collect())
+    }
+
+    /// Public object roots on the pinned revision, excluding draft changes.
+    pub(crate) fn saved_object_cells(&self) -> Vec<(NameKey, CellId)> {
+        self.revision_index.borrow().names.public_object_cells()
     }
 
     pub(crate) fn cell_names(&self) -> Result<Vec<(NameKey, Name)>> {
@@ -2582,15 +2424,10 @@ mod saved_wave_tests {
     #[test]
     fn errors_outside_execution_use_the_matching_candidate_owner_never_a_filepath() {
         let store = Store::memory().unwrap();
-        let cell = store
-            .cell_put(&Formula {
+        let cell = store.save_cell(Formula {
                 operation: crate::storage::cell_operation::Operation::Error("cause".into()),
                 inputs: vec![],
-            })
-            .unwrap();
-        store
-            .cell_complete(&cell, &super::test_result(json!({"error":"cause"})))
-            .unwrap();
+            }, super::test_result(json!({"error":"cause"}))).unwrap();
         for (module, path) in [("owner", "/owner.lua"), ("unrelated", "/other.lua")] {
             store
                 .cell_bind(
@@ -2705,17 +2542,14 @@ mod saved_wave_tests {
     fn executing_a_module_replaces_all_its_errors_and_preserves_other_modules() {
         let store = Store::memory().unwrap();
         let cell = store
-            .cell_put(&Formula {
+            .save_cell(
+                Formula {
                 operation: crate::storage::cell_operation::Operation::Error(
                     "original cause".into(),
                 ),
                 inputs: vec![],
-            })
-            .unwrap();
-        store
-            .cell_complete(
-                &cell,
-                &super::test_result(json!({"error":"original cause"})),
+                },
+                super::test_result(json!({"error":"original cause"})),
             )
             .unwrap();
         let diagnostic = |module| {
@@ -2812,12 +2646,15 @@ mod saved_wave_tests {
     fn saved_wave_ownership_preserves_other_modules_and_new_top_level_names() {
         let store = Store::memory().unwrap();
         let cell = store
-            .cell_put(&Formula {
+            .save_cell(
+                Formula {
                 operation: crate::storage::cell_operation::Operation::Literal(
                     crate::storage::cell_operation::Datum::Integer(1),
                 ),
                 inputs: vec![],
-            })
+            },
+                super::test_result(json!(1)),
+            )
             .unwrap();
         let value = Name {
             source: None,
@@ -2913,16 +2750,12 @@ mod side_effect_exports_tests {
             ..Default::default()
         })
         .unwrap();
-        let cell = db
-            .cell_put(&Formula {
+        let cell = db.save_cell(Formula {
                 operation: crate::storage::cell_operation::Operation::Literal(
                     crate::storage::cell_operation::Datum::Integer(1),
                 ),
                 inputs: vec![],
-            })
-            .unwrap();
-        db.cell_complete(&cell, &super::test_result(json!(1)))
-            .unwrap();
+            }, super::test_result(json!(1))).unwrap();
         db.saved_names_begin("entry").unwrap();
         db.saved_name_scope("consumer", false, true).unwrap();
         db.cell_bind(

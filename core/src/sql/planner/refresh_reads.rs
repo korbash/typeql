@@ -1,6 +1,6 @@
 //! Formula inputs of a refresh. Recovery and scalar translation are shared
 //! with ordinary queries. A snapshot only constrains the physical reads.
-use super::{layout, Attempt, DisplayFormulas, Failure, Planner};
+use super::{layout, Attempt, Failure, Planner};
 use crate::{
     semantic_plan::{
         source,
@@ -19,6 +19,8 @@ use crate::{
 };
 use std::collections::{BTreeMap, BTreeSet};
 
+#[cfg(test)]
+mod documents;
 mod restrict;
 #[cfg(test)]
 pub(in crate::sql) mod tests;
@@ -31,6 +33,7 @@ type Ctes = Vec<(String, Query)>;
 #[derive(Clone, Debug, Default)]
 pub(crate) struct RefreshReads {
     pub target: String,
+    pub(crate) documents: BTreeMap<String, crate::model::DocumentFormat>,
     pub(crate) max_lag: Option<u64>,
     /// Discovery and both pinned projections must make the same choice
     /// about ordering observations within numeric aggregates.
@@ -185,6 +188,10 @@ pub(super) fn stable_order(
     use crate::semantic_plan::subject::{term, Term};
     use crate::storage::{bindings::RecoveryGoal, cell_operation::Operation, CellInput};
     let store = attempt.store();
+    let local_key = match domain.nominal_root() {
+        Some(root) => store.cell_base_key(root)?,
+        None => None,
+    };
     let mut metric = None;
     let mut seen = false;
     loop {
@@ -200,7 +207,9 @@ pub(super) fn stable_order(
             let Term::Leaf(key) = term(&id, &mut store.fetch())? else {
                 return Ok(false);
             };
-            if metric.replace(key).is_some_and(|prior| prior != key) {
+            if local_key.is_some_and(|expected| key != expected)
+                || metric.replace(key).is_some_and(|prior| prior != key)
+            {
                 return Ok(false);
             }
             // Ordering is optional. Do not decode a reference, open a
@@ -401,6 +410,7 @@ fn inspect_select(
         JoinClause::Cross(from)
         | JoinClause::Role(from)
         | JoinClause::Equal { target: from, .. }
+        | JoinClause::Full { target: from, .. }
         | JoinClause::Temporal { target: from, .. }
         | JoinClause::On { target: from, .. } => from,
     });
@@ -459,18 +469,11 @@ fn inspect_select(
         {
             used.insert(scan.clone(), None);
         }
-        if let JoinClause::Equal {
-            target:
-                From {
-                    relation: RelationRef::Table(scan),
-                    ..
-                },
-            keys,
-            ..
-        } = join
-        {
-            if let Some(Some(names)) = used.get_mut(scan) {
-                names.extend(keys.iter().map(|key| key.column.clone()));
+        if let JoinClause::Equal { target, keys, .. } | JoinClause::Full { target, keys } = join {
+            if let RelationRef::Table(scan) = &target.relation {
+                if let Some(Some(names)) = used.get_mut(scan) {
+                    names.extend(keys.iter().map(|key| key.column.clone()));
+                }
             }
         }
     }
@@ -513,7 +516,7 @@ fn numeric_choices(
         .skip(select.projection.len())
         .any(reads_choice)
         || select.joins.iter().any(|join| match join {
-            JoinClause::Equal { target, keys, .. } => target
+            JoinClause::Equal { target, keys, .. } | JoinClause::Full { target, keys } => target
                 .alias
                 .as_deref()
                 .and_then(|alias| inputs.get(alias))
@@ -525,8 +528,7 @@ fn numeric_choices(
         _ => None,
     });
     for value in &select.projection {
-        let numeric_key = select.distinct && value.physical().has_numeric_classes()
-            || group.is_some_and(|keys| {
+        let numeric_key = group.is_some_and(|keys| {
                 keys.iter().any(|key| {
                     key.physical().has_numeric_classes()
                         && value.contains(|node| node == key.0.as_ref())
@@ -686,19 +688,17 @@ fn compile(
         .iter()
         .map(|(name, id, _)| (name.clone(), Some(*id)))
         .collect();
-    let formulas = DisplayFormulas::default();
     Type::with_proof_memo(|| loop {
         let result = super::with_decisions(
             &attempt,
             root,
             &demand,
-            &formulas,
             temporary,
             attempt.request.mode,
             |local, conditions, decisions| {
                 let mut planner =
-                    super::planner(&attempt, local, &formulas, conditions, decisions, None)?;
-                let mut output = planner.raw_projection(root, columns)?;
+                    super::planner(&attempt, local, conditions, decisions, None)?;
+                let mut output = planner.raw_projection(root, columns, &reads.documents)?;
                 let mut catalogs = BTreeSet::new();
                 let ctes = planner.finish_with_catalogs(&mut output, Some(&mut catalogs))?;
                 if reads
@@ -733,7 +733,10 @@ fn compile(
         );
         match result {
             Err(error @ (Failure::NoStorage { .. } | Failure::Unsupported(..))) => {
-                if !attempt.recoveries.get_mut().retry(false) {
+                let query = attempt.recoveries.get_mut();
+                let place = query.place(&error);
+                if !query.retry(false, place.as_deref()) {
+                    let error = query.exhausted(error);
                     let slots = columns
                         .iter()
                         .map(|c| c.0.as_str())
@@ -755,8 +758,13 @@ fn compile(
 
 impl Planner<'_> {
     // Encode only at the target boundary. Use typed role projections,
-    // never a display formula or a lookup on a second population.
-    fn stored_product(&mut self, value: layout::Value, dtype: &Type) -> super::Result<Sql> {
+    // without formatting IDs or looking up a second population.
+    fn stored_product(
+        &mut self,
+        value: layout::Value,
+        dtype: &Type,
+        path: &crate::model::DocumentPath<'_>,
+    ) -> super::Result<Sql> {
         use crate::sql::{document::Op, relation::Call};
         let null = Type::builtin(crate::semantic_plan::identity::BuiltinKind::Null);
         let Some(fields) = dtype.product_layout(&null)? else {
@@ -765,13 +773,14 @@ impl Planner<'_> {
         let positional = fields[0].name == "1";
         let mut args = Vec::new();
         for field in fields.iter() {
+            let (key, child) = path.child(&field.name);
             if !positional {
-                args.push(Sql::text(field.name.clone()));
+                args.push(Sql::text(key.to_owned()));
             }
             let ty = PhysicalType::logical(&field.dtype)?;
             let part = self.role_value(&value, &field.name, ty);
             args.push(if ty == PhysicalType::Variant {
-                self.stored_product(part, &field.dtype)?
+                self.stored_product(part, &field.dtype, &child)?
             } else if layout::always_null(&part.sql) {
                 scalar::typed_null(ty)
             } else {
@@ -789,9 +798,14 @@ impl Planner<'_> {
         })
     }
 
-    /// Read precisely the requested formulas. No display formulas, string
-    /// conversions, implicit row labels or user-visible metric expansion.
-    fn raw_projection(&mut self, root: &CellId, columns: &[Column]) -> super::Result<Query> {
+    /// Read precisely the requested formulas. Keep the typed values without
+    /// applying the presentation rules of a report.
+    fn raw_projection(
+        &mut self,
+        root: &CellId,
+        columns: &[Column],
+        documents: &BTreeMap<String, crate::model::DocumentFormat>,
+    ) -> super::Result<Query> {
         let mut parts = Vec::new();
         for scope in self.populations(root)? {
             let mut projection = Vec::new();
@@ -800,7 +814,8 @@ impl Planner<'_> {
                 let value = self.on_population(value, &scope);
                 if *physical == PhysicalType::Variant {
                     let (dtype, _) = crate::storage::bindings::physical_result(*id, self.fetch())?;
-                    projection.push(self.stored_product(value, &dtype)?.aliased(name));
+                    let path = crate::model::DocumentPath::new(documents.get(name));
+                    projection.push(self.stored_product(value, &dtype, &path)?.aliased(name));
                     continue;
                 }
                 let sql = value.sql;
@@ -823,7 +838,7 @@ impl Planner<'_> {
         match parts.len() {
             0 => super::defect("refresh population without a typed scope"),
             1 => Ok(parts.pop().expect("one part")),
-            _ => Ok(Query::union(parts, true)),
+            _ => Ok(Query::union(parts)),
         }
     }
 }

@@ -28,9 +28,9 @@ return function(empty)
       {selector='sql.decoded_union.products',expected={{products=3}}},
       {selector='sql.decoded_union.product_roles',expected={{products=6}}},
       {selector='sql.decoded_union.ordered',expected={
-        {id=1,buyer=42,is_bot=false,position=1},
-        {id=2,buyer=42,is_bot=true,position=1},
-        {id=3,buyer=42,is_bot=false,position=2},
+        {identifier=1,buyer=42,is_bot=false,position=1},
+        {identifier=2,buyer=42,is_bot=true,position=1},
+        {identifier=3,buyer=42,is_bot=false,position=2},
       }},
       {selector='sql.decoded_union.mixed',expected={{label='42'},{label='42'},{label='43'},{label='0.125'}},shape={
         metrics={array_values=0, unions=0, union_alls=1, type_checks=0},
@@ -71,7 +71,7 @@ return function(empty)
         structure={["operator:/"]={min=1},["function:TO_VARCHAR"]={min=1},["function:RTRIM"]=0,["function:ARRAY_CONSTRUCT"]=0,["function:TYPEOF"]=0},
       }},
       {selector='sql.decoded_union.unit_equality',expected={
-        {id=1,rolled=true}, {id=2,rolled=false}, {id=3,rolled=false},
+        {identifier=1,rolled=true}, {identifier=2,rolled=false}, {identifier=3,rolled=false},
       }},
       {selector='sql.decoded_union.mixed_display',expected={
         {label='primary',plain='primary'}, {label='1.5',plain='1.5'}, {label='2.5',plain=null},

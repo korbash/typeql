@@ -17,7 +17,7 @@ local E, e = base("E", tq.Integer, {at = tq.Time | nil, d = tq.Day | nil}, {
   {ID = 4}})
 
 local out = E:with_namespace(O)
-out.id = e.id
+out.identifier = e.id.key[1]
 out.c = E:case{{e.d:to_year():to_number():gt(2000), e.d:to_year():to_number() * 2}, default = 0}
 out.b = e.d:to_year():to_number():eq(e.at:to_year():to_number())
 return out

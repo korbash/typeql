@@ -17,8 +17,8 @@ local Deal, deal = base("Deal", tq.Integer, {aid = tq.Integer | nil, variant = t
   {ID = 6, VARIANT = "user"},
 })
 local ref = Deal:case{
-  {deal.variant:eq("user"), user.id:inverse(deal.aid)},
-  {deal.variant:eq("bot"), bot.id:inverse(deal.aid)},
+  {deal.variant:eq("user"), user.id.key[1]:inverse(deal.aid)},
+  {deal.variant:eq("bot"), bot.id.key[1]:inverse(deal.aid)},
 }
 local img = ref:image{"actor"}
 O:with_fields_in(O).Actors = img
@@ -27,5 +27,5 @@ out.cnt = Deal:count{by = ref}
 out.email = out.actor.email
 out.kind = out.actor.kind_name
 out.is_bot = out.actor:is(Bot)
-out.aid = out:case{{out:is(User), user.id}, {out:is(Bot), bot.id}}
+out.aid = out:case{{out:is(User), user.id.key[1]}, {out:is(Bot), bot.id.key[1]}}
 return out

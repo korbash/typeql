@@ -44,13 +44,5 @@ return function(source, namespace, keys, roles, levels, measures)
     branches[#branches+1] = rows
   end
   local rows = tq.one_of(branches)
-  local function project(name)
-    local cases = {}
-    for i, branch in ipairs(branches) do cases[i] = {rows:is(branch), branch[name]} end
-    rows[name] = rows:case(cases)
-  end
-  for _, role in ipairs(roles) do project(role) end
-  project('level')
-  for name in pairs(measures) do project(name) end
   return rows
 end

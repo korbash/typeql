@@ -33,10 +33,6 @@ pub(super) fn execute_jobs(
         let start = Instant::now();
         let sql = job.sql.trim().trim_end_matches(';');
         let rows = match &job.role {
-            JobRole::PairCandidates
-            | JobRole::PairCheck(PairScope::Maximum | PairScope::Earlier) => {
-                return Err("refresh: recompile the legacy history plan before execution".into())
-            }
             JobRole::Check | JobRole::PairCheck(_) => {
                 if after_patch {
                     let changed = quote(&Stage::Changed(&d.address).name());
@@ -45,8 +41,14 @@ pub(super) fn execute_jobs(
                     db.execute_batch(&format!("CREATE TEMP VIEW {changed} AS SELECT {projection} FROM temp._tq_delta WHERE is_present"))?;
                     after_patch = false;
                 }
-                check_row(db, &job.id, sql, &d.key, d.history.as_ref())?;
+                check_row(db, &job.id, sql, &d.key, Some(d))?;
                 0
+            }
+            JobRole::Decode { batch } => {
+                let name = quote(&Stage::Delivery(*batch).name());
+                let rows = materialize(db, &name, sql)?;
+                states::delivered(db, d, *batch, &name)?;
+                rows
             }
             JobRole::Candidates { slot } => {
                 let name = quote(&Stage::Candidates(slot.as_deref()).name());
@@ -111,7 +113,7 @@ pub(super) fn check_row(
     id: &str,
     sql: &str,
     keys: &[String],
-    layout: Option<&HistoryContract>,
+    definition: Option<&Definition>,
 ) -> Result<()> {
     use rusqlite::types::ValueRef;
     let mut query = db.prepare(&format!("SELECT * FROM ({sql}) LIMIT 1"))?;
@@ -138,7 +140,7 @@ pub(super) fn check_row(
                 .or_else(|| column.strip_prefix("key_"))
         }
         columns.sort_by_key(|(_, column)| match *column {
-            "violation" | "batch" | "_batch_id" => 0,
+            "violation" | "source" | "batch" | "label" | "path" => 0,
             c if physical(c).is_some_and(|s| {
                 reason
                     .strip_suffix(s)
@@ -163,27 +165,41 @@ pub(super) fn check_row(
         }
         let id: String = id.chars().take(128).collect();
         let diagnostic = format!("check: {id} {}", sample.join(", "));
-        if let Some(h) = layout {
+        if let Some((definition, h)) = definition.and_then(|d| d.history.as_ref().map(|h| (d, h))) {
             // HTTP diagnostics may expose the sender's key, never a payload
             // sample or the contents of a related integrity input.
-            let field = |name: &str| {
-                let key = format!("new_{name}");
-                match row.get_ref(key.as_str()).ok()? {
-                    ValueRef::Null => Some(serde_json::Value::Null),
-                    ValueRef::Integer(n) => Some(n.into()),
-                    ValueRef::Real(n) => Some(n.into()),
-                    ValueRef::Text(s) if s.len() <= 256 => {
-                        Some(std::str::from_utf8(s).ok()?.into())
-                    }
-                    _ => None,
+            let value = |alias: &str, name: &str| match row.get_ref(alias).ok()? {
+                ValueRef::Null => Some(serde_json::Value::Null),
+                ValueRef::Integer(n @ (0 | 1))
+                    if definition
+                        .slots
+                        .iter()
+                        .any(|s| s.name == name && s.ty == "bool") =>
+                {
+                    Some((n == 1).into())
                 }
+                ValueRef::Integer(n) => Some(n.into()),
+                ValueRef::Real(n) if n.is_finite() => Some(n.into()),
+                ValueRef::Text(s) => Some(std::str::from_utf8(s).ok()?.into()),
+                _ => None,
             };
+            let field = |name: &str| value(&format!("new_{name}"), name);
             if row.as_ref().column_index("pair_conflict").is_ok() {
+                // Pair diagnostics have positional aliases, so a physical key
+                // named "batch" or "version" cannot shadow the delivery fields.
+                let new_id = h
+                    .key
+                    .iter()
+                    .enumerate()
+                    .map(|(i, name)| value(&format!("key_{i}"), name))
+                    .collect::<Option<Vec<_>>>()
+                    .ok_or("missing history key in pair diagnostic")?;
                 let violation = publish::PairConflict {
                     pair_conflict: row.get("pair_conflict")?,
                     source: row.get("source")?,
-                    new_id: field("id").unwrap_or_default(),
-                    new_revision: field("revision").unwrap_or_default(),
+                    new_id,
+                    new_revision: field(&h.revision)
+                        .ok_or("missing revision in pair diagnostic")?,
                     old_batch: row.get("old_batch")?,
                     old_version: row.get("old_version")?,
                     new_batch: row.get("new_batch")?,
@@ -191,13 +207,18 @@ pub(super) fn check_row(
                 }
                 .violation();
                 return Err(FailedCheck {
-                    diagnostic: format!("{diagnostic} (repeated history pair)"),
+                    diagnostic: format!("{diagnostic} ({})", violation.error),
                     violation,
                 }
                 .into());
             }
-            let version =
-                field(&h.version).and_then(|v| if v.is_null() { Some(0) } else { v.as_u64() });
+            // A row of a delivery names the label written by its loader. It
+            // can have no branch, and then its state has no version.
+            let version = match row.get::<_, Option<i64>>("label") {
+                Ok(label) => label,
+                Err(_) => field(&h.version).map(|v| v.as_i64().unwrap_or(DELETED)),
+            };
+            let path = row.get::<_, Option<String>>("path").ok().flatten();
             let violation = publish::Violation {
                 error: if reason.is_empty() {
                     "integrity check failed".into()
@@ -205,12 +226,15 @@ pub(super) fn check_row(
                     reason.chars().take(256).collect()
                 },
                 version,
-                id: field(&h.key),
+                id: h.key.iter().map(|name| field(name)).collect(),
                 revision: field(&h.revision),
-                column: reason
-                    .split_once(" for ")
-                    .map(|(_, column)| column.to_owned())
-                    .or_else(|| reason.strip_prefix("missing ").map(str::to_owned)),
+                path: path.or_else(|| {
+                    reason
+                        .split_once(" for ")
+                        .map(|(_, column)| column)
+                        .or_else(|| reason.strip_prefix("missing "))
+                        .map(str::to_owned)
+                }),
                 ..Default::default()
             };
             return Err(FailedCheck {

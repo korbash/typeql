@@ -35,7 +35,7 @@ fn repeated_local_edits_retire_declaration_addresses() {
                 r#"local ns=tq.namespace('test')
 tq.set_default_namespace(ns)
 tq.use(ns)
-local Deal=tq.dimension()
+local Deal=tq.dimension{{key=tq.Integer}}
 ns.Deal=Deal
 Deal:declare('amount',tq.Integer)
 Deal.adjusted=Deal.amount+{edit}
@@ -113,7 +113,7 @@ fn rollback_failure_and_deletion_retire_closures() {
 local ns=tq.namespace('shop')
 tq.set_default_namespace(ns)
 tq.use(ns)
-local Deal=tq.dimension()
+local Deal=tq.dimension{key=tq.Integer}
 ns.Deal=Deal
 Deal:declare('amount',tq.Integer)
 local x=Deal.amount+1

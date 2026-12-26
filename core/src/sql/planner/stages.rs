@@ -18,6 +18,8 @@ use crate::sql::{scalar::PhysicalType, Sql};
 use crate::storage::{CellFormula, CellId, GraphCell};
 use std::sync::Arc;
 
+mod first;
+
 /// The facts of a population grouped by a key (or kept, for a window), with
 /// the columns computed on them; its CTE is built when the query is
 /// finished.
@@ -41,6 +43,16 @@ pub(super) struct Stage {
     /// Whether the rows are grouped by the key; `false` for a stage read
     /// from a table of its image, whose rows are its groups already.
     grouped: bool,
+    /// Ordered selections retain their value's layout across the group lookup.
+    selection: Option<first::Selection>,
+}
+
+impl Stage {
+    /// Original input keys before a union of image inputs coalesces them.
+    pub(super) fn image_inputs(&self) -> impl Iterator<Item = (&Scope, &Value)> {
+        let single = self.group.iter().filter(|_| self.union.is_none()).map(|key| (&self.scope, key));
+        single.chain(self.union.iter().flat_map(|u| u.parts.iter().zip(&u.groups)))
+    }
 }
 
 #[derive(Clone)]
@@ -297,7 +309,7 @@ impl Planner<'_> {
                     return Ok(Value::plain(current.at(&column, physical, true)));
                 }
                 let probe = self.lookup_key(&fact, &group)?;
-                Lookup::equal(relation, probe, "value", false, "metric_")
+                Lookup::group(relation, probe, "metric_")?
             }
             // A total read from a table of `Unit` is found by its constant
             // key: a table without its row reads null, rows stay.
@@ -311,9 +323,8 @@ impl Planner<'_> {
                 present: None,
             }),
         };
-        Ok(Value::plain(
-            Sql::found(&lookup, &column, physical).typed_nullable(physical, true),
-        ))
+        let value = Sql::found(&lookup, &column, physical).typed_nullable(physical, true);
+        Ok(self.stage_value(index, value))
     }
 
     /// The stage of a metric of groups and the position of its column.
@@ -329,6 +340,13 @@ impl Planner<'_> {
             return defect("metric of groups without a grouped source");
         };
         let input_key = StageInput::grouped_cell(function, self.fetch())?;
+        if let Expr::Node(node) = &plan.expression {
+            if matches!(node.kind, ExpressionKind::First { .. }) {
+                let position = self.first_stage(&formula, input, input_key, node)?;
+                self.measures.insert(*function, position);
+                return Ok(position);
+            }
+        }
         let population = input_key.population().to_owned();
         if let Some(position) = self.served_column(function, &input_key, group_key.is_some())? {
             self.measures.insert(*function, position);
@@ -359,6 +377,7 @@ impl Planner<'_> {
                     union,
                     input: input_key.clone(),
                     grouped: true,
+                    selection: None,
                 });
                 self.stages.len() - 1
             }
@@ -408,6 +427,7 @@ impl Planner<'_> {
                     union: None,
                     input: input.clone(),
                     grouped: false,
+                    selection: None,
                 });
                 let index = self.stages.len() - 1;
                 self.served_stages.insert(image, index);
@@ -689,14 +709,12 @@ impl Planner<'_> {
         // A state has a revision in addition to the complete business ID.
         // Current and the key image each enumerate one fact per business ID.
         if let Some(history) = crate::refresh::states::population(root, self.fetch())? {
-            let key = history
-                .state_key
-                .or_else(|| history.fields.get("id").copied());
-            if let Some(key) = key {
-                let fact = self.stage_operand(index, formula, &Expr::Input(key))?;
-                let key = self.write_key(&fact)?;
-                return Ok(Some(Sql::value(ValueOp::Order { nulls_last: true }, [key])));
-            }
+            // The stable payload is the identity of the bound key fact.
+            // No separately named ID projection needs to survive a save.
+            let key = history.state_key.unwrap_or(history.cell);
+            let fact = self.stage_operand(index, formula, &Expr::Input(key))?;
+            let key = self.write_key(&fact)?;
+            return Ok(Some(Sql::value(ValueOp::Order { nulls_last: true }, [key])));
         }
         let source = crate::semantic_plan::source::for_cell(&root, self.fetch())?;
         let nominal = super::stored::nominal_domain(&domain)?.is_some();
@@ -795,6 +813,10 @@ impl Planner<'_> {
         key: CellId,
         revision: CellId,
     ) -> Result<(RelationRef, Value)> {
+        let identity = (input, key, revision);
+        if let Some(stage) = self.last_states.get(&identity) {
+            return Ok(stage.clone());
+        }
         let input = Source::Input(input);
         let by = Expr::Input(key);
         let stage = StageInput::group(&input, Some(&by), formula, self.fetch())?;
@@ -816,10 +838,13 @@ impl Planner<'_> {
             union,
             input: stage,
             grouped: true,
+            selection: None,
         });
         let value = self.stage_operand(index, formula, &Expr::Input(revision))?;
         self.stage_add(index, Sql::call(Call::Max, [value.sql]).group_aggregate());
-        Ok((RelationRef::Cte(name), group))
+        let stage = (RelationRef::Cte(name), group);
+        self.last_states.insert(identity, stage.clone());
+        Ok(stage)
     }
 
     /// The value of the aggregate node on `rows` (the rows of a stage, or
@@ -966,6 +991,7 @@ impl Planner<'_> {
             union,
             input: input_key,
             grouped: true,
+            selection: None,
         });
         let rows = self.add_rows(rows);
         Ok(Scope::new(rows))
@@ -1125,6 +1151,7 @@ impl Planner<'_> {
                     union,
                     input: input_key.clone(),
                     grouped: true,
+                    selection: None,
                 });
                 let index = self.stages.len() - 1;
                 self.stage_indices.insert(stage_key, index);
@@ -1271,7 +1298,7 @@ impl Planner<'_> {
                 let physical = probe_sql.physical();
                 let relation = self.row_cte(
                     identity.clone(),
-                    &crate::sql::relation::Query::union(selects, true),
+                    &crate::sql::relation::Query::union(selects),
                     "top_input",
                 );
                 let alias = self.alias("q");
@@ -1405,7 +1432,7 @@ impl Planner<'_> {
                     }
                     selects.push(self.select(projection, part)?);
                 }
-                self.record_cte(union.name, crate::sql::relation::Query::union(selects, true));
+                self.record_cte(union.name, crate::sql::relation::Query::union(selects));
             }
             let group = stage.group.map(|group| self.write_key(&group)).transpose()?;
             let identity = stage.identity.map(|identity| self.write_key(&identity)).transpose()?;
@@ -1447,6 +1474,10 @@ impl Planner<'_> {
                     .collect(),
             };
             let query = self.select_with(projection, scope, clauses)?;
+            let query = match stage.selection {
+                Some(selection) => self.selected_rows(query, selection),
+                None => query,
+            };
             self.record_cte(stage.name, query);
         }
         Ok(())
@@ -1604,11 +1635,10 @@ fn shared_group_projections() -> std::result::Result<(), crate::CoreError> {
     assert_eq!(counts(), [0, 0, 2, 0]);
     let run = |db: &Store, (publication, aggregate): (CellId, CellId)| -> std::result::Result<[u64; 4], crate::CoreError> {
         let tmp = Default::default();
-        let formulas = Default::default();
         let conditions = Default::default();
         let decisions = Default::default();
         let context = super::Attempt::direct(db);
-        let mut planner = super::planner(&context, &tmp, &formulas, &conditions, &decisions, None)
+        let mut planner = super::planner(&context, &tmp, &conditions, &decisions, None)
             .map_err(super::Failure::into_error)?;
         let before = counts();
         for _ in 0..3 {

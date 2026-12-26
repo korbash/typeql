@@ -21,6 +21,7 @@ pub use accesses::SourceAccess;
 mod description;
 pub use description::*;
 mod formula;
+mod hierarchy;
 mod metrics;
 use metrics::metric_packet;
 pub(crate) use metrics::selection_binding;
@@ -34,7 +35,7 @@ pub struct PublishedModel {
 mod request;
 pub use crate::dimension_display::{CompiledProjection, Projection};
 pub use crate::explorer::model::FormulaView;
-pub use crate::sql::CompiledQuery;
+pub use crate::sql::{CompiledQuery, RelationRead};
 pub use crate::storage::{CellName, CellNameKey, CellUser};
 pub use request::*;
 pub use typeql_protocol::protocol::SavedSource;
@@ -65,9 +66,16 @@ pub enum Inspection {
 }
 
 #[derive(Serialize)]
+pub struct InspectedResult {
+    #[serde(flatten)]
+    pub result: crate::semantic_plan::values::Completed,
+    pub type_hash: Option<String>,
+}
+
+#[derive(Serialize)]
 pub struct CellInspection {
     pub formula: crate::storage::CellFormula,
-    pub result: crate::semantic_plan::values::Completed,
+    pub result: InspectedResult,
     pub users: Vec<crate::storage::CellUser>,
     pub refcount: u64,
 }
@@ -119,7 +127,7 @@ pub enum InventoryScope {
 
 fn inventory_member(key: &Key) -> Option<(&str, String)> {
     let (namespace, name) = key.member()?;
-    let namespace = namespace.public()?;
+    let namespace = namespace.as_str();
     let name = match key.domain() {
         Some(domain) => format!("{name}\0{domain}"),
         None => name.to_owned(),
@@ -202,14 +210,24 @@ impl PublishedModel {
         &self,
         path: Option<&str>,
     ) -> Result<Vec<crate::CellDiagnostic>, CoreError> {
+        self.checked_diagnostics_observed(path, &mut |_| {})
+    }
+
+    /// `view` hears of each returned view before and after its check, so the
+    /// caller can tell which view a long check is preparing.
+    pub fn checked_diagnostics_observed(
+        &self,
+        path: Option<&str>,
+        view: &mut dyn FnMut(ViewCheck<'_>),
+    ) -> Result<Vec<crate::CellDiagnostic>, CoreError> {
         self.with_reader(|store| {
             let Some(path) = path else {
-                return checked_diagnostics(store, &self.plans, None);
+                return checked_diagnostics(store, &self.plans, None, view);
             };
             let Some(file) = store.saved_source(path)? else {
                 return store.cell_errors(Some(path));
             };
-            checked_diagnostics(store, &self.plans, Some(&file))
+            checked_diagnostics(store, &self.plans, Some(&file), view)
         })
     }
 
@@ -222,7 +240,7 @@ impl PublishedModel {
                 .saved_source(path)?
                 .ok_or("saved source is not recorded")?;
             let errors = if file.source.model {
-                checked_diagnostics(store, &self.plans, Some(&file))?
+                checked_diagnostics(store, &self.plans, Some(&file), &mut |_| {})?
                     .into_iter()
                     .map(|row| SavedDiagnostic {
                         range: row.site.range,
@@ -282,7 +300,13 @@ impl PublishedModel {
                 };
                 return Ok(Inspection::Cell(Some(CellInspection {
                     formula: formula,
-                    result: store.require_result(&id)?,
+                    result: {
+                        let cell = store.require_cell(&id)?;
+                        InspectedResult {
+                            result: cell.result.clone(),
+                            type_hash: cell.type_hash.get().map(|hash| hash.hex()),
+                        }
+                    },
                     users: store.cell_users(&id)?,
                     refcount: store.cell_refcount(&id)?,
                 })));
@@ -352,7 +376,7 @@ impl PublishedModel {
         let mut receivers = BTreeMap::<String, String>::new();
         for (key, binding) in store.cell_names()? {
             let Some((namespace, name)) = key.member() else { continue };
-            let Some(namespace) = namespace.public() else { continue };
+            let namespace = namespace.as_str();
             let domain = key.domain().map(ToString::to_string);
             if domain.is_none() {
                 let Some(receiver) = store.cell_dimension_domain(&binding.cell)? else { continue };
@@ -438,6 +462,52 @@ impl PublishedModel {
         self.with_reader(|store| inspect_model(store, &self.plans, selector))
     }
 
+    /// Navigate publications without resolving every member's type for completion.
+    /// Acquiring a namespace or importing its metrics is not a publication.
+    pub fn namespace_sources(
+        &self,
+        path: &str,
+        namespace: &Namespace,
+    ) -> Result<Option<NamespaceSources>, CoreError> {
+        self.with_reader(|store| {
+            if matches!(namespace, Namespace::Sdk) || store.module_unavailable(path)? {
+                return Ok(None);
+            }
+            let Some(name) = namespace_address(store, path, namespace)? else {
+                return Ok(None);
+            };
+            if store
+                .cell_get_name(&Key::Project(ProjectName::Namespace(name.clone())))?
+                .is_none()
+            {
+                return Ok(None);
+            }
+            let mut files = BTreeMap::<String, DeclarationLocation>::new();
+            let mut record = |location: &DeclarationLocation| {
+                if location.line > 0 && !location.path.is_empty() {
+                    let path = store.canonical_file_path(&location.path);
+                    let first = files.entry(path).or_insert_with(|| location.clone());
+                    if location.line < first.line {
+                        *first = location.clone();
+                    }
+                }
+            };
+            // The namespace range includes objects, exact metric domains and includes.
+            for (_, binding) in store.cell_namespace_members(&name.as_str().into())? {
+                if let Some(location) = binding.metadata.definition() {
+                    record(location);
+                }
+            }
+            // Tables and catalogs have physical binding keys outside that range.
+            for (_, table) in published_tables(store, &name)? {
+                if let Some(location) = table.definition(store)? {
+                    record(&location);
+                }
+            }
+            Ok(Some(NamespaceSources { name, files }))
+        })
+    }
+
     pub fn expression(
         &self,
         request: ExpressionRead,
@@ -481,10 +551,18 @@ impl PublishedModel {
     }
 }
 
+/// The check of one returned view, as its observer hears of it. A check that
+/// is not completed (cancelled, a failure of the engine) ends the whole pass.
+pub enum ViewCheck<'a> {
+    Start(&'a str),
+    End { module: &'a str, elapsed_ms: u64, completed: bool },
+}
+
 fn checked_diagnostics(
     store: &Store,
     plans: &crate::sql::planner::PlanCache,
     file: Option<&crate::storage::SavedDocument>,
+    observe: &mut dyn FnMut(ViewCheck<'_>),
 ) -> Result<Vec<crate::CellDiagnostic>, CoreError> {
     let names = store.cell_diagnostic_names(None)?;
     let mut diagnostics = store.cell_errors_from(file.map(|file| file.path.as_str()), &names)?;
@@ -494,9 +572,28 @@ fn checked_diagnostics(
         .map(|(_, name)| name.cell)
         .collect();
     let mut check = |view: &crate::storage::ReturnedView| -> Result<(), CoreError> {
-        if let Some(diagnostic) =
-            crate::dimension_display::check_returned(store, plans, view, &diagnosed)?
-        {
+        // Returned views are compiled after the saved wave has finished.
+        // Trace the start too, so a cancelled check identifies the active view.
+        observe(ViewCheck::Start(&view.module));
+        let begun = std::time::Instant::now();
+        let started = crate::interrupt::storage_trace().then_some(begun);
+        if started.is_some() {
+            eprintln!("typeql-view-check: start module={:?}", view.module);
+        }
+        let result = crate::dimension_display::check_returned(store, plans, view, &diagnosed);
+        observe(ViewCheck::End {
+            module: &view.module,
+            elapsed_ms: begun.elapsed().as_millis() as u64,
+            completed: result.is_ok(),
+        });
+        if let Some(started) = started {
+            eprintln!(
+                "typeql-view-check: end module={:?} elapsed_ms={}",
+                view.module,
+                started.elapsed().as_millis()
+            );
+        }
+        if let Some(diagnostic) = result? {
             diagnostics.push(diagnostic);
         }
         Ok(())
@@ -507,6 +604,9 @@ fn checked_diagnostics(
         }
     } else {
         store.visit_returned_views(check)?;
+    }
+    if crate::interrupt::storage_trace() {
+        eprintln!("typeql-cells: {}", store.derived_usage());
     }
     Ok(diagnostics)
 }
@@ -1054,7 +1154,14 @@ fn open_saved(
         .map(|options| options.formula_view)
         .unwrap_or_default();
     formula::present(store, &candidate, &address.namespace, view, &mut doc)?;
-    crate::explorer::open(doc, &address.url(), &version, document_url, options)
+    let mut graph = crate::explorer::document_graph(&doc, &address.url(), document_url);
+    if let Some(options) = options.as_ref().filter(|o| o.kind == "types") {
+        options.validate()?;
+        if kind == LinkKind::Dimension {
+            hierarchy::populate(store, candidate.cell, &mut doc, &mut graph, &options.disabled)?;
+        }
+    }
+    crate::explorer::open_graph(doc, graph, &version, options)
 }
 /// A table published in a namespace (architecture §3.10 `tables`).
 pub(crate) struct PublishedTable {
@@ -1063,6 +1170,12 @@ pub(crate) struct PublishedTable {
 }
 
 impl PublishedTable {
+    fn definition(&self, store: &Store) -> Result<Option<DeclarationLocation>, CoreError> {
+        Ok(store
+            .cell_get_name(&Key::Project(ProjectName::Binding(self.key.clone())))?
+            .and_then(|binding| binding.metadata.definition().cloned()))
+    }
+
     pub(crate) fn domain(&self, store: &Store) -> Result<crate::storage::CellId, CoreError> {
         Ok(self.representation.domain.cell(store)?)
     }
@@ -1078,9 +1191,7 @@ impl PublishedTable {
                 .map(|(name, _)| name)
                 .collect::<Vec<_>>();
         columns.extend(self.representation.unused.iter().cloned());
-        let definition = store
-            .cell_get_name(&Key::Project(ProjectName::Binding(self.key.clone())))?
-            .and_then(|binding| binding.metadata.definition().cloned());
+        let definition = self.definition(store)?;
         Ok(metrics::TableHeader {
             name: self.representation.name.clone(),
             storage,
@@ -1265,7 +1376,10 @@ fn read_expression(
                     entries.push(NamespaceMember {
                         name: callable.name.clone(),
                         kind: NamespaceMemberKind::Function,
-                        type_label: Some("Lua function".into()),
+                        type_label: Some(match callable.name.as_str() {
+                            "dimension" => "tq.dimension{key = T} or tq.dimension(parent)",
+                            _ => "Lua function",
+                        }.into()),
                     });
                 }
             }
@@ -1532,23 +1646,21 @@ mod saved_explorer_tests {
         let engine = crate::Engine::for_store(store.clone());
         let cell = engine.with(|| {
             engine.0.command(crate::Transaction::Begin).unwrap();
-            let cell = store
-                .cell_put(&CellFormula {
-                    operation: crate::storage::cell_operation::Operation::fixture(
-                        "saved-metric-link-fixture".into(),
-                        crate::storage::cell_operation::Datum::Integer(7),
-                    ),
-                    inputs: vec![],
-                })
-                .unwrap();
+            let cell_formula = CellFormula {
+                operation: crate::storage::cell_operation::Operation::fixture(
+                    "saved-metric-link-fixture".into(),
+                    crate::storage::cell_operation::Datum::Integer(7),
+                ),
+                inputs: vec![],
+            };
             let expr = Expr::Node(Box::new(crate::formula::Expression {
                 meta: Default::default(),
                 kind: ExpressionKind::Literal { value: 7.into() },
             }));
-            store
-                .cell_complete(
-                    &cell,
-                    &Completed::new(
+            let cell = store
+                .save_cell(
+                    cell_formula,
+                    Completed::new(
                         OwnedValue::Metric(MetricPlan {
                             shape: crate::model::MetricShape::Scalar,
                             source: Source::Nominal { domain: number() },
@@ -1693,15 +1805,14 @@ mod saved_explorer_tests {
                 ),
                 inputs: vec![],
             };
-            let cell = store.cell_put(&formula).unwrap();
             let expression = Expr::Node(Box::new(crate::formula::Expression {
                 meta: Default::default(),
                 kind: ExpressionKind::Literal { value: 7.into() },
             }));
-            store
-                .cell_complete(
-                    &cell,
-                    &Completed::new(
+            let cell = store
+                .save_cell(
+                    formula,
+                    Completed::new(
                         OwnedValue::Metric(MetricPlan {
                             shape: crate::model::MetricShape::Scalar,
                             source: Source::Nominal { domain: number() },
@@ -1813,17 +1924,19 @@ mod saved_explorer_tests {
             .contains("удалено или изменено"));
         engine.with(|| {
             engine.0.command(crate::Transaction::Begin).unwrap();
-            let other = store
-                .cell_put(&CellFormula {
-                    operation: crate::storage::cell_operation::Operation::fixture(
-                        "saved-other".into(),
-                        crate::storage::cell_operation::Datum::Integer(8),
-                    ),
-                    inputs: vec![],
-                })
-                .unwrap();
             let result = store.require_result(&cell).unwrap();
-            store.cell_complete(&other, &result).unwrap();
+            let other = store
+                .save_cell(
+                    CellFormula {
+                        operation: crate::storage::cell_operation::Operation::fixture(
+                            "saved-other".into(),
+                            crate::storage::cell_operation::Datum::Integer(8),
+                        ),
+                        inputs: vec![],
+                    },
+                    result,
+                )
+                .unwrap();
             store
                 .cell_bind(
                     "sample",

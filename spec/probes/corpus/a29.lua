@@ -9,10 +9,10 @@ local W2 = tq.use("probe_w2").build(s, dwh)
 local T, t = W2.T, W2.t
 local O = tq.file_namespace("output")
 
-local u = user.id:inverse(deal.aid)
-local bt = bot.id:inverse(deal.aid)
+local u = user.id.key[1]:inverse(deal.aid)
+local bt = bot.id.key[1]:inverse(deal.aid)
 local out = Deal:with_namespace(O)
-out.id = deal.id
+out.identifier = deal.id.key[1]
 out.ub = tq.tuple(u, bt)
 out.same = u:eq(bt)
 return out

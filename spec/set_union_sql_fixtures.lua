@@ -5,19 +5,23 @@ local function seed(name, rows)
   }, rows=rows}
 end
 local expected = {
-  overlap={{id=1,amount=5,optional=false},{id=2,amount=5,optional=false},{id=3,amount=0,optional=null}},
+  overlap={{identifier=1,amount=5,optional=false},{identifier=2,amount=5,optional=false},{identifier=3,amount=0,optional=null}},
   projection={{amount=5},{amount=5},{amount=0}},
   sum={{value=10}},
   count={{value=3}},
   repeated={{value=3}},
   nested={{value=3}},
-  distinct={{id=1,amount=5},{id=2,amount=5},{id=3,amount=0},{id=1,amount=5}},
+  distinct={{identifier=1,amount=5},{identifier=2,amount=5},{identifier=3,amount=0},{identifier=1,amount=5}},
   distinct_count={{value=4}},
   independent_count={{value=6}},
   groups={{key=false,total=10}},
   cube_count={{value=2}},
   product_count={{value=3}},
-  empty_projection={{1},{1},{1}},
+  empty_projection={
+    {id='{"type":{"@base":["sql.union.first","Fact"]},"key":[1]}'},
+    {id='{"type":{"@base":["sql.union.first","Fact"]},"key":[2]}'},
+    {id='{"type":{"@base":["sql.union.first","Fact"]},"key":[3]}'},
+  },
   finite_overlap={{letter='a'},{letter='b'},{letter='c'}},
   finite_count={{value=3}},
 }

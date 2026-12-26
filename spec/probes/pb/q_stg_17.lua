@@ -42,7 +42,7 @@ n[7] = n[1]:coalesce(q2, D0)
 n[8] = (p.x + p.y)
 n[9] = n[2]:choose(n[7], n[5])
 n[10] = n[4]:choose(n[8], n[3])
-n[11] = n[8]:lag{partition_by = p.g, order_by = p.id}
+n[11] = n[8]:lag{partition_by = p.g, order_by = p.id.key[1]}
 n[12] = (n[10] * 2)
 n[13] = n[12]:gt(-1)
 n[14] = n[6]:coalesce(n[13])

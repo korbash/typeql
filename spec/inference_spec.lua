@@ -11,9 +11,9 @@ describe('Automatic formula nullability', function()
 
   it('requires nominal proof for casts and for explicit facts', function()
     local ns=tq.namespace('InferenceNominalCasts')
-    ns.Code=tq.dimension()
-    ns.Other=tq.dimension()
-    ns.Row=tq.dimension()
+    ns.Code=tq.dimension{key = tq.Integer}
+    ns.Other=tq.dimension{key = tq.Integer}
+    ns.Row=tq.dimension{key = tq.Integer}
     local Code, Other = ns.Code, ns.Other
     local Row=ns.Row:with_namespace(ns)
     Row:declare('code',Code)
@@ -25,17 +25,17 @@ end)
 describe('Literal types across ordered choices', function()
   it('keeps the exact Time literal read from a case and fallback', function()
     local ns = tq.namespace('InferenceLiteralPaths')
-    local Rows = tq.dimension()
+    local Rows = tq.dimension{key = tq.Integer}
     ns.Rows = Rows
     local Row = Rows:with_namespace(ns)
-    Row:declare('id', tq.Integer, {inverse = true})
+    Row.identifier = Row.id.key[1]
     Row:declare('at', tq.Time | nil)
     local t = '2024-01-01T00:00:00Z'
     local other = '2024-01-02T00:00:00Z'
     local Instant = tq.value(tq.Time, t) | tq.Empty
     local Other = tq.value(tq.Time, other) | tq.Empty
-    local fixed = Row.id:literal(t, Instant)
-    local alternative = Row.id:literal(other, Other)
+    local fixed = Row.id.key[1]:literal(t, Instant)
+    local alternative = Row.id.key[1]:literal(other, Other)
     local narrowed = Row:case{{Row.at:is(Instant), Row.at}}
     local from_case = Row:case{{Row.at:is(Instant), Row.at}, default = fixed}
     for _, path in ipairs({
@@ -54,16 +54,16 @@ end)
 describe('Applied metric domains', function()
   it('keeps Bot formulas nullable on a User even after testing the same body', function()
     local ns = tq.namespace('AppliedDomains')
-    ns.User = tq.dimension()
+    ns.User = tq.dimension{key = tq.Integer}
     ns.Bot = tq.dimension(ns.User)
-    ns.Deal = tq.dimension()
+    ns.Deal = tq.dimension{key = tq.Integer}
     local User = ns.User:with_namespace(ns)
     local Bot = ns.Bot:with_namespace(ns)
     local Deal = ns.Deal:with_namespace(ns)
-    User:declare('id', tq.Integer)
-    User.full = User.id
-    User.pair = tq.tuple{code = User.id, day = User.id + 1}
-    Bot.partial = User.id
+    User:declare('identifier', tq.Integer)
+    User.full = User.identifier
+    User.pair = tq.tuple{code = User.identifier, day = User.identifier + 1}
+    Bot.partial = User.identifier
     Bot.partial_code = User.pair.code
     Deal:declare('buyer', ns.User)
     Deal:declare('seller', ns.User)
@@ -81,16 +81,16 @@ describe('Applied metric domains', function()
 
   it('distinguishes a partial formula on a set from its total body', function()
     local ns = tq.namespace('SetDomains')
-    ns.User = tq.dimension()
+    ns.User = tq.dimension{key = tq.Integer}
     ns.Bot = tq.dimension(ns.User)
     local User = ns.User:with_namespace(ns)
-    User:declare('id', tq.Integer)
-    ns.Bot:with_namespace(ns).partial = User.id
+    User:declare('identifier', tq.Integer)
+    ns.Bot:with_namespace(ns).partial = User.identifier
     ns.Outside = User:filter(User.partial:is())
     expect.raises_exact('as_type cannot prove String; use a conversion or rounding operation', function()
-      return ns.Outside.id:as_type(tq.String)
+      return ns.Outside.identifier:as_type(tq.String)
     end)
-    ns.One = User:filter(User.id:eq(1))
+    ns.One = User:filter(User.identifier:eq(1))
     expect.raises_exact('as_type cannot prove Integer; use a conversion or rounding operation', function()
       return ns.One.partial:is():choose(1.5, 1):as_type(tq.Integer)
     end)
@@ -100,7 +100,7 @@ describe('Applied metric domains', function()
 
   it('observing a manager email says nothing about the user email', function()
     local ns = tq.namespace('ManagerObservation')
-    ns.User = tq.dimension()
+    ns.User = tq.dimension{key = tq.Integer}
     local User = ns.User:with_namespace(ns)
     User:declare('manager', ns.User)
     User:declare('email', tq.String | nil)

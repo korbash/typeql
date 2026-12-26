@@ -10,6 +10,6 @@ local T, t = W2.T, W2.t
 local O = tq.file_namespace("output")
 
 local out = Deal:with_namespace(O)
-out.id = deal.id
-out.rn = deal.id:row_number{order_by = deal.amt}
+out.identifier = deal.id.key[1]
+out.rn = deal.id.key[1]:row_number{order_by = deal.amt}
 return out

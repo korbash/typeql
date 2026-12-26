@@ -1,7 +1,7 @@
 //! A history projection is one selected metric, even when its alternatives
 //! have different types. Restrict its possible tags before joining the
 //! alternatives. No combinations of unrelated field conditions are needed.
-use super::{conditional_fields::Known, *};
+use super::{super::premises::Known, *};
 use crate::history::{self, Domain, Kind};
 use crate::semantic_plan::subject::cells;
 
@@ -105,9 +105,8 @@ impl Evaluator {
             projected,
             fetch,
         )?;
-        // A comparison with this very projection is also a premise.
-        // Narrowing by the possible tags alone would, for instance,
-        // reintroduce Null on H:filter(H.amount:gt(0)).amount.
+        // A comparison with this very projection is also a premise (§3.2,
+        // rule 3: a true comparison excludes NULL from its operand).
         let mut field = domain
             .fields
             .get(name)
@@ -121,9 +120,6 @@ impl Evaluator {
         }
         if let Some(bound) = field.0 {
             result = result.restrict(&bound)?;
-        }
-        if field.1.is_some() {
-            result = result.without_null(self.builtins.require("Null")?)?;
         }
         Ok(result)
     }

@@ -17,11 +17,11 @@ V:declare("score", tq.Integer | nil)
 history.User=tq.one_of{V, State("deleted")}
 local H=history.User
 local h=H:materialized_as{database="dwh",table="USERS_HISTORY",changes={input={database="raw",table="USERS"}}}
-h.id=H.id
+h.id=H.key.id.key[1]
 h.revision=H.revision
 h.VERSION=H.version
 h.GENERATION=H.batch.generation
-h.BATCH_ID=H.batch.id
+h.BATCH_ID=H.batch.batch_id
 h.MENTOR_ID = H.mentor_id
 h.SPONSOR_ID = H.sponsor_id
 h.SCORE = H.score
@@ -29,14 +29,14 @@ dwh.USERS_HISTORY=h
 shop.User=H:current()
 local User=shop.User
 local u = User:materialized_as{database="dwh",table="USERS",refresh={mode="incremental"}}
-u.ID = User.id
+u.ID = User.id.key[1]
 u.VERSION=User.version
 u.MENTOR_ID = User.mentor_id
 u.SPONSOR_ID = User.sponsor_id
 u.SCORE = User.score
 dwh.USERS=u
-User.mentor = User.id:inverse(User.mentor_id)
-User.sponsor = User.id:inverse(User.sponsor_id)
+User.mentor = User.id.key[1]:inverse(User.mentor_id)
+User.sponsor = User.id.key[1]:inverse(User.sponsor_id)
 
 
 User.mentor_score = User.mentor.score
@@ -44,7 +44,7 @@ User.choice = User.mentor.mentor_score:coalesce(User.sponsor.mentor_score)
 local scores = User:materialized_as {
     database = "dwh", table = "SCORES", refresh = {mode = "incremental"},
 }
-scores.ID = User.id
+scores.ID = User.id.key[1]
 scores.MENTOR_SCORE = User.mentor_score
 scores.CHOICE = User.choice
 scores.SPONSOR_CHOICE = User.sponsor.choice
@@ -66,13 +66,7 @@ const ORACLE: &str = "
 fn replay(seed: u64, delayed: bool) {
     const USERS: u64 = 20;
     let c = Case::new(MODEL);
-    c.raw
-        .execute_batch(
-            "ALTER TABLE USERS ADD COLUMN MENTOR_ID INTEGER NOT NULL;
-             ALTER TABLE USERS ADD COLUMN SPONSOR_ID INTEGER NOT NULL;
-             ALTER TABLE USERS ADD COLUMN SCORE INTEGER;",
-        )
-        .unwrap();
+    c.format("USERS", 1, &[("MENTOR_ID", "INTEGER", "mentor_id"), ("SPONSOR_ID", "INTEGER", "sponsor_id"), ("SCORE", "INTEGER", "score")]);
     let mut state = seed;
     let mut draw = |limit: u64| {
         state = state.wrapping_mul(6364136223846793005).wrapping_add(1);
@@ -94,7 +88,7 @@ fn replay(seed: u64, delayed: bool) {
             let sponsor = 1 + draw(USERS);
             let score = [None, Some(-2), Some(0), Some(3)][draw(4) as usize];
             tx.execute(
-                "INSERT INTO USERS(_batch_id,ID,MENTOR_ID,SPONSOR_ID,SCORE)
+                "INSERT INTO USERS_V1(_batch_id,ID,MENTOR_ID,SPONSOR_ID,SCORE)
                  VALUES(?,?,?,?,?)",
                 params![step, id, mentor, sponsor, score],
             )

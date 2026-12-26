@@ -11,7 +11,7 @@ local O = tq.file_namespace("output")
 
 local W3 = tq.use("probe_w3").build(s, dwh)
 local out = W3.G:with_namespace(O)
-out.id = W3.g.id
+out.identifier = W3.g.id.key[1]
 out.n = W3.g.at:to_hour():to_number()
 out.y = W3.g.at:to_year():to_number()
 return out

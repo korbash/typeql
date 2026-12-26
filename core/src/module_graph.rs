@@ -29,7 +29,15 @@ pub(crate) struct Graph {
     catalog_dependencies: std::cell::RefCell<BTreeSet<crate::storage::CellNameKey>>,
     affected_recoveries: BTreeSet<crate::storage::CellNameKey>,
     saved_name_changes: BTreeSet<crate::storage::CellNameKey>,
+    // Immutable recipes: a known reach of an operand and the value of a total
+    // at `tq.unit` do not change while one unit executes.
+    reaches: std::cell::RefCell<BTreeMap<CellId, totals::Reach>>,
+    taken: std::cell::RefCell<BTreeMap<CellId, CellId>>,
+    // Local dimensions already given to a `one_of`, which took their fields.
+    united: BTreeSet<String>,
 }
+const REMOVED_VALUE: &str = "_value has been removed. Select id or an explicit metric in the report";
+
 impl Graph {
     pub(crate) fn transport_reference_count(&self) -> usize {
         self.values.len()
@@ -40,6 +48,9 @@ impl Graph {
     pub(crate) fn finish_transport(&mut self) {
         self.values.clear();
         self.pending_reads.clear();
+        self.reaches.borrow_mut().clear();
+        self.taken.borrow_mut().clear();
+        self.united.clear();
     }
 }
 #[derive(Clone)]
@@ -75,10 +86,12 @@ pub(crate) use derivation::metric_name;
 mod dimensions;
 mod executor;
 mod fields;
+mod guarantee;
 mod project;
 mod references;
 #[cfg(test)]
 mod tests;
+mod totals;
 pub(crate) use cell_build::type_cell_for;
 use cell_build::*;
 pub(crate) use executor::{

@@ -34,7 +34,7 @@ local q, q2 = p.d:to_date(), p.d2:to_date()
 local J1, J2, J3, D0 = day("2026-01-01"), day("2026-01-02"), day("2026-01-03"), day("2000-01-01")
 n[1] = p.c:and_(p.e)
 n[2] = p.x:gt(2)
-n[3] = p.x:lag{order_by = p.id}
+n[3] = p.x:lag{order_by = p.id.key[1]}
 n[4] = p.b:choose(q, q)
 n[5] = n[4]:eq(J3)
 n[6] = n[2]:choose(n[3], p.y)

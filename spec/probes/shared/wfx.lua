@@ -17,8 +17,9 @@ tq.namespace("probe_wfx").build = function(rows)
   local P, p = base("W", tq.Integer, {d = S, ok = B, ok2 = B, g = I, x = I, k = I}, rows or DEFAULT)
   local O = tq.file_namespace("output")
   local out = P:with_namespace(O)
-  out.id = p.id
-  local function view(set) s.Sel = set; local o = s.Sel:with_namespace(O); o.id = p.id; return o end
+  out.identifier = p.id.key[1]
+  -- `out.identifier` is visible on every subset of P.
+  local function view(set) s.Sel = set; return s.Sel:with_namespace(O) end
   return {s = s, P = P, p = p, out = out, O = O, view = view, dd = p.d:to_date(),
     day = function(t) return tq.value(tq.Day, t) end}
 end

@@ -2,16 +2,16 @@
 local s = tq.namespace("clock")
 tq.use(s)
 tq.set_default_namespace(s)
-s.Events = tq.dimension()
+s.Events = tq.dimension{key = tq.Integer}
 local Events = s.Events
-Events:declare("id", tq.Integer, {inverse = true})
+
 Events:declare("moment", tq.Time)
 Events:declare("ltz", tq.Time)
 Events:declare("tz", tq.Time)
 Events:declare("date", tq.Day)
 Events:declare("text", tq.String)
 local events = Events:materialized_as{database = "fixture", table = "native_clock"}
-events.ID = events.id
+events.ID = events.id.key[1]
 events.MOMENT = events.moment
 events.LTZ = events.ltz
 events.TZ = events.tz

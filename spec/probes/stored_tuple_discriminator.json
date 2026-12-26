@@ -3,5 +3,5 @@
   "tuple": {"status":"diagnostic","oracle":"manual","diagnostics":[{"path":"stored_tuple_discriminator.lua","line":17},{"path":"project.lua","line":3}],"tables":"stored_tuple_discriminator"},
   "nested": {"status":"diagnostic","oracle":"manual","diagnostics":[{"path":"stored_tuple_discriminator.lua","line":17},{"path":"project.lua","line":3}],"tables":"stored_tuple_discriminator_nested"},
   "tuple_alternatives": {"status":"diagnostic","oracle":"manual","diagnostics":[{"path":"stored_tuple_discriminator.lua","line":17},{"path":"project.lua","line":3}],"tables":"stored_tuple_discriminator"},
-  "single_base": {"status":"ok","oracle":"manual","tables":"stored_tuple_discriminator","columns":[{"name":"code","type":"String","nullable":true},{"name":"id","type":"Integer","nullable":false}],"rows":[["[201,5]",1],["[null,6]",2],[null,3]],"metrics":{"joins":0,"reads":{"\"fixture\".\"STORED_DISCRIMINATOR\"":1},"grouping_sets":0}}
+  "single_base": {"status":"ok","oracle":"manual","tables":"stored_tuple_discriminator","columns":[{"name":"code","type":"String","nullable":true},{"name":"identifier","type":"Integer","nullable":false}],"rows":[["[{\"type\":{\"@base\":[\"stored_discriminator_model\",\"User\"]},\"key\":[201]},5]",1],["[null,6]",2],[null,3]],"metrics":{"joins":0,"reads":{"\"fixture\".\"STORED_DISCRIMINATOR\"":1},"grouping_sets":0}}
 }

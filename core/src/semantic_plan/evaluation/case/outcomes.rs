@@ -137,8 +137,8 @@ impl CaseResult {
             }
             if let Some(id) = test {
                 rejected.insert((id, false));
-                evaluator.for_each_test(id, false, fetch, |proof| {
-                    remaining.assume(proof, Outcome::NotTrue)
+                evaluator.for_each_test(id, Outcome::NotTrue, fetch, |proof, outcome| {
+                    remaining.assume(proof, outcome)
                 })?;
             }
         }

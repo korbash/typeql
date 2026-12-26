@@ -268,12 +268,12 @@ async fn the_web_query_reuses_local_code_but_never_mixes_pinned_addresses() {
     .unwrap();
     let app = App::new(settings, backend.clone(), 4310, "1".repeat(64)).unwrap();
     let prior = app
-        .compile_release(a.display(Some(60)), CancellationToken::new())
+        .compile_release(a.display(Some(60)), CancellationToken::new(), backend.clone())
         .await
         .unwrap();
     *backend.0.lock().unwrap() = json!({"manifest":second,"predecessors":[first]});
     let current = app
-        .compile_release(a.display(Some(60)), CancellationToken::new())
+        .compile_release(a.display(Some(60)), CancellationToken::new(), backend.clone())
         .await
         .unwrap();
     for ((query, pin), id, reader, excluded) in [

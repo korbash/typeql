@@ -11,29 +11,29 @@ local schema = tq.namespace('sql.robux.schema')
 local function literal(value) return tq.value(tq.String, value) end
 local Source = literal('gamepass') | literal('fastpass') | literal('superpass') | literal('giftcard')
 local Identity = tq.product{source=Source, native_id=tq.String}
-schema.Purchase = tq.dimension()
+schema.Purchase = tq.dimension{key = Identity}
 local Purchase = schema.Purchase
 local purchase = Purchase:with_namespace(schema)
-purchase:declare('id', Identity, {inverse=true})
+purchase.identifier = purchase.id.key
 purchase:declare('user', tq.String | nil)
 purchase:declare('time', tq.Time)
 purchase:declare('total', tq.Number)
 purchase:declare('status', tq.String | nil)
 -- Only withdrawal parts store a payment method; it is not recovered.
 purchase:declare('method_id', tq.Integer | nil)
-purchase.source = purchase.id.source
+purchase.source = purchase.id.key.source
 tq.use(schema)
 
 local dwh = tq.namespace('sql.robux.dwh')
 local function part(source, table, key)
-  return Purchase:filter(Purchase.id.source:eq(source))
+  return Purchase:filter(Purchase.id.key.source:eq(source))
     :materialized_as{database='fixture', table=table, key=key}
 end
 local function withdrawals(source, methods)
   -- The explicit key is a tuple whose method may be null: the table keys all
   -- its rows, including the foreign ones.
   local w = part(source, 'back_withdrawals', {'WITHDRAWAL_ID', 'METHOD_ID'})
-  w.WITHDRAWAL_ID = w.id.native_id
+  w.WITHDRAWAL_ID = w.id.key.native_id
   w.METHOD_ID = w.method_id
   w.W_USER = w.user
   w.W_AMOUNT = w.total
@@ -47,7 +47,7 @@ end
 dwh.GAMEPASSES = withdrawals('gamepass', {1, 2})
 dwh.FASTPASSES = withdrawals('fastpass', {5})
 local s = part('superpass', 'superpasses')
-s.PASS_ID = s.id.native_id
+s.PASS_ID = s.id.key.native_id
 s.PASS_USER = s.user
 s.PASS_PRICE = s.total
 s.PASS_STATUS = s.status
@@ -55,19 +55,19 @@ s.PASS_CREATED = s.time
 s.MONTHS = tq.unused
 dwh.SUPERPASSES = s
 local g = part('giftcard', 'gift_cards')
-g.GIFT_ID = g.id.native_id
+g.GIFT_ID = g.id.key.native_id
 g.GIFT_USER = g.user
 g.GIFT_PRICE = g.total
 g.GIFT_STATUS = g.status
 g.GIFT_CREATED = g.time
 g.CODE = tq.unused
 dwh.GIFTCARDS = g
-Purchase:with_namespace(schema:only{'id', 'user', 'time', 'total', 'status'})
+Purchase:with_namespace(schema:only{'identifier', 'user', 'time', 'total', 'status'})
   :require_storage{from = {dwh.GAMEPASSES, dwh.FASTPASSES, dwh.SUPERPASSES, dwh.GIFTCARDS}}
 
 local output = Purchase:with_namespace(tq.namespace('sql.robux.output'))
-output.identity_source = purchase.id.source
-output.identity_id = purchase.id.native_id
+output.identity_source = purchase.id.key.source
+output.identity_id = purchase.id.key.native_id
 for _, name in ipairs{'user', 'time', 'total', 'status'} do output[name] = purchase[name] end
 local queries = tq.namespace('sql.robux.queries')
 local since = tq.value(tq.Time, '2026-01-02T00:00:00Z')
@@ -84,8 +84,8 @@ count.value = Purchase:count()
 
 -- A window ranks all purchases: a preview filter stays above it.
 local ranked = Purchase:with_namespace(tq.namespace('sql.robux.ranked'))
-ranked.identity_source = purchase.id.source
-ranked.identity_id = purchase.id.native_id
+ranked.identity_source = purchase.id.key.source
+ranked.identity_id = purchase.id.key.native_id
 ranked.rank = purchase.total:row_number{order_by=purchase.total}
 -- A fact with a null partition key gets null; null order keys sort last.
 ranked.user_rank = purchase.total:row_number{partition_by=purchase.user, order_by=purchase.total}

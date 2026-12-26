@@ -6,6 +6,14 @@ use cell_operation::{Argument, Datum, Method};
 
 impl Graph {
     pub(in crate::module_graph) fn call(&mut self, syntax: CallConstruction) -> Result<()> {
+        if syntax.method.as_deref() == Some("guarantee") {
+            return match self.guarantee(&syntax) {
+                Err(error) if !error.invalidates_command() => {
+                    self.constructor_error(&syntax.site, "guarantee", error.to_string())
+                }
+                result => result,
+            };
+        }
         let outcome = self
             .syntax_cell(syntax.callee.clone())
             .and_then(|receiver| self.call_recipe(&syntax, receiver))
@@ -40,6 +48,7 @@ impl Graph {
                 Err("metric call has been removed; apply metrics through receiver.name".into())
             });
         };
+        if name == "id" { return Err("id is a system metric, use .id instead of :id()".into()); }
         let method = Method::from_name(name)
             .ok_or_else(|| CoreError::Invalid(format!("no method {name} for receiver")))?;
         let arguments = syntax.arguments.iter().collect::<Vec<_>>();

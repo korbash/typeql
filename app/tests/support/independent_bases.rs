@@ -12,12 +12,11 @@ local s,dwh=tq.namespace('s'),tq.namespace('dwh')
 tq.use(s)
 tq.set_default_namespace(s)
 local function base(name, id, props, rows)
-  s[name]=tq.dimension()
+  s[name]=tq.dimension{key=id}
   local D=s[name]
   local v=D:with_namespace(s)
-  v:declare('id',id,{inverse=true})
   local t=tq.catalog{schema=D,rows=rows}
-  t.ID=v.id
+  t.ID=v.id.key[1]
   local names={}
   for k in pairs(props) do names[#names+1]=k end
   table.sort(names)
@@ -32,7 +31,7 @@ local Svc,svc=base('Svc',tq.String,{lvl=tq.Integer},{{ID='s1',LVL=3}})
 local Deal,deal=base('Deal',tq.Integer,{aid=tq.Integer|nil,isu=tq.Bool|nil,amt=tq.Integer|nil},{
   {ID=1,AID=42,ISU=true,AMT=10},{ID=2,AID=42,ISU=false,AMT=20},{ID=3,AID=42,ISU=false,AMT=30},
   {ID=4,AID=7,ISU=true,AMT=40},{ID=5,AID=99,ISU=true,AMT=50},{ID=6,ISU=false,AMT=60},{ID=7,AID=8,AMT=70}})
-local ref=deal.isu:choose(user.id:inverse(deal.aid),bot.id:inverse(deal.aid))
+local ref=deal.isu:choose(user.id.key[1]:inverse(deal.aid),bot.id.key[1]:inverse(deal.aid))
 s.Actor=tq.one_of{User,Bot}
 local A=s.Actor
 local O=tq.file_namespace('output')
@@ -65,21 +64,22 @@ fn rows(body: &str, expected: Value) {
 fn aggregates_by_a_reference_to_several_bases_read_the_group_of_the_fact() {
     rows(
         r#"
-User.deals=Deal:count{by=ref}
+User.user_deals=Deal:count{by=ref}
 User.spent=deal.amt:sum{by=ref}
 A.deals=Deal:count{by=ref}
 local out=A:with_namespace(O)
-out.key=A:case{{A:is(User),user.id},{A:is(Bot),bot.id}}
+out.key=A:case{{A:is(User),user.id.key[1]},{A:is(Bot),bot.id.key[1]}}
 out.bot=A:is(Bot)
 out.deals=A.deals
+out.user_deals=User.user_deals
 out.spent=User.spent
 return out
 "#,
         json!([
-            {"key": 42, "bot": false, "deals": 1, "spent": 10},
-            {"key": 7, "bot": false, "deals": 1, "spent": 40},
-            {"key": 42, "bot": true, "deals": 2, "spent": null},
-            {"key": 8, "bot": true, "deals": null, "spent": null}
+            {"key": 42, "bot": false, "deals": 1, "user_deals": 1, "spent": 10},
+            {"key": 7, "bot": false, "deals": 1, "user_deals": 1, "spent": 40},
+            {"key": 42, "bot": true, "deals": 2, "user_deals": null, "spent": null},
+            {"key": 8, "bot": true, "deals": null, "user_deals": null, "spent": null}
         ]),
     );
 }
@@ -89,7 +89,7 @@ return out
 fn a_window_over_a_union_of_bases_keeps_one_row_per_fact() {
     rows(
         r#"
-local key=A:case{{A:is(User),user.id},{A:is(Bot),bot.id}}
+local key=A:case{{A:is(User),user.id.key[1]},{A:is(Bot),bot.id.key[1]}}
 local out=A:with_namespace(O)
 out.key=key
 out.rn=key:row_number{order_by=key}
@@ -107,18 +107,18 @@ return out
 fn a_window_of_the_union_read_through_a_reference_ranks_the_union() {
     rows(
         r#"
-A.key=A:case{{A:is(User),user.id*10},{A:is(Bot),bot.id*10+1}}
+A.key=A:case{{A:is(User),user.id.key[1]*10},{A:is(Bot),bot.id.key[1]*10+1}}
 A.rn=A.key:row_number{order_by=A.key}
 local out=Deal:with_namespace(O)
-out.id=deal.id
+out.identifier=deal.id.key[1]
 out.rn=ref.rn
 out.k=ref.key
 return out
 "#,
         json!([
-            {"id": 1, "rn": 3, "k": 420}, {"id": 2, "rn": 4, "k": 421}, {"id": 3, "rn": 4, "k": 421},
-            {"id": 4, "rn": 1, "k": 70}, {"id": 5, "rn": null, "k": null},
-            {"id": 6, "rn": null, "k": null}, {"id": 7, "rn": null, "k": null}
+            {"identifier": 1, "rn": 3, "k": 420}, {"identifier": 2, "rn": 4, "k": 421}, {"identifier": 3, "rn": 4, "k": 421},
+            {"identifier": 4, "rn": 1, "k": 70}, {"identifier": 5, "rn": null, "k": null},
+            {"identifier": 6, "rn": null, "k": null}, {"identifier": 7, "rn": null, "k": null}
         ]),
     );
 }
@@ -129,7 +129,7 @@ fn integers_and_numbers_of_the_parts_are_one_number_column() {
     rows(
         r#"
 local out=A:with_namespace(O)
-out.num=A:case{{A:is(User),user.id},{A:is(Bot),bot.p:to_number()}}
+out.num=A:case{{A:is(User),user.id.key[1]},{A:is(Bot),bot.p:to_number()}}
 return out
 "#,
         json!([{"num": 42}, {"num": 7}, {"num": null}, {"num": 5}]),
@@ -142,22 +142,22 @@ return out
 fn membership_of_a_reference_to_several_bases_reads_its_base() {
     rows(
         r#"
-local big=A:filter(A:case{{A:is(User),user.id},{A:is(Bot),bot.id}}:gt(10))
+local big=A:filter(A:case{{A:is(User),user.id.key[1]},{A:is(Bot),bot.id.key[1]}}:gt(10))
 local out=Deal:with_namespace(O)
-out.id=deal.id
+out.identifier=deal.id.key[1]
 out.in_big=ref:is(big)
 out.in_actor=ref:is(A)
 out.in_user=ref:is(User)
 return out
 "#,
         json!([
-            {"id": 1, "in_big": true, "in_actor": true, "in_user": true},
-            {"id": 2, "in_big": true, "in_actor": true, "in_user": false},
-            {"id": 3, "in_big": true, "in_actor": true, "in_user": false},
-            {"id": 4, "in_big": false, "in_actor": true, "in_user": true},
-            {"id": 5, "in_big": false, "in_actor": false, "in_user": false},
-            {"id": 6, "in_big": false, "in_actor": false, "in_user": false},
-            {"id": 7, "in_big": false, "in_actor": false, "in_user": false}
+            {"identifier": 1, "in_big": true, "in_actor": true, "in_user": true},
+            {"identifier": 2, "in_big": true, "in_actor": true, "in_user": false},
+            {"identifier": 3, "in_big": true, "in_actor": true, "in_user": false},
+            {"identifier": 4, "in_big": false, "in_actor": true, "in_user": true},
+            {"identifier": 5, "in_big": false, "in_actor": false, "in_user": false},
+            {"identifier": 6, "in_big": false, "in_actor": false, "in_user": false},
+            {"identifier": 7, "in_big": false, "in_actor": false, "in_user": false}
         ]),
     );
 }
@@ -169,7 +169,7 @@ fn distinct_tuples_with_a_reference_to_several_bases_count_both_bases() {
         r#"
 local out=tq.Unit:with_namespace(O)
 out.u_tuple=tq.tuple(ref,deal.isu):uniq()
-out.same_flag=tq.tuple(ref,deal.id:gt(0)):uniq()
+out.same_flag=tq.tuple(ref,deal.id.key[1]:gt(0)):uniq()
 out.u_ref=ref:uniq()
 return out
 "#,
@@ -182,17 +182,22 @@ return out
 fn a_union_of_overlapping_populations_of_several_bases_holds_each_fact_once() {
     rows(
         r#"
-local key=A:case{{A:is(User),user.id},{A:is(Bot),bot.id}}
+local key=A:case{{A:is(User),user.id.key[1]},{A:is(Bot),bot.id.key[1]}}
 local hi=A:filter(key:gt(10))
 local U2=hi|User
 local out=tq.Unit:with_namespace(O)
 out.n_u2=U2:count()
 out.n_hi=hi:count()
-out.s_u2=U2:case{{U2:is(User),user.id},{U2:is(Bot),bot.id}}:sum()
+out.s_u2=U2:case{{U2:is(User),user.id.key[1]},{U2:is(Bot),bot.id.key[1]}}:sum()
 return out
 "#,
         json!([{"n_u2": 3, "n_hi": 2, "s_u2": 91}]),
     );
+}
+
+fn base_id(base: &str, key: impl Into<Value>) -> String {
+    let key = key.into();
+    format!(r#"{{"type":{{"@base":["s","{base}"]}},"key":[{key}]}}"#)
 }
 
 /// P-H: a product with a union of bases, and a union of bases with
@@ -207,8 +212,10 @@ P.isb=P.a:is(Bot)
 return P
 "#,
         json!([
-            {"a": 42, "f": "s1", "isb": false, "lvl": 3}, {"a": 42, "f": "s1", "isb": true, "lvl": 3},
-            {"a": 7, "f": "s1", "isb": false, "lvl": 3}, {"a": 8, "f": "s1", "isb": true, "lvl": 3}
+            {"a":base_id("User",42), "f":base_id("Svc","s1"), "isb":false, "lvl":3},
+            {"a":base_id("Bot",42), "f":base_id("Svc","s1"), "isb":true, "lvl":3},
+            {"a":base_id("User",7), "f":base_id("Svc","s1"), "isb":false, "lvl":3},
+            {"a":base_id("Bot",8), "f":base_id("Svc","s1"), "isb":true, "lvl":3}
         ]),
     );
     rows(
@@ -218,7 +225,7 @@ local out=s.Mixed:with_namespace(O)
 out.me=s.Mixed
 return out
 "#,
-        json!([{"me": "42"}, {"me": "7"}, {"me": "s1"}]),
+        json!([{"me":base_id("User",42)}, {"me":base_id("User",7)}, {"me":base_id("Svc","s1")}]),
     );
 }
 
@@ -230,14 +237,18 @@ fn a_defined_set_read_on_its_population_is_the_fact_where_it_belongs() {
     rows(
         r#"
 local out=Deal:with_namespace(O)
-out.id=deal.id
+out.identifier=deal.id.key[1]
 out.has_aid=deal.aid:defined()
 return out
 "#,
         json!([
-            {"id": 1, "has_aid": 1}, {"id": 2, "has_aid": 2}, {"id": 3, "has_aid": 3},
-            {"id": 4, "has_aid": 4}, {"id": 5, "has_aid": 5}, {"id": 6, "has_aid": null},
-            {"id": 7, "has_aid": 7}
+            {"identifier":1, "has_aid":base_id("Deal",1)},
+            {"identifier":2, "has_aid":base_id("Deal",2)},
+            {"identifier":3, "has_aid":base_id("Deal",3)},
+            {"identifier":4, "has_aid":base_id("Deal",4)},
+            {"identifier":5, "has_aid":base_id("Deal",5)},
+            {"identifier":6, "has_aid":null},
+            {"identifier":7, "has_aid":base_id("Deal",7)}
         ]),
     );
 }

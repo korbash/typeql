@@ -79,7 +79,7 @@ bin/typeql sql project.lua
 local shop = tq.namespace("shop")
 tq.set_default_namespace(shop)
 tq.use(shop)
-shop.Item = tq.dimension()
+shop.Item = tq.dimension{key = tq.Integer}
 shop.Item:declare("label", tq.String)
 return shop.Item
 ```

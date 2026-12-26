@@ -4,7 +4,7 @@
     "oracle": "manual",
     "columns": [
       {
-        "name": "id",
+        "name": "identifier",
         "nullable": false,
         "type": "Integer"
       },
@@ -49,7 +49,7 @@
       ]
     ],
     "metrics": {
-      "reads": {"inline:975bc0449e3f":2,"inline:d1dc53988ad7":1},
+      "reads": {"inline:975bc0449e3f":2,"inline:d6db39525caf":1},
       "joins": 3,
       "grouping_sets": 0,
       "aggregations": 1,
@@ -60,13 +60,13 @@
     "status": "ok",
     "oracle": "manual",
     "columns": [
-      {"name":"id","nullable":false,"type":"Integer"},
+      {"name":"identifier","nullable":false,"type":"Integer"},
       {"name":"k","nullable":true,"type":"Integer"}
     ],
     "rows": [[1,1],[2,1],[3,3],[4,1],[5,3],[6,1],[7,3],[8,1]],
     "metrics": {
       "joins": 3,
-      "reads": {"inline:975bc0449e3f":2,"inline:cdb05686cdd3":1},
+      "reads": {"inline:975bc0449e3f":2,"inline:3b703e0c248f":1},
       "grouping_sets": 0
     }
   },
@@ -77,7 +77,7 @@
       {
         "name": "a",
         "nullable": true,
-        "type": "Integer"
+        "type": "String"
       },
       {
         "name": "b",
@@ -86,33 +86,33 @@
       },
       {
         "name": "n",
-        "nullable": true,
+        "nullable": false,
         "type": "Integer"
       }
     ],
     "rows": [
       [
-        1,
+        "{\"type\":{\"@base\":[\"s\",\"Person\"]},\"key\":[1]}",
         1,
         1
       ],
       [
+        "{\"type\":{\"@base\":[\"s\",\"Person\"]},\"key\":[2]}",
+        1,
+        1
+      ],
+      [
+        "{\"type\":{\"@base\":[\"s\",\"Q\"]},\"key\":[2]}",
+        1,
+        1
+      ],
+      [
+        "{\"type\":{\"@base\":[\"s\",\"Person\"]},\"key\":[3]}",
         2,
-        1,
         1
       ],
       [
-        2,
-        1,
-        1
-      ],
-      [
-        3,
-        2,
-        1
-      ],
-      [
-        4,
+        "{\"type\":{\"@base\":[\"s\",\"Q\"]},\"key\":[4]}",
         8,
         1
       ],
@@ -146,11 +146,11 @@
     "columns": [
       {
         "name": "e",
-        "nullable": true,
+        "nullable": false,
         "type": "Bool"
       },
       {
-        "name": "id",
+        "name": "identifier",
         "nullable": false,
         "type": "Integer"
       },
@@ -203,7 +203,7 @@
       ]
     ],
     "metrics": {
-      "reads": {"inline:975bc0449e3f":2,"inline:d1dc53988ad7":1},
+      "reads": {"inline:975bc0449e3f":2,"inline:d6db39525caf":1},
       "joins": 2,
       "grouping_sets": 0,
       "aggregations": 0,
@@ -215,7 +215,7 @@
     "oracle": "manual",
     "columns": [
       {
-        "name": "id",
+        "name": "identifier",
         "nullable": false,
         "type": "Integer"
       },
@@ -260,7 +260,7 @@
       ]
     ],
     "metrics": {
-      "reads": {"inline:975bc0449e3f":2,"inline:d1dc53988ad7":1},
+      "reads": {"inline:975bc0449e3f":2,"inline:d6db39525caf":1},
       "joins": 3,
       "grouping_sets": 0,
       "aggregations": 1,

@@ -137,6 +137,18 @@ fn branches(query: &Query) -> Vec<&Select> {
     }
 }
 
+fn lateral_names(select: &Select) -> HashSet<String> {
+    let mut referenced = HashSet::new();
+    select.clone().expressions_mut(|value| {
+        value.visit_columns(&mut |column| {
+            if column.relation.is_empty() {
+                referenced.insert(column.name.clone());
+            }
+        })
+    });
+    referenced
+}
+
 /// The relations a select reads by alias: the CTE, or `None` for a table
 /// or a flattened value whose columns are not all known.
 fn inputs(select: &Select) -> HashMap<String, Option<String>> {
@@ -258,6 +270,17 @@ fn column_names(ctes: &[(String, Query)], output: &Query) -> HashMap<String, Has
     for (name, query) in ctes.iter().rev() {
         suggest(Some(name), query, &mut suggested);
     }
+    // The final SELECT has fixed public names. Its lateral references are
+    // unqualified, so a newly readable input name must not shadow them.
+    let mut reserved = HashMap::<String, HashSet<String>>::new();
+    for select in branches(output) {
+        let aliases = lateral_names(select);
+        if !aliases.is_empty() {
+            for input in inputs(select).into_values().flatten() {
+                reserved.entry(input).or_default().extend(aliases.iter().map(|name| name.to_lowercase()));
+            }
+        }
+    }
     // CTEs whose columns a reader takes all at once keep their names.
     let mut starred = HashSet::new();
     for query in ctes.iter().map(|(_, query)| query).chain([output]) {
@@ -292,21 +315,13 @@ fn column_names(ctes: &[(String, Query)], output: &Query) -> HashMap<String, Has
         let mut input_names = HashSet::new();
         let mut opaque = false;
         for select in branches(query) {
-            let mut select = select.clone();
-            let mut referenced = HashSet::new();
-            select.expressions_mut(|value| {
-                value.visit_columns(&mut |column| {
-                    if column.relation.is_empty() {
-                        referenced.insert(column.name.clone());
-                    }
-                })
-            });
+            let referenced = lateral_names(select);
             for (position, item) in select.projection.iter().enumerate() {
                 if item.output_name().is_some_and(|name| referenced.contains(name)) {
                     lateral_positions.insert(position);
                 }
             }
-            for (_, input) in inputs(&select) {
+            for (_, input) in inputs(select) {
                 match input.and_then(|input| display.get(&input)) {
                     Some(names) => input_names.extend(names.values().map(|name| name.to_lowercase())),
                     None => opaque = true,
@@ -315,7 +330,7 @@ fn column_names(ctes: &[(String, Query)], output: &Query) -> HashMap<String, Has
         }
         let Some(head) = branches(query).first().map(|head| (*head).clone()) else { continue };
         let head_inputs = inputs(&head);
-        let mut taken = HashSet::new();
+        let mut taken = reserved.remove(name).unwrap_or_default();
         let mut names = HashMap::new();
         // Names kept as they are go first.
         for (position, internal) in heads.iter().enumerate() {
@@ -458,6 +473,7 @@ fn relation_aliases(query: &Query, tables: &HashMap<String, String>) -> Query {
                 JoinClause::Cross(from)
                 | JoinClause::Role(from)
                 | JoinClause::Equal { target: from, .. }
+                | JoinClause::Full { target: from, .. }
                 | JoinClause::Temporal { target: from, .. }
                 | JoinClause::On { target: from, .. } => rename(from),
             }
@@ -474,8 +490,8 @@ fn relation_aliases(query: &Query, tables: &HashMap<String, String>) -> Query {
 
 /// A select whose projection starts with every output of its input CTE,
 /// in order and under the same names, reads them as `p.*`. Only over a CTE
-/// (a physical table's columns are not fully known), never in a grouped or
-/// distinct select, and only when no later item repeats one of the names.
+/// (a physical table's columns are not fully known), never in a grouped
+/// select, and only when no later item repeats one of the names.
 /// The last step before printing: it changes the text, not a column.
 pub(super) fn star_projections(ctes: Vec<(String, Query)>, output: Query) -> (Vec<(String, Query)>, Query) {
     let outputs = ctes
@@ -487,8 +503,7 @@ pub(super) fn star_projections(ctes: Vec<(String, Query)>, output: Query) -> (Ve
         .collect::<HashMap<_, _>>();
     let starred = |query: &Query| {
         query.rewrite_selects(&mut |mut select| {
-            let grouped = select.distinct
-                || select.clauses.iter().any(|clause| {
+            let grouped = select.clauses.iter().any(|clause| {
                     matches!(clause, Clause::Group(_) | Clause::GroupingSets { .. })
                 })
                 || select.projection.iter().any(Sql::contains_group_aggregate);

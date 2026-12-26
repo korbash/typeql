@@ -155,7 +155,7 @@ impl Evaluator {
                     return Err("filter requires one predicate".into());
                 };
                 let (key, predicate, domain) = if let Some(index) = argument.input() {
-                    let predicate = inputs.get(index).ok_or("filter lost its predicate")?;
+                    let predicate = inputs.get(index).ok_or_else(broken("filter lost its predicate"))?;
                     if matches!(predicate.value.r#type, StaticType::Set(_)) {
                         return Err("filter expects a Bool metric; use D:is(S) to test membership in a dimension".into());
                     }
@@ -275,7 +275,7 @@ impl Evaluator {
         let mut operands: Vec<kernel::Input> = Vec::new();
         for (position, argument) in arguments.iter().enumerate() {
             operands.push(if let Some(index) = argument.input() {
-                self.basic_input(inputs.get(index).ok_or("call lost a metric input")?, fetch)?
+                self.basic_input(inputs.get(index).ok_or_else(broken("call lost a metric input"))?, fetch)?
             } else {
                 let expected = kernel::argument_type(
                     &operation,
@@ -349,7 +349,7 @@ impl Evaluator {
                 inputs
                     .iter()
                     .find(|input| input.cell == *id)
-                    .ok_or("call source is not an input")?,
+                    .ok_or_else(broken("call source is not an input"))?,
             )?
             .1
             .domain
@@ -402,7 +402,12 @@ impl Evaluator {
             let target_domain =
                 super::super::domains::Domain::dimension_cell(&input.cell, fetch)?
                     .ok_or("as_type expects a dimension")?;
-            if !target_domain.covers(&super::super::domains::Domain::typed(source.clone()))? {
+            let values = super::super::domains::Domain::values_cell(&receiver.cell, fetch)?
+                .map_or_else(
+                    || super::super::domains::Domain::typed(source.clone()),
+                    |values| values.nonnull(source.clone()),
+                );
+            if !target_domain.covers(&values)? {
                 let name = target.subject_name()?;
                 if target == self.builtins.require("Integer")?
                     && source.subtype(self.builtins.require("Number")?)?

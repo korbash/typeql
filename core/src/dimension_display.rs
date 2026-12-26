@@ -16,8 +16,6 @@ use crate::{
     CoreError,
 };
 use serde::{Deserialize, Serialize};
-mod formulas;
-pub(crate) use formulas::{DisplayFormula, DisplayFormulas};
 type Result<T> = std::result::Result<T, CoreError>;
 
 #[derive(Deserialize, Serialize)]
@@ -121,9 +119,16 @@ fn resolve_target(
                 ..Default::default()
             }]);
             let selected = select(store, &root, &scope)?;
-            let mut members = selected.members(store, Some(path), crate::AmbiguityContext::DimensionDisplay);
-            let member = members.next().transpose()?.ok_or("Метрика недоступна на области объявления")?;
-            if member.cell != &candidate.cell || members.next().is_some() {
+            let mut members =
+                selected.members(store, Some(path), crate::AmbiguityContext::DimensionDisplay);
+            let member = members
+                .next()
+                .transpose()?
+                .ok_or("Метрика недоступна на области объявления")?;
+            if !member.parts.is_empty()
+                || member.cell != &candidate.cell
+                || members.next().is_some()
+            {
                 return Err("Не удалось однозначно выбрать объявленную метрику".into());
             }
             Ok((root, scope, None))
@@ -157,15 +162,24 @@ fn resolve_returned(
     }
     if scope.namespace.is_none() {
         if let Some(view) = &returned.view {
-            scope.namespace = view.namespace.public().map(str::to_owned);
+            scope.namespace = Some(view.namespace.as_str().to_owned());
             scope.views = Some(view.views.clone());
         }
     }
     Ok(match &returned.input {
         CellInput::Name(key) => {
             let Some(name) = store.cell_get_name(key)? else {
+                // A returned `ns.NAME` is read here, when the view is shown:
+                // the file builds no formula that would read it earlier.
+                let message = match key {
+                    crate::storage::CellNameKey::Object { .. } => {
+                        format!("no namespace export {key}")
+                    }
+                    _ => crate::ReadFailure::MISSING_RETURNED_NAME.into(),
+                };
                 return Err(CoreError::Read(crate::ReadFailure::MissingReturnedName {
                     location: returned.location(),
+                    message,
                 }));
             };
             name.cell
@@ -252,10 +266,10 @@ pub(crate) fn check_returned(
     let mut scope = DisplayScope::default();
     let root = match resolve_returned(store, returned, &mut scope) {
         Ok(root) => root,
-        Err(CoreError::Read(crate::ReadFailure::MissingReturnedName { location })) => {
+        Err(CoreError::Read(crate::ReadFailure::MissingReturnedName { location, message })) => {
             return Ok(Some(crate::CellDiagnostic {
                 site: crate::storage::DiagnosticSite::from(location),
-                message: crate::ReadFailure::MISSING_RETURNED_NAME.into(),
+                message,
             }));
         }
         Err(error) => return Err(error),
@@ -281,8 +295,8 @@ pub(crate) fn check_returned(
             .flatten()
             .map(|(_, entry)| entry)
         {
-            for best in &entry.best {
-                let (_, metric) = &selection.candidates[best.id - 1];
+            for id in entry.best.iter().flat_map(|best| best.ids()) {
+                let (_, metric) = &selection.candidates[id - 1];
                 if matches!(store.require_result(metric)?.value, OwnedValue::Error(_)) {
                     if has_origin(metric)? {
                         reported_failure = true;
@@ -304,9 +318,12 @@ pub(crate) fn check_returned(
             // messages at different declarations are independent causes.
             let selection = select(store, &root, &scope)?;
             let mut location = place;
-            for (name, entry) in selection.response.entries().into_iter().flatten() {
-                if let [best] = entry.best.as_slice() {
-                    let (key, cell) = &selection.candidates[best.id - 1];
+            'members: for (name, entry) in selection.response.entries().into_iter().flatten() {
+                let [best] = entry.best.as_slice() else {
+                    continue;
+                };
+                for id in best.ids() {
+                    let (key, cell) = &selection.candidates[id - 1];
                     if matches!(store.require_result(cell)?.value, OwnedValue::Error(ref error) if error == &cause)
                     {
                         if let Some(place) = crate::read_model::selection_binding(
@@ -320,7 +337,7 @@ pub(crate) fn check_returned(
                         {
                             location = place;
                         }
-                        break;
+                        break 'members;
                     }
                 }
             }
@@ -425,14 +442,6 @@ fn compile_projection(
             definition: place.clone(),
             location: returned_location.unwrap_or(place),
         });
-    let formulas = DisplayFormulas::prepare(
-        store,
-        plans,
-        &display.dimension.cell,
-        &columns,
-        display.scope.path.as_deref(),
-        &mut display.local,
-    );
     let query = crate::sql::planner::compile(
         store,
         plans,
@@ -445,7 +454,6 @@ fn compile_projection(
             population_place: population_place.as_ref(),
             diagnostic_path: display.scope.path.as_deref(),
         },
-        formulas,
         std::mem::take(&mut display.local),
     )?;
     Ok(CompiledProjection {
@@ -484,7 +492,7 @@ pub(crate) fn project(
         crate::AmbiguityContext::DimensionDisplay,
     ) {
         let member = member?;
-        let application = CellFormula::application(*cell, *member.cell);
+        let application = member.application(*cell);
         let (id, application) =
             plans.projection_cell(store, &mut evaluator, &mut local, application)?;
         let selected = &application.result;
@@ -497,16 +505,23 @@ pub(crate) fn project(
             return Err("display column has no metric plan".into());
         };
         let result = presentation.with_definitions(&metric_type.result)?;
+        // A combined read has no single declaration address to navigate to.
+        // Use its application identity, never an arbitrary branch as owner.
+        let (key, selected) = if member.parts.is_empty() {
+            (member.key, member.cell)
+        } else {
+            (None, &id)
+        };
         columns.push(ProjectedColumn {
             name: member.name.into(),
-            cell: *member.cell,
+            cell: *selected,
             r#type: result,
             nullable: metric_plan.properties.nullable,
             applicability: member.applicability,
             binding: crate::read_model::selection_binding(
                 store,
-                member.key,
-                member.cell,
+                key,
+                selected,
                 member.name,
                 scope.path.as_deref(),
             )?,
@@ -520,38 +535,52 @@ pub(crate) fn project(
         });
     }
     if columns.is_empty() {
-        let domain = store
-            .cell_dimension_domain(cell)?
-            .ok_or("missing display domain")?;
-        if (domain.is_image() && !dtype.has_product_type())
-            || store.cell_display_value(&domain)?.is_some()
-            || store.cell_display_value_for_type(dtype)?.is_some()
-        {
-            columns.push(ProjectedColumn {
-                name: "_value".into(),
-                cell: *cell,
-                r#type: presentation.with_definitions(dtype)?,
-                nullable: false,
-                applicability: Applicability::Full,
-                binding: BindingView {
-                    cell: cell.to_string(),
-                    namespace: String::new(),
-                    domain: None,
-                    exported_name: "_value".into(),
-                    effective_name: "_value".into(),
-                    imported_in: None,
-                    definition: None,
-                    description: None,
+        // Use the ordinary identity operation, including its type and plan
+        // cache entry. An image of IDs already carries the requested value.
+        let ready = dtype
+            .product_layout(&Type::builtin(crate::semantic_plan::identity::BuiltinKind::Null))?
+            .is_some_and(|fields| crate::semantic_plan::identity::is_system_id(&fields));
+        let (application, result, expression) = if ready {
+            (None, dtype.clone(), Expr::Input(*cell))
+        } else {
+            let formula = CellFormula {
+                operation: Operation::Call {
+                    method: crate::operations::Method::Id,
+                    arguments: vec![],
                 },
-                expression: Expr::Input(*cell),
-                application: None,
-                value: if reference_type(dtype) {
-                    ColumnType::Reference(dtype.clone())
-                } else {
-                    ColumnType::Scalar(dtype.clone())
-                },
-            });
-        }
+                inputs: vec![CellInput::Cell(*cell)],
+            };
+            let (id, value) = plans.projection_cell(store, &mut evaluator, &mut local, formula)?;
+            if let OwnedValue::Error(cause) = &value.result.value {
+                return Err(CoreError::Semantic(cause.clone()));
+            }
+            let (OwnedValue::Metric(plan), StaticType::Metric(metric)) =
+                (&value.result.value, &value.result.r#type)
+            else {
+                return Err("system ID has no metric plan".into());
+            };
+            (Some(id), metric.result.clone(), plan.expression.clone())
+        };
+        columns.push(ProjectedColumn {
+            name: "id".into(),
+            cell: *cell,
+            r#type: presentation.with_definitions(&result)?,
+            nullable: false,
+            applicability: Applicability::Full,
+            binding: BindingView {
+                cell: cell.to_string(),
+                namespace: String::new(),
+                domain: None,
+                exported_name: "id".into(),
+                effective_name: "id".into(),
+                imported_in: None,
+                definition: None,
+                description: None,
+            },
+            expression,
+            application,
+            value: ColumnType::Reference(result),
+        });
     }
     Ok(Projection {
         version: 1,
@@ -571,7 +600,7 @@ pub(crate) fn project(
 fn reference_type(dtype: &Type) -> bool {
     use crate::semantic_plan::identity::BaseIdentity;
     match dtype {
-        Type::Base(BaseIdentity::Declared(_)) | Type::OpaqueSubset { .. } => true,
+        Type::Base(BaseIdentity::Declared(_)) | Type::OpaqueSubset(_) => true,
         Type::Set(node) => match node.as_ref() {
             crate::sets::Node::Product { .. } => true,
             crate::sets::Node::Union { parts } | crate::sets::Node::Intersection { parts } => {

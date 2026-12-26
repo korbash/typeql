@@ -65,14 +65,15 @@ local function catalog_queries(group, expected)
   return {tables={},queries=queries}
 end
 
-local human = {id='human',kind=null}
-local shared = {id='shared',kind=null}
-local interactive = {id='shared',kind='interactive'}
-local service = {id='service',kind=null}
-local bot = {id='bot',kind='worker'}
-local robot = {id='robot',kind='worker'}
-local historical = {id='historical',kind='worker'}
-local user_key, bot_key = 'user', 'bot'
+local human = {identifier='human',kind=null}
+local shared = {identifier='shared',kind=null}
+local interactive = {identifier='shared',kind='interactive'}
+local service = {identifier='service',kind=null}
+local bot = {identifier='bot',kind='worker'}
+local robot = {identifier='robot',kind='worker'}
+local historical = {identifier='historical',kind='worker'}
+local user_key = '{"type":{"@base":["sql.nominal_identity.schema","User"]},"key":["shared"]}'
+local bot_key = '{"type":{"@base":["sql.nominal_identity.schema","Bot"]},"key":["shared"]}'
 local function actor_cube_row(buyer, seller, level, total)
   return {
     buyer=buyer and 'shared' or 'all', seller=seller and 'shared' or 'all',
@@ -302,8 +303,8 @@ local function inverse_keys()
     },
     queries={
       {selector='sql.inverse_keys.queries.orders', view='sql.inverse_keys.orders', expected={
-        {id='o1', label='One', nid='p1'}, {id='o2', label='Arch', nid='a1'},
-        {id='o3', label=null, nid=null}, {id='o4', label=null, nid=null}, {id='o5', label=null, nid=null},
+        {identifier='o1', label='One', nid='p1'}, {identifier='o2', label='Arch', nid='a1'},
+        {identifier='o3', label=null, nid=null}, {identifier='o4', label=null, nid=null}, {identifier='o5', label=null, nid=null},
       }},
       {selector='sql.inverse_keys.queries.parties', view='sql.inverse_keys.parties', expected={
         {src='p', nid='p1', label='One'}, {src='a', nid='a1', label='Arch'}, {src='a', nid='a2', label=null},
@@ -327,10 +328,10 @@ local function image_projection_inverse()
     queries={{
       selector='sql.image_projection_inverse.Event', view='sql.image_projection_inverse.output',
       expected={
-        {id=1, exists=true, project='first', token='y', has_token=true, reversed_project='first', extended_exists=true},
-        {id=2, exists=true, project='second', token=null, has_token=false, reversed_project='second', extended_exists=false},
-        {id=3, exists=false, project=null, token=null, has_token=null, reversed_project=null, extended_exists=false},
-        {id=4, exists=true, project=null, token=null, has_token=false, reversed_project=null, extended_exists=true},
+        {identifier=1, exists=true, project='first', token='y', has_token=true, reversed_project='first', extended_exists=true},
+        {identifier=2, exists=true, project='second', token=null, has_token=false, reversed_project='second', extended_exists=false},
+        {identifier=3, exists=false, project=null, token=null, has_token=null, reversed_project=null, extended_exists=false},
+        {identifier=4, exists=true, project=null, token=null, has_token=false, reversed_project=null, extended_exists=true},
       },
     }},
   }
@@ -374,14 +375,14 @@ local function row_keys()
         {day='2026-01-02', country='FR', revenue=5},
         {day='2026-01-03', country='JP', revenue=7},
       }),
-      seed('row_events', {'source', 'native_id', 'units'}, {
-        {source='a', native_id='x', units=1}, {source='a', native_id=null, units=2},
-        {source='b', native_id=null, units=3},
+      seed('row_events', {'entry_key', 'source', 'native_id', 'units'}, {
+        {entry_key=1, source='a', native_id='x', units=1}, {entry_key=2, source='a', native_id=null, units=2},
+        {entry_key=3, source='b', native_id=null, units=3},
       }),
     },
     queries={
       {selector='sql.row_keys.queries.deals', view='sql.row_keys.deals', expected={
-        {id=1, amount=10, buyer='Ann'}, {id=2, amount=20, buyer=null}, {id=3, amount=5, buyer=null},
+        {identifier=1, amount=10, buyer='Ann'}, {identifier=2, amount=20, buyer=null}, {identifier=3, amount=5, buyer=null},
       }, shape=shape(4000)},
       {selector='sql.row_keys.queries.daily', view='sql.row_keys.daily', expected={
         {day='2026-01-01', country='DE', revenue=30}, {day='2026-01-02', country='FR', revenue=5},
@@ -402,8 +403,8 @@ return {
     calendar_gap={
       tables={sample.tables[1],sample.tables[2],{database=readings.database,name=readings.name,fields=readings.fields,rows=gap_rows}},
       queries={{selector='sql.sample.previous_calendar_day',expected={
-        {id=1,previous=null},{id=1,previous=null},{id=2,previous=20},{id=3,previous=null},
-        {id=4,previous=null},{id=5,previous=null},{id=6,previous=null},
+        {identifier=1,previous=null},{identifier=1,previous=null},{identifier=2,previous=20},{identifier=3,previous=null},
+        {identifier=4,previous=null},{identifier=5,previous=null},{identifier=6,previous=null},
       }}},
     },
     constants=require('spec.constants_sql_fixtures'),
@@ -417,21 +418,21 @@ return {
       queries={
         {selector='sql.nominal_identity.actors',expected={{kind=null},{kind='interactive'}}},
         {selector='sql.nominal_identity.actor_values',expected={
-          {id='shared',kind=null},{id='shared',kind='interactive'},
+          {identifier='shared',kind=null},{identifier='shared',kind='interactive'},
         }},
-        {selector='sql.nominal_identity.projected',expected={{id='shared',kind='interactive'}}},
+        {selector='sql.nominal_identity.projected',expected={{identifier='shared',kind='interactive'}}},
         {selector='sql.nominal_identity.references',expected={
-          {id=6,actor='shared',kind=null,comment=null,is_bot=false,has_actor=true},
-          {id=7,actor='shared',kind='interactive',comment='Requests',is_bot=true,has_actor=true},
-          {id=8,actor=null,kind=null,comment=null,is_bot=false,has_actor=false},
+          {identifier=6,actor=user_key,kind=null,comment=null,is_bot=false,has_actor=true},
+          {identifier=7,actor=bot_key,kind='interactive',comment='Requests',is_bot=true,has_actor=true},
+          {identifier=8,actor=null,kind=null,comment=null,is_bot=false,has_actor=false},
         }},
         {selector='sql.nominal_identity.grouped',expected={
-          {id='shared',total=1,kind=null}, {id='shared',total=1,kind='interactive'},
+          {identifier=user_key,total=1,kind=null}, {identifier=bot_key,total=1,kind='interactive'},
         }},
         {selector='sql.nominal_identity.group_lookup',expected={
-          {id=6,total=1},{id=7,total=1},{id=8,total=null},
+          {identifier=6,total=1},{identifier=7,total=1},{identifier=8,total=null},
         }},
-        {selector='sql.nominal_identity.alias_group',expected={{id='shared',total=2}}},
+        {selector='sql.nominal_identity.alias_group',expected={{identifier=user_key,total=2}}},
         {selector='sql.nominal_identity.actor_cube',expected={
           actor_cube_row(user_key,user_key,'buyer,seller',1),
           actor_cube_row(bot_key,bot_key,'buyer,seller',1),
@@ -444,29 +445,29 @@ return {
           structure={['function:ARRAY_CONSTRUCT']=0,['function:TO_VARIANT']=0},
         }},
         {selector='sql.nominal_identity.ranked_actors',expected={
-          {id=6,actor=null,kind=null},{id=7,actor='shared',kind='interactive'},{id=8,actor=null,kind=null},
+          {identifier=6,actor=null,kind=null},{identifier=7,actor=bot_key,kind='interactive'},{identifier=8,actor=null,kind=null},
         }},
         -- Deal 8 has no actor: a null partition key gives a null position.
         {selector='sql.nominal_identity.actor_positions',expected={
-          {id=6,position=1},{id=7,position=1},{id=8,position=null},
+          {identifier=6,position=1},{identifier=7,position=1},{identifier=8,position=null},
         }},
         {selector='sql.nominal_identity.compare_references',expected={
-          {id=1,same=false,different=true,is_user=true},
-          {id=2,same=false,different=true,is_user=false},
-          {id=3,same=false,different=true,is_user=true},
-          {id=4,same=null,different=null,is_user=null},
-          {id=5,same=null,different=null,is_user=null},
+          {identifier=1,same=false,different=true,is_user=true},
+          {identifier=2,same=false,different=true,is_user=false},
+          {identifier=3,same=false,different=true,is_user=true},
+          {identifier=4,same=null,different=null,is_user=null},
+          {identifier=5,same=null,different=null,is_user=null},
         }},
         {selector='sql.nominal_identity.lag_references',expected={
-          {id=1,previous=null,previous_is_bot=false},
-          {id=2,previous='shared',previous_is_bot=false},
-          {id=3,previous='shared',previous_is_bot=true},
-          {id=4,previous='shared',previous_is_bot=false},
-          {id=5,previous=null,previous_is_bot=false},
+          {identifier=1,previous=null,previous_is_bot=false},
+          {identifier=2,previous=user_key,previous_is_bot=false},
+          {identifier=3,previous=bot_key,previous_is_bot=true},
+          {identifier=4,previous=user_key,previous_is_bot=false},
+          {identifier=5,previous=null,previous_is_bot=false},
         }},
         {selector='sql.nominal_identity.uniq_references',expected={{value=2}}},
         {selector='sql.nominal_identity.visitor_counts',expected={
-          {id='shared',kind=null,visits=2},{id='shared',kind='interactive',visits=1},
+          {identifier=user_key,kind=null,visits=2},{identifier=bot_key,kind='interactive',visits=1},
         }},
       },
     },
@@ -484,28 +485,28 @@ return {
       actors={human,shared,bot,interactive},
       nested={human,shared,bot,interactive,service},
       filtered={bot,interactive},
-      references={{id=1,kind=null},{id=2,kind='worker'},{id=3,kind=null},{id=4,kind=null}},
+      references={{identifier=1,kind=null},{identifier=2,kind='worker'},{identifier=3,kind=null},{identifier=4,kind=null}},
       reference_details={
-        {id=1,name=null,comment=null},{id=2,name='Worker',comment='Runs background jobs'},
-        {id=3,name=null,comment=null},{id=4,name=null,comment=null},
+        {identifier=1,name=null,comment=null},{identifier=2,name='Worker',comment='Runs background jobs'},
+        {identifier=3,name=null,comment=null},{identifier=4,name=null,comment=null},
       },
-      actor_names={{id='human',name=null},{id='shared',name=null},{id='bot',name='Worker'},{id='shared',name='Interactive'}},
+      actor_names={{identifier='human',name=null},{identifier='shared',name=null},{identifier='bot',name='Worker'},{identifier='shared',name='Interactive'}},
     }),
     finite_actors=catalog_queries('finite_actors', {
       bots={robot,interactive,historical},
       actors={human,shared,robot,interactive,historical},
       nested={human,shared,robot,interactive,historical,service},
       references={
-        {id=1,kind=null,comment=null},{id=2,kind='worker',comment='Work'},{id=3,kind=null,comment=null},
-        {id=4,kind=null,comment=null},{id=5,kind='worker',comment='Old work'},
-        {id=6,kind=null,comment=null},{id=7,kind='interactive',comment='Requests'},
+        {identifier=1,kind=null,comment=null},{identifier=2,kind='worker',comment='Work'},{identifier=3,kind=null,comment=null},
+        {identifier=4,kind=null,comment=null},{identifier=5,kind='worker',comment='Old work'},
+        {identifier=6,kind=null,comment=null},{identifier=7,kind='interactive',comment='Requests'},
       },
       projected={{kind='worker'},{kind='interactive'},{kind='worker'}},
       reference_flags={
-        {id=1,is_bot=false},{id=2,is_bot=true},{id=3,is_bot=null},{id=4,is_bot=false},
-        {id=5,is_bot=true},{id=6,is_bot=false},{id=7,is_bot=true},
+        {identifier=1,is_bot=false},{identifier=2,is_bot=true},{identifier=3,is_bot=null},{identifier=4,is_bot=false},
+        {identifier=5,is_bot=true},{identifier=6,is_bot=false},{identifier=7,is_bot=true},
       },
-      bot_flags={{id='robot',is_bot=true},{id='shared',is_bot=true},{id='historical',is_bot=true}},
+      bot_flags={{identifier='robot',is_bot=true},{identifier='shared',is_bot=true},{identifier='historical',is_bot=true}},
       other={service,robot,interactive,historical},
     }),
     set_union=require('spec.set_union_sql_fixtures'),

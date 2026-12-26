@@ -35,7 +35,7 @@ local J1, J2, J3, D0 = day("2026-01-01"), day("2026-01-02"), day("2026-01-03"), 
 n[1] = p.y:eq(p.x)
 n[2] = P:case{{p.b, q2}}:max{by = p.g}:at(p.g)
 n[3] = p.y:gt(0)
-n[4] = p.y:lag{order_by = p.id}
+n[4] = p.y:lag{order_by = p.id.key[1]}
 n[5] = (n[4] + p.x)
 n[6] = P:case{{n[3], q}}:max{by = p.g}:at(p.g)
 n[7] = q:coalesce(q, D0)
@@ -44,7 +44,7 @@ n[9] = n[6]:coalesce(n[7], D0)
 n[10] = n[1]:choose(n[4], p.y)
 n[11] = n[9]:coalesce(n[9], D0)
 n[12] = p.y:sum{by = p.g}:at(p.g)
-n[13] = n[12]:lag{order_by = p.id}
+n[13] = n[12]:lag{order_by = p.id.key[1]}
 n[14] = P:case{{n[8], p.e}, {p.c, n[8]}}
 n[15] = n[14]:and_(n[1])
 n[16] = p.e:choose(n[3], p.c)

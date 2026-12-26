@@ -1,4 +1,4 @@
--- Review O, F1: a display formula reads a window on facts of another
+-- Review O, F1: an explicit metric reads a window on facts of another
 -- partition than the filtered rows.
 local s = tq.namespace("s")
 local dwh = tq.namespace("dwh")
@@ -14,10 +14,9 @@ local Deal, d = base("Deal", tq.Integer, {g = tq.Integer | nil, h = tq.Integer, 
 d.rg = d.at:row_number{partition_by = d.g, order_by = d.at}
 d.rh = d.at:row_number{partition_by = d.h, order_by = d.at}
 d.r = d.at:row_number{partition_by = d.g, order_by = d.at}
-Deal._value = d.r
 O.Rows = Deal:filter(d.g:eq(1))
 local out = O.Rows:with_namespace(O)
-out.id = d.id
+out.identifier = d.id.key[1]
 out.r = d.r
-out.other = d.id:inverse(d.h + 2)
+out.other = d.id.key[1]:inverse(d.h + 2):with_namespace(s).r
 return out

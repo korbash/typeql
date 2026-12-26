@@ -57,7 +57,7 @@ n[22] = n[19]:gt(-2)
 n[23] = P:case{{n[9], n[19]}, default = n[19]}
 n[24] = P:case{{n[18], n[16]}, default = n[23]}
 n[25] = (n[24] + 2)
-n[26] = n[15]:lag{order_by = p.id}
+n[26] = n[15]:lag{order_by = p.id.key[1]}
 n[27] = q:coalesce(n[21], D0)
 n[28] = (n[25] + 3)
 n[29] = P:case{{n[18], p.x}, default = n[15]}

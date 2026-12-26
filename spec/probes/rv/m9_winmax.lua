@@ -12,7 +12,7 @@ local P, p = base("W", tq.Integer, {d = tq.String, ok = tq.Bool, g = tq.Integer}
 })
 local d = p.d:to_date()
 local out = P:with_namespace(tq.file_namespace("output"))
-out.id = p.id
+out.identifier = p.id.key[1]
 out.w = p.ok:choose(d:max{partition_by = p.g}, nil)
 out.x = p.ok:choose(d, nil)
 return out

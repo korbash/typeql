@@ -39,12 +39,12 @@ local P, p = base("P", tq.Integer, {k = tq.Integer | nil, t = tq.Bool, v = tq.In
   {ID = 32, K = 1, T = false, V = 320, D1 = "bad", D2 = "bad", D3 = "bad", D4 = "bad"}})
 local Cal, cal = base("Cal", tq.Day, {name = tq.String, n = tq.String | nil}, {{ID = tq.value(tq.Day, "2026-01-01"), NAME = "jan1", N = "1"}, {ID = tq.value(tq.Day, "2026-01-02"), NAME = "jan2", N = "2"}, {ID = tq.value(tq.Day, "2026-01-03"), NAME = "jan3", N = "3"}, {ID = tq.value(tq.Day, "2026-01-04"), NAME = "jan4"}})
 local O = tq.file_namespace("output")
-local function cn(k) return cal.id:inverse(k):with_namespace(s) end
+local function cn(k) return cal.id.key[1]:inverse(k):with_namespace(s) end
 local fx = P:case{{p.t, cn(p.d1:to_date()).name}}:eq("jan1"):or_(P:case{{p.t, cn(p.d2:to_date()).name}}:eq("jan1")):or_(P:case{{p.t, cn(p.d3:to_date()).name}}:eq("jan1")):or_(P:case{{p.t, cn(p.d4:to_date()).name}}:eq("jan1"))
 s.V = P:filter(fx)
 local v = s.V:with_namespace(s)
 local out = s.V:with_namespace(O)
-out.id = v.id
+out.identifier = v.id.key[1]
 out.y0 = s.V:case{{cn(v.d1:to_date()).name:eq("jan1"), cn(v.d4:to_date()).name}}
 out.y1 = s.V:case{{cn(v.d2:to_date()).name:eq("jan1"), cn(v.d1:to_date()).name}}
 out.y2 = s.V:case{{cn(v.d3:to_date()).name:eq("jan1"), cn(v.d2:to_date()).name}}

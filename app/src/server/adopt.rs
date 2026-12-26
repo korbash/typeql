@@ -115,7 +115,7 @@ fn lock(path: &Path) -> Result<Connection> {
         .query_row(
             "SELECT NOT EXISTS(SELECT 1 FROM sqlite_schema WHERE
             lower(name) GLOB '_tq_server_*' OR lower(name) GLOB 'tq_server_*'
-            OR lower(name) IN ('_tq_published','_tq_pending_schema'))",
+            OR lower(name)='_tq_published')",
             [],
             |r| r.get(0),
         )

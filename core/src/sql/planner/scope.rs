@@ -27,6 +27,8 @@ pub(super) enum RowChange {
     ClearSubject,
     Domain(Option<crate::semantic_plan::identity::BaseIdentity>),
     Symbolic(String),
+    /// The same row read for a fact found from it, not for its own fact.
+    Reach(Option<crate::semantic_plan::identity::BaseIdentity>),
     RestrictedLookup,
     Scan(RelationRef),
     Assume { predicate: CellId, accepted: bool, premises: Premises },
@@ -50,6 +52,16 @@ impl RowChange {
             }
             Self::Domain(domain) => rows.domain = domain.clone(),
             Self::Symbolic(key) => rows.symbolic_population = Some(key.clone()),
+            Self::Reach(domain) => {
+                *rows = Rows {
+                    origin: rows.origin,
+                    optional: rows.optional,
+                    before_window: rows.before_window,
+                    access: rows.access.clone(),
+                    domain: domain.clone(),
+                    ..Rows::new(rows.relation.clone(), "", Vec::new())
+                };
+            }
             Self::RestrictedLookup => rows.lookup_filter = true,
             Self::Scan(relation) => rows.relation = relation.clone(),
             Self::Assume { premises, .. } => rows.premises = premises.clone(),
@@ -87,7 +99,7 @@ impl std::hash::Hash for RowChange {
                 }
             }
             Self::Stage(stage) => stage.hash(state),
-            Self::Domain(domain) => domain.hash(state),
+            Self::Domain(domain) | Self::Reach(domain) => domain.hash(state),
             Self::Symbolic(key) => key.hash(state),
             Self::Scan(relation) => relation.hash(state),
             Self::Assume { predicate, accepted, .. } => (predicate, accepted).hash(state),
@@ -166,7 +178,7 @@ impl StageInput {
         key: Option<&crate::semantic_plan::Expr>,
     ) -> std::result::Result<Self, crate::CoreError> {
         use crate::semantic_plan::source::{Kind, ResolvedSource};
-        let group = ResolvedSource::new(Kind::Group { input: input.clone(), key: key.cloned() })?;
+        let group = ResolvedSource::new(Kind::Group { input: input.clone(), key: key.cloned(), values: None })?;
         Ok(Self::Group(group.address().to_owned()))
     }
 
@@ -527,6 +539,15 @@ impl Rows {
             .iter()
             .find(|(_, binding)| matches!(binding, Binding::Recovered(_)))
             .map(|(key, _)| key.clone())
+    }
+
+    /// A grouped scalar value cannot be confused with a nominal fact
+    /// that uses the same SQL carrier for its key.
+    pub fn scalar_image(&self, carrier: PhysicalType) -> bool {
+        self.image_stage.is_some()
+            && self.domain.is_none()
+            && carrier != PhysicalType::Variant
+            && self.value_binding() == Some((carrier, false))
     }
 
     /// The fact value of rows whose facts are values (an image).

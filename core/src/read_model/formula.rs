@@ -311,6 +311,30 @@ impl Printer<'_> {
         }
     }
 
+    fn key_suffix(&self, formula: &CellFormula) -> Result<&'static str, CoreError> {
+        let value = self.store.require_result(&formula.id()?)?;
+        let StaticType::Metric(metric) = value.r#type else {return Ok(".id.key")};
+        let null = crate::semantic_plan::Type::builtin(crate::semantic_plan::identity::BuiltinKind::Null);
+        let key = metric.result.without_null(&null)?;
+        Ok(if key.is_unit_carrier() || key.has_product_type() {".id.key"} else {".id.key[1]"})
+    }
+
+    fn history_read(&self, formula:&CellFormula, receiver:&str) -> Result<Option<String>, CoreError> {
+        let Some((_, owner, name))=crate::history::structural_input(formula.id()?, &mut self.store.fetch())? else { return Ok(None) };
+        if name != "id" {
+            return Ok(Some(format!("{receiver}.{name}")));
+        }
+        let source=self.store.require_cell(&owner)?;
+        if matches!(source.formula.operation,Operation::HistoryBatch) {
+            return Ok(Some(format!("{receiver}.batch_id")));
+        }
+        let suffix=self.key_suffix(formula)?;
+        let state=crate::history::domain(owner,&mut self.store.fetch())?.is_some_and(|d|
+            matches!(d.kind,crate::history::Kind::History | crate::history::Kind::Branch(_) | crate::history::Kind::Filtered));
+        let path=if state {".key"} else {""};
+        Ok(Some(format!("{receiver}{path}{suffix}")))
+    }
+
     fn member(
         &mut self,
         f: &CellFormula,
@@ -319,10 +343,17 @@ impl Printer<'_> {
     ) -> Result<Expression, CoreError> {
         let receiver = self.input(f, 0, depth)?.nested(POSTFIX);
         let Some(name) = member.name.as_deref() else {
+            if let Some(text)=self.history_read(f,&receiver)? {return Ok(Expression::atom(text));}
             return Ok(self.elide());
         };
+        if matches!(name, "@key" | "@key[1]" | "@key.whole") {
+            return Ok(Expression::atom(format!("{receiver}{}", self.key_suffix(f)?)));
+        }
         if member.projection {
             return Ok(Expression::atom(format!("{receiver}{}", projection(name))));
+        }
+        if matches!(f.operation, Operation::PiecewiseMember(_)) {
+            return Ok(Expression::atom(format!("{receiver}.{name}")));
         }
         let Some((_, selected)) = subject::member_inputs(f, &mut self.store.fetch())? else {
             return Ok(self.elide());
@@ -428,8 +459,10 @@ impl Printer<'_> {
     ) -> Result<Expression, CoreError> {
         use Operation::*;
         let text = match &f.operation {
-            Formula { .. } | DisplayFormula | LiftLiteral => return self.input(f, 1, depth),
-            Refine(_) | PreparedFields(_) => return self.input(f, 0, depth),
+            Formula { .. } | LiftLiteral => return self.input(f, 1, depth),
+            Refine(_) | PreparedFields(_) | CheckFieldDestination { .. } => {
+                return self.input(f, 0, depth)
+            }
             Dimension { declaration } => self.object(&declaration.namespace, &declaration.name),
             NamedValue { key, .. } => match key.member() {
                 Some((namespace, name)) => self.object(&namespace.to_string(), name),
@@ -451,7 +484,16 @@ impl Printer<'_> {
                 }
             }
             Unit => "tq.unit".into(),
-            Member(member) => return self.member(f, member, depth),
+            Member(member) | PiecewiseMember(member) => return self.member(f, member, depth),
+            HistoryProjection(_) => {
+                let receiver = self.input(f,0,depth)?.nested(POSTFIX);
+                let Some(text)=self.history_read(f,&receiver)? else {return Ok(self.elide())};
+                text
+            }
+            SourceField { key, .. } if key.name == crate::semantic_plan::identity::BASE_KEY_FIELD => {
+                let receiver = self.input(f, 0, depth)?.nested(POSTFIX);
+                format!("{receiver}{}", self.key_suffix(f)?)
+            }
             SourceField { key, .. } => {
                 // A local holding the result of :declare points directly to
                 // the source cell. Its own key identifies the chosen field.
@@ -514,6 +556,13 @@ impl Printer<'_> {
                     "image"
                 };
                 format!("{}:{method}()", self.input(f, 0, depth)?.nested(POSTFIX))
+            }
+            Call { method: Method::Id, .. } => format!("{}.id", self.input(f, 0, depth)?.nested(POSTFIX)),
+            Call { method: Method::IdType, .. } => format!("{}.type", self.input(f, 0, depth)?.nested(POSTFIX)),
+            Call { method: Method::KeyOrEmpty, .. } => format!("{}.id.key",self.input(f,1,depth)?.nested(POSTFIX)),
+            Call { method: Method::KeyTuple, .. } => {
+                let origin = f.inputs.len().checked_sub(1).ok_or("missing key origin")?;
+                format!("{}.id.key", self.input(f,origin,depth)?.nested(POSTFIX))
             }
             Call { method, arguments } => {
                 let receiver = self.input(f, 0, depth)?.nested(POSTFIX);
@@ -695,9 +744,9 @@ mod tests {
         // The printer only needs recipes. No evaluator or source is available.
         let result = Completed::new(Value::Error("fixture".into()), StaticType::Error).unwrap();
         let put = |operation, inputs| {
-            let id = store.cell_put(&CellFormula { operation, inputs }).unwrap();
-            store.cell_complete(&id, &result).unwrap();
-            id
+            store
+                .save_cell(CellFormula { operation, inputs }, result.clone())
+                .unwrap()
         };
         let mut current = put(Operation::Literal("стоимость".into()), vec![]);
         for _ in 0..30 {

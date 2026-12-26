@@ -3,38 +3,38 @@ local w = tq.namespace("w")
 local O = tq.file_namespace("output")
 tq.use(n)
 tq.set_default_namespace(n)
-n.User = tq.dimension()
+n.User = tq.dimension{key = tq.Integer}
 local User = n.User:with_namespace(n)
-User:declare("id", tq.Integer, {inverse = true})
+
 User:declare("country", tq.String | nil)
-n.Deal = tq.dimension()
+n.Deal = tq.dimension{key = tq.Integer}
 local Deal = n.Deal:with_namespace(n)
-Deal:declare("id", tq.Integer, {inverse = true})
+
 Deal:declare("buyer", n.User | nil)
 Deal:declare("amount", tq.Number | nil)
 Deal:declare("day", tq.String)
 Deal:declare("country", tq.String | nil)
 Deal:declare("paid", tq.Bool)
-n.Report = tq.dimension()
+n.Report = tq.dimension{key = tq.Integer}
 local Report = n.Report:with_namespace(n)
-Report:declare("id", tq.Integer, {inverse = true})
+
 Report:declare("day", tq.String)
 Report:declare("country", tq.String | nil)
 local u = n.User:materialized_as{database = "fixture", table = "MT_USERS"}
-u.ID = User.id
+u.ID = User.id.key[1]
 u.COUNTRY = User.country
 w.USERS = u
 User:require_storage{from = {w.USERS}}
 local d = n.Deal:materialized_as{database = "fixture", table = "MT_DEALS"}
-d.ID = Deal.id
-d.BUYER_ID = Deal.buyer.id
+d.ID = Deal.id.key[1]
+d.BUYER_ID = Deal.buyer.id.key[1]
 d.AMOUNT = Deal.amount
 d.DAY = Deal.day
 d.COUNTRY = Deal.country
 d.PAID = Deal.paid
 w.DEALS = d
 local r = n.Report:materialized_as{database = "fixture", table = "MT_REPORT"}
-r.ID = Report.id
+r.ID = Report.id.key[1]
 r.DAY = Report.day
 r.COUNTRY = Report.country
 w.REPORT = r
@@ -68,7 +68,7 @@ local revenue = Deal.amount:sum{by = key}
 w.DAILY = daily("MT_DAILY", {REVENUE = "revenue", DEALS = "deals"})
 n.Daily:require_storage{from = {w.DAILY}}
 local x = n.Deal:materialized_as{database = "fixture", table = "MT_DEALS_WIDE"}
-x.ID = Deal.id
+x.ID = Deal.id.key[1]
 x.AMOUNT = Deal.amount
 x.DAY = Deal.day
 x.COUNTRY = Deal.country
@@ -77,6 +77,6 @@ Deal:require_storage{from = {w.DEALS, w.DEALS_WIDE}}
 -- Deals have two tables; the stage is read from DAILY, so neither is read
 -- for it: the key of each deal is read from DEALS (first by name).
 local o = n.Deal:with_namespace(O)
-o.id = Deal.id
+o.identifier = Deal.id.key[1]
 o.daily = revenue:at(key)
 return o

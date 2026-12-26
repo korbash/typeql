@@ -4,24 +4,22 @@ use super::*;
 pub(crate) const SDK_NAMESPACE: &str = "@sdk";
 
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Deserialize, Serialize)]
-#[serde(untagged)]
-pub enum NameNamespace {
-    Public(String),
-}
+#[serde(transparent)]
+pub struct NameNamespace(pub(crate) String);
 
 impl From<String> for NameNamespace {
     fn from(name: String) -> Self {
-        Self::Public(name)
+        Self(name)
     }
 }
 impl From<&String> for NameNamespace {
     fn from(name: &String) -> Self {
-        Self::Public(name.clone())
+        Self(name.clone())
     }
 }
 impl From<&str> for NameNamespace {
     fn from(name: &str) -> Self {
-        Self::Public(name.into())
+        Self(name.into())
     }
 }
 
@@ -37,14 +35,12 @@ impl NameNamespace {
         Ok(())
     }
 
-    pub(crate) fn public(&self) -> Option<&str> {
-        match self {
-            Self::Public(name) => Some(name),
-        }
+    pub(crate) fn as_str(&self) -> &str {
+        &self.0
     }
 
     pub(crate) fn diagnostic(&self) -> String {
-        let Self::Public(name) = self;
+        let name = &self.0;
         if let Some(encoded) = name.strip_prefix("file-named:") {
             if let Ok([_, suffix]) = serde_json::from_str::<[String; 2]>(encoded) {
                 return format!("file namespace {suffix:?}");
@@ -59,12 +55,8 @@ impl NameNamespace {
 
     fn storage_prefix(&self) -> Vec<u8> {
         let mut key = vec![1];
-        match self {
-            Self::Public(namespace) => {
-                key.push(0);
-                push_segment(&mut key, namespace);
-            }
-        }
+        key.push(0);
+        push_segment(&mut key, &self.0);
         key
     }
 }
@@ -108,7 +100,6 @@ pub enum ProjectName {
         reference: String,
     },
     Composition(CellId),
-    DisplayValue(CellId),
     /// A publication of a public key that another module holds. It waits on
     /// that key through `names.users` and takes it once the key is free.
     Parked {
@@ -128,6 +119,8 @@ pub enum ProjectName {
     },
     /// Range subscription to declarations on one exact branch domain.
     BranchFields(CellId),
+    /// The one local key declaration, shared by every alias and namespace.
+    BaseKey(CellId),
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
@@ -187,6 +180,10 @@ pub enum NameKey {
 }
 
 impl NameKey {
+    pub(crate) fn base_key(root: &crate::semantic_plan::identity::NominalDeclKey) -> Result<Self> {
+        Ok(Self::Project(ProjectName::BaseKey(root.root_domain_key()?)))
+    }
+
     pub(crate) fn object(namespace: impl Into<NameNamespace>, name: impl Into<String>) -> Self {
         Self::Object {
             namespace: namespace.into(),
@@ -232,19 +229,25 @@ impl NameKey {
     }
 
     pub(crate) fn public_export(&self) -> bool {
-        matches!(self, Self::Object { namespace: NameNamespace::Public(namespace), .. }
-            | Self::Metric { namespace: NameNamespace::Public(namespace), .. } if namespace != SDK_NAMESPACE)
+        matches!(self, Self::Object { namespace: NameNamespace(namespace), .. }
+            | Self::Metric { namespace: NameNamespace(namespace), .. } if namespace != SDK_NAMESPACE)
+    }
+
+    /// Private key declarations share the duplicate and memo rules of a
+    /// public declaration, without becoming namespace or navigation entries.
+    pub(crate) fn single_publication(&self) -> bool {
+        self.public_export() || matches!(self, Self::Project(ProjectName::BaseKey(_)))
     }
 
     pub(crate) fn builtin(&self) -> bool {
-        matches!(self, Self::Object { namespace: NameNamespace::Public(namespace), .. } if namespace == SDK_NAMESPACE)
+        matches!(self, Self::Object { namespace: NameNamespace(namespace), .. } if namespace == SDK_NAMESPACE)
     }
 
     pub(super) fn publication_namespace(&self) -> Option<&str> {
         match self {
             Self::Object { namespace, .. }
             | Self::Metric { namespace, .. }
-            | Self::Include { namespace, .. } => namespace.public(),
+            | Self::Include { namespace, .. } => Some(namespace.as_str()),
             _ => None,
         }
     }
@@ -331,8 +334,7 @@ impl NameKey {
         key
     }
 
-    pub(super) const BINDING_PREFIX: &'static [u8] = &[8];
-    pub(super) const DISPLAY_PREFIX: &'static [u8] = &[6];
+    pub(in crate::storage) const BINDING_PREFIX: &'static [u8] = &[8];
 
     pub(super) fn writer_prefix(address: &str) -> Vec<u8> {
         let mut key = vec![9];
@@ -376,7 +378,6 @@ impl NameKey {
             Self::Project(ProjectName::LocalDimension { path, .. }) => {
                 Self::local_dimension_prefix(path)
             }
-            Self::Project(ProjectName::DisplayValue(_)) => Self::DISPLAY_PREFIX.to_vec(),
             Self::Project(ProjectName::Recovery { source, .. }) => Self::recovery_prefix(source),
             Self::Project(ProjectName::Binding(_)) => Self::BINDING_PREFIX.to_vec(),
             Self::Project(ProjectName::WriterCandidate { address, .. }) => Self::writer_prefix(address),
@@ -406,9 +407,7 @@ impl NameKey {
 
 impl std::fmt::Display for NameNamespace {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        match self {
-            Self::Public(name) => f.write_str(name),
-        }
+        f.write_str(&self.0)
     }
 }
 
@@ -460,8 +459,8 @@ impl std::fmt::Display for NameKey {
                 ProjectName::LocalDimension { path, .. } => write!(f, "local dimension in {path}"),
                 ProjectName::MemberRead { path, .. } => write!(f, "member read in {path}"),
                 ProjectName::Composition(cell) => write!(f, "composition {cell}"),
-                ProjectName::DisplayValue(_) => write!(f, "_value display setting"),
                 ProjectName::BranchFields(_) => write!(f, "history branch properties"),
+                ProjectName::BaseKey(_) => write!(f, "local key for the same root"),
                 ProjectName::Parked { module, key } => {
                     write!(f, "{key} published by module {module}")
                 }

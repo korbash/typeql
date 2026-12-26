@@ -4,7 +4,7 @@ local symbolic=require('typeql.dimensions.core')
 local ns=tq.namespace('NilSemantics')
 tq.use(ns)
 local function row(name)
-  ns[name]=tq.dimension()
+  ns[name]=tq.dimension{key = tq.Integer}
   local Row=ns[name]
   local receiver=Row:with_namespace(tq.namespace('NilSemantics.'..name))
   receiver:declare('nil_amount',tq.Number|nil)
@@ -19,7 +19,7 @@ describe('Lua nil semantics',function()
     expect.truthy(symbolic.sets.is(nullable))
   end)
   it('preserves first middle and trailing nil operands and distinguishes omitted arguments',function()
-    ns.NilRow=tq.dimension()
+    ns.NilRow=tq.dimension{key = tq.Integer}
     local Row=ns.NilRow
     expect.raises_exact('source metric requires a declared result dimension',function() return Row:with_namespace(ns):declare('omitted') end)
     Row:with_namespace(ns):declare('nil_amount',tq.Number|nil)

@@ -1,7 +1,7 @@
 //! Public nil exports, saved consumers and strict module error ownership.
 use super::*;
 fn provider(value: &str) -> String {
-    format!("\nlocal ns=tq.namespace('nil_provider')\nns.Row=tq.dimension()\nns.Row:with_namespace(ns):declare('seed',tq.Number|nil)\ntq.use('nil_provider')\nns.Row:with_namespace(ns).value={value}\nreturn true\n")
+    format!("\nlocal ns=tq.namespace('nil_provider')\nns.Row=tq.dimension{{key=tq.Integer}}\nns.Row:with_namespace(ns):declare('seed',tq.Number|nil)\ntq.use('nil_provider')\nns.Row:with_namespace(ns).value={value}\nreturn true\n")
 }
 const CONSUMER: &str = "tq.use('nil_provider');local out=tq.namespace('nil_provider').Row:with_namespace(tq.namespace('nil_out'));out.value=tq.namespace('nil_provider').Row.value:coalesce(nil,0,nil);return true";
 fn inspect(model: &Model, report: &Value, ns: &str, name: &str) -> Value {
@@ -144,7 +144,7 @@ fn undeclared_module_global_is_owned_error_and_repair_preserves_standards_and_ex
 fn omitted_nil_and_falsy_arguments_preserve_saved_expression_identity() {
     let source = r#"
 local ns = tq.namespace('nil_arguments')
-ns.Row = tq.dimension()
+ns.Row = tq.dimension{key=tq.Integer}
 local Row = ns.Row:with_namespace(ns)
 Row:declare('amount', tq.Number | nil)
 Row:declare('label', nil | tq.String)

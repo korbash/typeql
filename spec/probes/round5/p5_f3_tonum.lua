@@ -13,6 +13,6 @@ local v2 = s.V2:with_namespace(s)
 s.V3 = s.V2:filter(v2.k:ne(2))
 local v3 = s.V3:with_namespace(s)
 local out = s.V3:with_namespace(O)
-out.id = v3.id
-out.t = tq.tuple(v3.s:to_number(), v3.id)
+out.identifier = v3.id.key[1]
+out.t = tq.tuple(v3.s:to_number(), v3.id.key[1])
 return out

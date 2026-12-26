@@ -36,6 +36,6 @@ local fv = Fl:with_namespace(m.s)
 local o = m.view(Fl)
 local ex = fv.x + 1
 o.v = ex
-o.l = ex:lag{order_by = fv.id}
-o.l2 = ex:lag{partition_by = fv.g, order_by = fv.id}
+o.l = ex:lag{order_by = fv.id.key[1]}
+o.l2 = ex:lag{partition_by = fv.g, order_by = fv.id.key[1]}
 return o

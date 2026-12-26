@@ -5,9 +5,9 @@ local f = tq.use("probe_k17").build({
    rows = {{ID = 9007199254740993, VALUE = 2}, {ID = 1, VALUE = 3}}},
   {tag = "n", ty = N, cols = {ID = function(x) return x end},
    rows = {{ID = 1.0, VALUE = 4}, {ID = 2.5, VALUE = 5}}},
-}, {props = {}, rows = {{SEQ = 1}}})
+}, {primary = true, props = {}, rows = {{SEQ = 1}}})
 local out = f.Target:with_namespace(tq.file_namespace("out"))
-out.k = f.target.id
-out.nat = f.target.id.native
+out.k = f.target.identifier
+out.nat = f.target.identifier.native
 out.v = f.target.value
 return out

@@ -3,10 +3,10 @@
 use super::*;
 use std::collections::BTreeMap;
 
-type Layout = BTreeMap<String, SchemaColumn>;
+type Layout = BTreeMap<String, InputColumn>;
 
-fn column(ty: &str, nullable: bool) -> SchemaColumn {
-    SchemaColumn {
+fn column(ty: &str, nullable: bool) -> InputColumn {
+    InputColumn {
         ty: ty.into(),
         nullable,
     }
@@ -607,13 +607,14 @@ mod tests {
         d.input = Some(pin.address.clone());
         d.history = Some(HistoryContract {
             identity: "item".into(),
-            key: "id".into(),
+            key: vec!["id".into()],
             revision: "revision".into(),
             generation: "gen".into(),
             batch_id: "delivery".into(),
             version: "branch".into(),
             branches: Default::default(),
             branch_formulas: Default::default(),
+            decoding: "in declaration order".into(),
         });
         let at = |p| history_cut(&d, &[p]);
         db.execute_batch(&format!(

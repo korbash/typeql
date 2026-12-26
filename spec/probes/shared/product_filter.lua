@@ -6,21 +6,21 @@ local instances = {[1] = 10, [2] = 10, [3] = 20, [5] = 30}
 -- Lots and items: an item's instance is stored on the item and, the same
 -- value, on its lot (lot 3 has none, so item 4 has none either).
 local function catalogue(ns, storage)
-  ns.Lot = tq.dimension()
+  ns.Lot = tq.dimension{key = tq.Integer}
   local lot = ns.Lot:with_namespace(ns)
-  lot:declare("key", tq.Integer, {inverse = true})
+  lot.key = lot.id.key[1]
   lot:declare("instance", tq.Integer | nil)
   local lots = tq.catalog{schema = ns.Lot, rows = {
     {KEY = 1, INSTANCE = 10}, {KEY = 2, INSTANCE = 20}, {KEY = 3}, {KEY = 4, INSTANCE = 30},
   }}
-  lots.KEY = lot.key
+  lots.KEY = lot.id.key[1]
   lots.INSTANCE = lot.instance
   storage.Lots = lots
   lot:require_storage{from = {storage.Lots}}
 
-  ns.Item = tq.dimension()
+  ns.Item = tq.dimension{key = tq.Integer}
   local item = ns.Item:with_namespace(ns)
-  item:declare("key", tq.Integer, {inverse = true})
+  item.key = item.id.key[1]
   item:declare("instance", tq.Integer | nil)
   item:declare("lot", ns.Lot)
   local items = tq.catalog{schema = ns.Item, rows = {
@@ -28,9 +28,9 @@ local function catalogue(ns, storage)
     {KEY = 3, INSTANCE = 20, LOT = 2}, {KEY = 4, LOT = 3},
     {KEY = 5, INSTANCE = 30, LOT = 4},
   }}
-  items.KEY = item.key
+  items.KEY = item.id.key[1]
   items.INSTANCE = item.instance
-  items.LOT = item.lot:with_namespace(ns).key
+  items.LOT = item.lot:with_namespace(ns).id.key[1]
   storage.Items = items
   item:require_storage{from = {storage.Items}}
   return item
@@ -40,9 +40,9 @@ end
 -- items table, `item` is a stored reference to the same item and
 -- `own_instance` is the same value stored on the event.
 local function events(ns, storage, name, item, rows)
-  ns[name] = tq.dimension()
+  ns[name] = tq.dimension{key = tq.Integer}
   local view = ns[name]:with_namespace(ns)
-  view:declare("id", tq.Integer, {inverse = true})
+
   view:declare("source", tq.String)
   view:declare("item_key", tq.Integer)
   view:declare("item", ns.Item)
@@ -56,15 +56,15 @@ local function events(ns, storage, name, item, rows)
     }
   end
   local table = tq.catalog{schema = ns[name], rows = stored}
-  table.ID = view.id
+  table.ID = view.id.key[1]
   table.SOURCE = view.source
   table.ITEM_KEY = view.item_key
-  table.ITEM = view.item:with_namespace(ns).key
+  table.ITEM = view.item:with_namespace(ns).id.key[1]
   table.AT = view.at
   table.OWN_INSTANCE = view.own_instance
   storage[name .. "s"] = table
   view:require_storage{from = {storage[name .. "s"]}}
-  view.instance = item.key:inverse(view.item_key):with_namespace(ns).instance
+  view.instance = item.id.key[1]:inverse(view.item_key):with_namespace(ns).instance
   return ns[name]
 end
 
@@ -86,12 +86,10 @@ end
 -- Events stored as two parts, one table per source; the source is a literal
 -- component of the identity.
 local function parted(ns, storage, name, item, rows)
-  ns[name] = tq.dimension()
+  ns[name] = tq.dimension{key = tq.product{src = tq.value(tq.String, "x"), k = tq.Integer}
+    | tq.product{src = tq.value(tq.String, "y"), k = tq.Integer}}
   local view = ns[name]:with_namespace(ns)
-  view:declare("id",
-    tq.product{src = tq.value(tq.String, "x"), k = tq.Integer}
-    | tq.product{src = tq.value(tq.String, "y"), k = tq.Integer},
-    {inverse = true})
+
   view:declare("item_key", tq.Integer)
   view:declare("at", tq.Integer)
   local tables = {}
@@ -102,8 +100,8 @@ local function parted(ns, storage, name, item, rows)
         stored[#stored + 1] = {K = row[1], ITEM_KEY = row[3], AT = row[4]}
       end
     end
-    local table = tq.catalog{schema = ns[name]:filter(view.id.src:eq(source)), rows = stored}
-    table.K = view.id.k
+    local table = tq.catalog{schema = ns[name]:filter(view.id.key.src:eq(source)), rows = stored}
+    table.K = view.id.key.k
     table.ITEM_KEY = view.item_key
     table.AT = view.at
     local stored_name = name .. "_" .. source
@@ -111,9 +109,9 @@ local function parted(ns, storage, name, item, rows)
     tables[#tables + 1] = storage[stored_name]
   end
   view:require_storage{from = tables}
-  view.source = view.id.src
-  view.key = view.id.k
-  view.instance = item.key:inverse(view.item_key):with_namespace(ns).instance
+  view.source = view.id.key.src
+  view.key = view.id.key.k
+  view.instance = item.id.key[1]:inverse(view.item_key):with_namespace(ns).instance
   return ns[name]
 end
 

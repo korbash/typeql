@@ -25,6 +25,6 @@ local Q, q = base("Q", tq.Integer, {v = tq.String | nil, x = tq.Number | nil, f 
   {ID = 12, V = "x", X = -1e-300}})
 
 local out = Q:with_namespace(O)
-out.id = q.id
+out.identifier = q.id.key[1]
 out.j = tq.tuple(q.v, q.v, q.v, q.v)
 return out

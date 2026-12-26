@@ -1,5 +1,6 @@
 //! Total logical membership over typed operands and logical populations.
 //! Both construction and saved substitution lower the same analyzed check.
+use super::source::{Kind, ResolvedSource};
 use super::values::Source;
 use super::{Expr, Operand, Type};
 use crate::formula::ExpressionKind;
@@ -17,9 +18,20 @@ pub(crate) struct Population {
     pub source: Source,
     pub dynamic: bool,
     pub parameter: bool,
-    /// The population is a whole declared root base: every fact tagged
-    /// with that base is a member.
-    pub whole: bool,
+    /// Proof for root-tag checks. Unlike the upper type this retains the
+    /// actual whole bases in a union. Never supplied for a dynamic target.
+    pub static_source: Option<ResolvedSource>,
+}
+impl Population {
+    fn contains_whole_root(&self, target: &Type) -> bool {
+        match self.static_source.as_ref().map(ResolvedSource::kind) {
+            Some(Kind::Nominal(domain)) => domain == target,
+            Some(Kind::Union(parts)) => {
+                parts.contains(ResolvedSource::nominal(target.clone()).id())
+            }
+            _ => false,
+        }
+    }
 }
 fn node(value: Expression<Expr, Source, Source>) -> Expr {
     Expr::Node(Box::new(value))
@@ -195,12 +207,10 @@ pub(crate) fn build(check: &Check, raw: &Expr, populations: &[Population]) -> Re
         }
         // Every fact of a declared root base carries the base's tag in its
         // fact key: membership reads that tag, not the population.
-        // The population must be the whole base: a dynamic set's type alone
-        // is conservative and never identifies it.
+        // A static union is decomposed into checks on its individual roots.
+        // A dynamic set's type alone is conservative and never identifies it.
         Check::Lookup(target @ Type::Base(base @ super::identity::BaseIdentity::Declared(_)))
-            if populations.iter().any(|population| {
-                population.target == *target && population.whole && !population.parameter
-            }) =>
+            if populations.iter().any(|p| p.contains_whole_root(target)) =>
         {
             node(Expression {
                 meta: Metadata {

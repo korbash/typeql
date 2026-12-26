@@ -44,6 +44,16 @@ type Result<T> = std::result::Result<T, crate::CoreError>;
 // This is an output budget, not a limit on the depth or size of a formula.
 const DIAGNOSTIC_NODES: usize = 200;
 
+/// Split presentation only. The system key is a single storage field,
+/// even though its public path contains a dot.
+fn metric_parts(name: &str) -> (&str, &str) {
+    use crate::semantic_plan::identity::BASE_KEY_LABEL;
+    if let Some(owner) = name.strip_suffix(BASE_KEY_LABEL).and_then(|s| s.strip_suffix('.')) {
+        return (owner, BASE_KEY_LABEL);
+    }
+    name.rsplit_once('.').unwrap_or((name, name))
+}
+
 #[test]
 fn missing_property_does_not_expand_shared_terms_into_a_tree() {
     let store = crate::storage::Store::memory().unwrap();
@@ -155,7 +165,29 @@ fn every_proven_key_survives_a_direct_read_and_a_non_unique_column() -> Result<(
         namespace: "shop".into(),
         name: "User".into(),
     }));
-    let target = Term::Leaf(CellId::fixture("Deal.buyer"));
+    let population = store.save_cell(
+        CellFormula {
+            operation: Operation::fixture("User".into(), Datum::Null),
+            inputs: vec![],
+        },
+        Completed::new(
+            Value::Set {
+                plan: crate::semantic_plan::values::SetPlan::Static(domain.clone()),
+                source: None,
+            },
+            StaticType::Set(domain.clone()),
+        )?,
+    )?;
+    let leaf = |name: &str| {
+        store.save_cell(
+            CellFormula {
+                operation: Operation::fixture(name.into(), Datum::Null),
+                inputs: vec![],
+            },
+            Completed::new(Value::Error("test leaf".into()), StaticType::Error)?,
+        )
+    };
+    let target = Term::Leaf(leaf("Deal.buyer")?);
     let mut columns = vec![StoredColumn {
         name: "BUYER".into(),
         physical: "BUYER".into(),
@@ -163,8 +195,8 @@ fn every_proven_key_survives_a_direct_read_and_a_non_unique_column() -> Result<(
     }];
     let mut expected = Vec::new();
     for (name, unique) in [("region", false), ("alternate", true), ("id", true)] {
-        let population = CellId::fixture("User");
-        let selected = store.cell_put(&CellFormula {
+        // A property is a complete cell whose population cell is saved first.
+        let formula = CellFormula {
             operation: Operation::SourceField {
                 key: MetricDeclKey {
                     namespace: "shop".into(),
@@ -175,7 +207,7 @@ fn every_proven_key_survives_a_direct_read_and_a_non_unique_column() -> Result<(
                 fixture_identity: false,
             },
             inputs: vec![],
-        })?;
+        };
         let source = Source::Nominal {
             domain: domain.clone(),
         };
@@ -196,9 +228,9 @@ fn every_proven_key_survives_a_direct_read_and_a_non_unique_column() -> Result<(
             domain: domain.clone(),
             result: Type::builtin(BuiltinKind::String),
         };
-        store.cell_complete(
-            &selected,
-            &Completed::new(Value::Metric(metric), StaticType::Metric(dtype))?,
+        let selected = store.save_cell(
+            formula,
+            Completed::new(Value::Metric(metric), StaticType::Metric(dtype))?,
         )?;
         columns.push(StoredColumn {
             name: name.into(),
@@ -237,7 +269,7 @@ fn every_proven_key_survives_a_direct_read_and_a_non_unique_column() -> Result<(
 
     // Two independently stored reference roles yield one product, not
     // four whole-tuple recipes or one pair fixed by the column order.
-    let pair = Arc::new(Term::Leaf(CellId::fixture("Deal.parties")));
+    let pair = Arc::new(Term::Leaf(leaf("Deal.parties")?));
     let mut stored = Vec::new();
     for role in ["1", "2"] {
         let projection = Arc::new(Term::Project {
@@ -305,11 +337,7 @@ fn recovery_term_shares_each_immutable_graph_input() {
     };
     let store = crate::storage::Store::memory().unwrap();
     let value = Completed::new(Value::Error("test cell".into()), StaticType::Error).unwrap();
-    let save = |formula: CellFormula| {
-        let cell = store.cell_put(&formula).unwrap();
-        store.cell_complete(&cell, &value).unwrap();
-        cell
-    };
+    let save = |formula: CellFormula| store.save_cell(formula, value.clone()).unwrap();
     let mut root = save(leaf);
     let mut cells = vec![root];
     for _ in 0..12 {
@@ -373,6 +401,9 @@ pub(crate) enum Recipe {
     },
     /// Rule 2: a role of a derived tuple.
     Project { parent: Arc<Recipe>, role: String },
+    /// Decode the declared Known identity. Enumeration of primary evidence
+    /// is separate from reconstructing a reference on an existing row.
+    Witness { value: Arc<Recipe>, key: CellId },
     /// Rule 4: `key⁻¹(value)`.
     Reference {
         value: Arc<Recipe>,
@@ -411,6 +442,9 @@ pub(crate) struct Branch {
     /// A boolean recipe of `ref:is(Base)`; `None` for the remaining branch.
     pub discriminator: Option<Recipe>,
     pub key: CellId,
+    /// The discriminator plus the primary key itself prove this arm.
+    #[serde(default)]
+    pub witnessed: bool,
 }
 
 /// How a nullable tuple distinguishes an absent tuple.
@@ -418,8 +452,9 @@ pub(crate) struct Branch {
 pub(crate) enum Presence {
     /// A stored `tuple:is_not(nil)` column, or `tuple:is(nil)` if `absent`.
     Flag { column: String, absent: bool },
-    /// A role proven non-null in every tuple.
-    Component { role: String },
+    /// Every required projection is present on a non-null parent. Guard
+    /// them together so the reconstructed product retains all role types.
+    Components { required: Vec<bool> },
 }
 
 impl Recipe {
@@ -427,7 +462,7 @@ impl Recipe {
         match self {
             Recipe::Column { .. } => "direct read",
             Recipe::Tuple { .. } | Recipe::Project { .. } => "tuple",
-            Recipe::Reference { .. } | Recipe::Branches { .. } => "reference",
+            Recipe::Witness { .. } | Recipe::Reference { .. } | Recipe::Branches { .. } => "reference",
             Recipe::Arithmetic { .. } => "arithmetic",
             Recipe::Inverse { .. } => "with_inverse",
             Recipe::Branch { .. } => "branch",
@@ -450,7 +485,8 @@ impl Recipe {
                     option.columns(out);
                 }
             }
-            Recipe::Reference { value, .. }
+            Recipe::Witness { value, .. }
+            | Recipe::Reference { value, .. }
             | Recipe::Arithmetic { value, .. }
             | Recipe::Inverse { value, .. }
             | Recipe::Branch { value, .. } => value.columns(out),
@@ -485,6 +521,7 @@ impl Recipe {
                     option.keys(out);
                 }
             }
+            Recipe::Witness { value, .. } => value.keys(out),
             Recipe::Reference { value, key, .. } => {
                 value.keys(out);
                 out.push(*key);
@@ -495,7 +532,9 @@ impl Recipe {
                     if let Some(discriminator) = &branch.discriminator {
                         discriminator.keys(out);
                     }
-                    out.push(branch.key);
+                    if !branch.witnessed {
+                        out.push(branch.key);
+                    }
                 }
             }
             Recipe::Arithmetic { value, .. }
@@ -798,27 +837,41 @@ pub(crate) fn implementation(
         }
         Recipe::Constant { dtype } => {
             // A literal lifted onto the read population with its original carrier.
-            let Some(value) = recovery_literal(dtype) else {
-                return Err("constant recipe requires a singleton type".into());
+            let value = if dtype.is_unit_carrier() {
+                build.complete(CellFormula {
+                    operation: Operation::Unit,
+                    inputs: vec![],
+                })?
+            } else {
+                let Some(value) = recovery_literal(dtype) else {
+                    return Err("constant recipe requires a singleton type".into());
+                };
+                let declared = build.complete(CellFormula {
+                    operation: Operation::Set(
+                        crate::storage::cell_operation::SetRecipe::Structural(dtype.clone()),
+                    ),
+                    inputs: vec![],
+                })?;
+                build.complete(CellFormula {
+                    operation: Operation::TypedLiteral {
+                        value: value.clone(),
+                        singleton: true,
+                        duration: false,
+                    },
+                    inputs: vec![CellInput::Cell(declared)],
+                })?
             };
-            let declared = build.complete(CellFormula {
-                operation: Operation::Set(crate::storage::cell_operation::SetRecipe::Structural(
-                    dtype.clone(),
-                )),
-                inputs: vec![],
-            })?;
-            let value = build.complete(CellFormula {
-                operation: Operation::TypedLiteral {
-                    value: value.clone(),
-                    singleton: true,
-                    duration: false,
-                },
-                inputs: vec![CellInput::Cell(declared)],
-            })?;
             let read = build.read();
             build.complete(CellFormula {
                 operation: Operation::Case,
                 inputs: vec![CellInput::Cell(read), CellInput::Cell(value)],
+            })?
+        }
+        Recipe::Witness { value, key } => {
+            let raw = implementation(value, build, fetch)?;
+            build.complete(CellFormula {
+                operation: Operation::KnownReference,
+                inputs: vec![CellInput::Cell(raw), CellInput::Cell(*key)],
             })?
         }
         Recipe::Reference {
@@ -905,11 +958,11 @@ pub(crate) fn implementation(
             let named = roles.first().is_none_or(|(name, _)| name != "1");
             let mut inputs = Vec::new();
             let mut fields = Vec::new();
-            let mut witness = None;
+            let mut witnesses = Vec::new();
             for (index, (name, role)) in roles.iter().enumerate() {
                 let cell = implementation(role, build, fetch)?;
-                if matches!(presence, Some(Presence::Component { role }) if role == name) {
-                    witness = Some(cell);
+                if matches!(presence, Some(Presence::Components { required }) if required[index]) {
+                    witnesses.push(cell);
                 }
                 inputs.push(CellInput::Cell(cell));
                 fields.push(Component {
@@ -932,14 +985,26 @@ pub(crate) fn implementation(
                         vec![flag],
                     )?
                 }
-                Some(Presence::Component { .. }) => {
-                    let component = witness.ok_or("tuple presence role is not derived")?;
-                    call(
-                        build,
-                        Method::IsNot,
-                        vec![Argument::Scalar(Datum::Null)],
-                        vec![component],
-                    )?
+                Some(Presence::Components { .. }) => {
+                    let mut condition = None;
+                    for component in witnesses {
+                        let present = call(
+                            build,
+                            Method::IsNot,
+                            vec![Argument::Scalar(Datum::Null)],
+                            vec![component],
+                        )?;
+                        condition = Some(match condition {
+                            None => present,
+                            Some(previous) => call(
+                                build,
+                                Method::And,
+                                vec![Argument::Input(1)],
+                                vec![previous, present],
+                            )?,
+                        });
+                    }
+                    condition.ok_or("tuple presence role is not derived")?
                 }
             };
             let null = build.literal(&Datum::Null)?;
@@ -957,7 +1022,13 @@ pub(crate) fn implementation(
             let mut inputs = vec![CellInput::Cell(build.read())];
             let mut remaining = None;
             let mut fallback = None;
-            let selected_inverse = |build: &mut dyn Build, key, guard| {
+            let selected_inverse = |build: &mut dyn Build, key, guard, witnessed| {
+                if witnessed {
+                    return build.complete(CellFormula {
+                        operation: Operation::KnownReference,
+                        inputs: vec![CellInput::Cell(value), CellInput::Cell(key)],
+                    });
+                }
                 build.complete(CellFormula {
                     operation: Operation::DiscriminatedInverse,
                     inputs: [key, value, guard]
@@ -977,7 +1048,7 @@ pub(crate) fn implementation(
             };
             for branch in branches {
                 let Some(discriminator) = &branch.discriminator else {
-                    fallback = Some(branch.key);
+                    fallback = Some((branch.key, branch.witnessed));
                     continue;
                 };
                 let flag = implementation(discriminator, build, fetch)?;
@@ -988,14 +1059,14 @@ pub(crate) fn implementation(
                     vec![flag],
                 )?;
                 let guard = and(build, remaining, condition)?;
-                let found = selected_inverse(build, branch.key, guard)?;
+                let found = selected_inverse(build, branch.key, guard, branch.witnessed)?;
                 inputs.extend([CellInput::Cell(condition), CellInput::Cell(found)]);
                 let skipped = call(build, Method::Not, vec![], vec![condition])?;
                 remaining = Some(and(build, remaining, skipped)?);
             }
             let default = match (fallback, remaining) {
-                (Some(key), Some(guard)) => selected_inverse(build, key, guard)?,
-                (Some(key), None) => inverse(build, key, value)?,
+                (Some((key, witnessed)), Some(guard)) => selected_inverse(build, key, guard, witnessed)?,
+                (Some((key, _)), None) => inverse(build, key, value)?,
                 (None, _) => build.literal(&Datum::Null)?,
             };
             inputs.push(CellInput::Cell(default));
@@ -1123,6 +1194,22 @@ fn literal_product(dtype: &Type) -> bool {
     }
 }
 
+fn inverse_probe_type(key: &Type) -> Result<Type> {
+    let absent = null();
+    let present = key.without_null(&absent)?;
+    if matches!(present.logical_node(), Some(crate::sets::Node::Product { .. })) {
+        return Ok(key.clone());
+    }
+    let Some(layout) = present.product_layout(&absent)? else { return Ok(key.clone()) };
+    let mut fields = layout.to_vec();
+    for field in &mut fields {
+        let Some(role) = present.role_projection(&field.name, &absent)? else { return Ok(key.clone()) };
+        field.dtype = role.dtype;
+    }
+    let probe = Type::product_from_roles(fields);
+    if key.disjoint(&absent)? { Ok(probe) } else { probe.union(&absent) }
+}
+
 /// Declared nominal bases of a reference type, without Null.
 pub(crate) fn bases(dtype: &Type) -> Result<Option<Vec<Type>>> {
     use crate::sets::Node;
@@ -1210,6 +1297,40 @@ pub(crate) fn case_branches(term: &Term, fetch: &mut Fetch) -> Result<Option<Vec
             .zip(literals)
             .collect(),
     ))
+}
+
+/// Rule 6, restricted to tests of the current fact against a complete
+/// partition into declared roots. The caller has already recovered the
+/// common local key. A CASE about a related fact supplies no tag here.
+pub(crate) fn nominal_discriminator(
+    formula: CellId,
+    population: &Domain,
+    roots: &[crate::semantic_plan::identity::NominalDeclKey],
+    fetch: &mut Fetch,
+) -> Result<Option<Vec<(BaseIdentity, Datum)>>> {
+    let Some(branches) = case_branches(&term(&formula, fetch)?, fetch)? else {
+        return Ok(None);
+    };
+    if branches.len() != roots.len() {
+        return Ok(None);
+    }
+    let mut cases = Vec::new();
+    let mut seen = std::collections::BTreeSet::new();
+    for (condition, literal) in branches {
+        let Term::Member { value, set } = condition else { return Ok(None) };
+        let Term::Leaf(fact) = value.as_ref() else { return Ok(None) };
+        let Some(subject) = Domain::dimension_cell(fact, fetch)? else { return Ok(None) };
+        if !population.equivalent(&subject)? {
+            return Ok(None);
+        }
+        let Some(domain) = Domain::dimension_cell(&set, fetch)? else { return Ok(None) };
+        let Some(root) = domain.declared_root() else { return Ok(None) };
+        if roots.binary_search(root).is_err() || !seen.insert(root.clone()) {
+            return Ok(None);
+        }
+        cases.push((BaseIdentity::Declared(root.clone()), literal));
+    }
+    Ok(Some(cases))
 }
 
 /// `(value, set)` membership tests a stored column determines: a stored
@@ -1342,11 +1463,38 @@ impl Deriver<'_, '_> {
         Ok(DeterminedValues(out))
     }
 
+    // A reference can carry a dynamic domain (an image, or a union
+    // containing one). Its scalar carrier alone cannot prove membership.
+    fn referenced_domain(&mut self, receiver: &Term) -> Result<Option<Domain>> {
+        let Term::Leaf(field) = receiver else { return Ok(None) };
+        Domain::values_cell(field, self.fetch)
+    }
+
     /// The values one invertible step recovers from a known value.
     #[allow(clippy::type_complexity)]
     fn steps(&mut self, item: &Unfolded) -> Result<Vec<(Term, Recipe, Option<String>)>> {
         let value = item.recipe.clone();
         Ok(match &item.term {
+            // On the declared scalar image the projection is the key itself.
+            // Reuse the slot locally. Reading an image metric still needs
+            // its usual population guard on a non-contributing input.
+            Term::Apply { selected, receiver, .. } => {
+                let Some((_, image, path)) =
+                    crate::semantic_plan::subject::image_projection(*selected, self.fetch)?
+                else {
+                    return Ok(vec![]);
+                };
+                if !path.is_empty() {
+                    return Ok(vec![]);
+                }
+                let Some(domain) = self.referenced_domain(receiver)? else {
+                    return Ok(vec![]);
+                };
+                if !image.equivalent(&domain)? {
+                    return Ok(vec![]);
+                }
+                vec![(receiver.as_ref().clone(), value.as_ref().clone(), None)]
+            }
             // Rule 5.
             Term::Other {
                 cell,
@@ -1440,8 +1588,13 @@ impl Deriver<'_, '_> {
         // Rule 7: a narrowed Null can supply a missing column. A property
         // declared as Null has no such proof, and a stored Null still has
         // its own equation and physical dependencies.
-        if recovery_literal(dtype)
-            .is_some_and(|literal| !literal.is_null() || (declared != dtype && direct.is_none()))
+        if (direct.is_none()
+            && dtype.is_unit_carrier()
+            && dtype.disjoint(&null())?
+            && !dtype.is_empty()?)
+            || recovery_literal(dtype).is_some_and(|literal| {
+                !literal.is_null() || (declared != dtype && direct.is_none())
+            })
         {
             return Ok(Ok(vec![(
                 Recipe::Constant {
@@ -1502,7 +1655,7 @@ impl Deriver<'_, '_> {
             }
             Term::Apply { selected, .. } => {
                 let name = (self.names)(selected)?;
-                name.rsplit('.').next().unwrap_or(&name).to_owned()
+                metric_parts(&name).1.to_owned()
             }
             Term::Presence { .. } | Term::Member { .. } => "is".into(),
             Term::Project { .. } => "проекции".into(),
@@ -1845,8 +1998,26 @@ impl Deriver<'_, '_> {
             };
             roles.push((field.name.clone(), recipe));
         }
-        let presence = if dtype.disjoint(&null)? {
+        let nullable = !dtype.disjoint(&null)?;
+        let mut required = Vec::new();
+        let mut witnesses = Vec::new();
+        if nullable {
+            for field in &fields {
+                let present = field.dtype.disjoint(&null)?;
+                required.push(present);
+                if present {
+                    witnesses.push(field.name.as_str());
+                }
+            }
+        }
+        let presence = if !nullable {
             None
+        } else if !witnesses.is_empty() {
+            premises.push(format!(
+                "компоненты {} не пусты у каждого кортежа",
+                witnesses.join(", ")
+            ));
+            Some(Presence::Components { required })
         } else if let Some((column, absent)) =
             values
                 .iter()
@@ -1863,17 +2034,6 @@ impl Deriver<'_, '_> {
         {
             premises.push(format!("признак наличия кортежа: {column}"));
             Some(Presence::Flag { column, absent })
-        } else if let Some(field) = fields
-            .iter()
-            .find(|field| field.dtype.disjoint(&null).unwrap_or(false))
-        {
-            premises.push(format!(
-                "компонент {} не пуст у каждого кортежа",
-                field.name
-            ));
-            Some(Presence::Component {
-                role: field.name.clone(),
-            })
         } else {
             return Ok(Some(Err(format!(
                 "{subject}: кортеж может отсутствовать; нужен сохранённый признак наличия или компонент, доказанно непустой у каждого кортежа"
@@ -1902,8 +2062,12 @@ impl Deriver<'_, '_> {
         values: &[Unfolded],
         depth: usize,
     ) -> Result<Option<Derivations>> {
-        let Some(bases) = bases(dtype)? else {
-            return Ok(None);
+        let nominal = bases(dtype)?;
+        let exact_domain = if nominal.is_none() {
+            let Some(domain) = self.referenced_domain(target)? else { return Ok(None) };
+            Some(domain)
+        } else {
+            None
         };
         // A stored K(ref) for this very reference, or a `case` storing a
         // branch key K_i(ref) under each `ref:is(B_i)`.
@@ -1977,8 +2141,13 @@ impl Deriver<'_, '_> {
                     } else {
                         key_type.result.union(&null())?
                     };
+                    // These roles form a probe, never the guaranteed result.
+                    // A tag/payload pair outside a correlated union is a miss
+                    // under rule 4. Keep the product rule strict everywhere
+                    // else, including when reconstructing the tuple itself.
+                    let probe = inverse_probe_type(&stored_type)?;
                     if let Some(Ok((recipe, premises))) =
-                        self.tuple(subject, head, &stored_type, &stored_type, values, depth + 1)?
+                        self.tuple(subject, head, &probe, &probe, values, depth + 1)?
                     {
                         candidates.push((
                             Unfolded {
@@ -2025,7 +2194,7 @@ impl Deriver<'_, '_> {
             }
         }
         for (key, (root, pair)) in states {
-            let [Some(id), Some(revision)] = pair else {
+            let [id, Some(revision)] = pair else {
                 continue;
             };
             let crate::semantic_plan::values::StaticType::Metric(key_type) =
@@ -2038,7 +2207,20 @@ impl Deriver<'_, '_> {
             } else {
                 key_type.result.union(&null())?
             };
-            let tuple = Term::Tuple(vec![("id".into(), id), ("revision".into(), revision)]);
+            // With an empty stable ID the revision alone identifies a state.
+            // The product rule reconstructs the omitted Unit role and uses
+            // revision for presence on an optional reference.
+            let mut fields = vec![("revision".into(), revision)];
+            if let Some(id) = id {
+                fields.insert(0, ("id".into(), id));
+            } else if !stored_type
+                .without_null(&null())?
+                .role_projection("id", &null())?
+                .is_some_and(|field| field.dtype.is_unit_carrier())
+            {
+                continue;
+            }
+            let tuple = Term::Tuple(fields);
             if let Some(Ok((recipe, premises))) = self.tuple(
                 subject,
                 &tuple,
@@ -2068,18 +2250,27 @@ impl Deriver<'_, '_> {
         let mut solutions = Vec::new();
         let mut rejected = None;
         for (value, key) in candidates {
-            match self.decode_reference(subject, target, values, &bases, &overlap, value, key)? {
+            if let Some(domain) = &exact_domain {
+                // Rule 4 also applies to an injective key of the whole
+                // mixed population. Per-base decoding requires nominal bases.
+                let ReferenceKey::Single(id) = &key else { continue };
+                let Some(key_domain) = Domain::metric_cell(id, self.fetch)? else { continue };
+                if !key_domain.equivalent(domain)? {
+                    continue;
+                }
+            }
+            let bases = nominal.as_deref().unwrap_or_default();
+            match self.decode_reference(subject, target, values, bases, &overlap, value, key)? {
                 Ok(solution) => solutions.push(solution),
                 Err(reason) => {
                     rejected.get_or_insert(reason);
                 }
             }
         }
-        Ok(Some(if solutions.is_empty() {
-            Err(rejected.expect("at least one failed key"))
-        } else {
-            Ok(solutions)
-        }))
+        if solutions.is_empty() {
+            return Ok(rejected.map(Err));
+        }
+        Ok(Some(Ok(solutions)))
     }
 
     fn decode_reference(
@@ -2094,11 +2285,21 @@ impl Deriver<'_, '_> {
     ) -> Result<Derivation> {
         let cases = match key {
             ReferenceKey::Single(key) => {
+                if let Term::Leaf(field) = target {
+                    if crate::history::witness(*field, key, self.fetch)?
+                        || crate::history::declared_known_key(*field, key, self.fetch)?
+                    {
+                        return Ok(Ok((
+                            Recipe::Witness { value: value.recipe, key },
+                            value.premises,
+                        )));
+                    }
+                }
                 if let Some(proof) = self.proof(&key)? {
                     let mut premises = value.premises.clone();
                     premises.extend(self.premises(&proof)?);
                     let name = (self.names)(&key)?;
-                    let set = name.rsplit_once('.').map_or(name.as_str(), |(set, _)| set);
+                    let set = metric_parts(&name).0;
                     premises.push(format!("{name} восстанавливается из материализаций {set}"));
                     return Ok(Ok((
                         Recipe::Reference {
@@ -2166,7 +2367,12 @@ impl Deriver<'_, '_> {
                 Some(found) => discriminators.push(found.clone()),
                 None => undiscriminated += 1,
             }
+            let witnessed = match target {
+                Term::Leaf(field) => crate::history::witnessed_arm(*field, set, branch_key, self.fetch)?,
+                _ => false,
+            };
             branches.push(Branch {
+                witnessed,
                 discriminator: discriminator.map(|found| found.recipe.as_ref().clone()),
                 key: branch_key,
             });
@@ -2219,14 +2425,14 @@ impl Deriver<'_, '_> {
         Ok(match term {
             Term::Leaf(cell) => {
                 let name = (self.names)(cell)?;
-                name.rsplit('.').next().unwrap_or(&name).to_owned()
+                metric_parts(&name).1.to_owned()
             }
             Term::Literal(value, _) => value.to_string(),
             Term::Apply {
                 selected, receiver, ..
             } => {
                 let function = (self.names)(selected)?;
-                let name = function.rsplit('.').next().unwrap_or(&function).to_owned();
+                let name = metric_parts(&function).1;
                 format!("{}.{name}", self.render_within(receiver, budget)?)
             }
             Term::Project { parent, role } => {

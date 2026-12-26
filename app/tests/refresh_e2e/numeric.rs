@@ -1,7 +1,10 @@
 //! SQLite distinguishes numeric storage classes in native casts, even
 //! when the values identify the same fact. Compare the stored values and
 //! the cast results with a complete calculation at the same input cut.
-use super::fixture::{rows, Case};
+use super::{
+    fixture::{rows, Case},
+    revisioned::producer::Field,
+};
 use rusqlite::types::Value::{Integer, Real, Text};
 use typeql_protocol::refresh::Action;
 
@@ -11,15 +14,14 @@ local dwh = tq.namespace("dwh")
 tq.use(shop)
 tq.set_default_namespace(shop)
 
-shop.User = tq.dimension()
+shop.User = tq.dimension{key=tq.Integer}
 local User = shop.User
-User:declare("id", tq.Integer, {inverse = true})
 User:declare("buyer", tq.Integer)
 User:declare("amount", tq.Number)
 "#;
 
 const COLUMNS: &str = r#"
-u.ID = User.id
+u.ID = User.id.key[1]
 u.G = User.buyer
 u.AMOUNT = User.amount
 dwh.U = u
@@ -41,11 +43,11 @@ V:declare("fractional", tq.Number | nil)
 history.User=tq.one_of{V, State("deleted")}
 local H=history.User
 local h=H:materialized_as{database="dwh",table="U_HISTORY",changes={input={database="raw",table="U"}}}
-h.id=H.id
+h.id=H.key.id.key[1]
 h.revision=H.revision
 h.VERSION=H.version
 h.GENERATION=H.batch.generation
-h.BATCH_ID=H.batch.id
+h.BATCH_ID=H.batch.batch_id
 h.G = H.buyer
 h.WHOLE = H.whole
 h.FRACTIONAL = H.fractional
@@ -54,7 +56,7 @@ shop.User=H:current()
 local User=shop.User
 User.amount = User.whole:coalesce(User.fractional)
 local u = User:materialized_as{database="dwh",table="U",refresh={mode="incremental"}}
-u.ID = User.id
+u.ID = User.id.key[1]
 u.VERSION=User.version
 u.G = User.buyer
 u.AMOUNT = User.amount
@@ -71,15 +73,25 @@ local u = User:materialized_as{database="dwh", table="U"}
 const COPY: &str = r#"
 local t = User:materialized_as{
     database="dwh",table="T",refresh={mode="incremental"}}
-t.ID = User.id
+t.ID = User.id.key[1]
 t.TXT = User.amount:to_string()
 t.N = User.amount
 dwh.T = t
 "#;
 
+const FIELDS: &[Field] = &[("G", "INTEGER", "buyer"), ("WHOLE", "INTEGER", "whole"), ("FRACTIONAL", "REAL", "fractional")];
+
 pub(super) fn fixture(model: &str) -> Case {
     let c = Case::new(model);
-    c.family("U", ",G INTEGER NOT NULL, WHOLE INTEGER, FRACTIONAL REAL");
+    c.family("U", FIELDS);
+    c
+}
+
+/// The same input with one more integer field.
+fn extended(model: &str, column: &str) -> Case {
+    let c = fixture(model);
+    let name = column.to_lowercase();
+    c.format("U", 1, &[FIELDS, &[(column, "INTEGER", &name)]].concat());
     c
 }
 
@@ -89,7 +101,7 @@ pub(super) fn publish(c: &Case, batch: u64, values: &str) {
 
 fn publish_columns(c: &Case, batch: u64, columns: &str, values: &str) {
     let extra = columns.strip_prefix("ID,G,AMOUNT").unwrap();
-    c.raw.execute_batch(&format!("WITH incoming(_batch_id,{columns}) AS (VALUES {values}) INSERT INTO U(_batch_id,id,G,WHOLE,FRACTIONAL{extra}) SELECT _batch_id,id,G,CASE WHEN typeof(AMOUNT)='integer' THEN AMOUNT END, CASE WHEN typeof(AMOUNT)='real' THEN AMOUNT END{extra} FROM incoming")).unwrap();
+    c.raw.execute_batch(&format!("WITH incoming(_batch_id,{columns}) AS (VALUES {values}) INSERT INTO U_V1(_batch_id,id,G,WHOLE,FRACTIONAL{extra}) SELECT _batch_id,id,G,CASE WHEN typeof(AMOUNT)='integer' THEN AMOUNT END, CASE WHEN typeof(AMOUNT)='real' THEN AMOUNT END{extra} FROM incoming")).unwrap();
     c.publish("U", batch, false);
 }
 
@@ -97,14 +109,11 @@ fn publish_columns(c: &Case, batch: u64, columns: &str, values: &str) {
 fn sqlite_integer_sources_do_not_require_a_numeric_migration() {
     use typeql_protocol::refresh::RefreshSemantics;
     let c = Case::new(&managed_source().replace("tq.Number", "tq.Integer"));
-    c.family(
-        "U",
-        ",G INTEGER NOT NULL, WHOLE INTEGER, FRACTIONAL INTEGER",
-    );
+    c.family("U", &[("G", "INTEGER", "buyer"), ("WHOLE", "INTEGER", "whole"), ("FRACTIONAL", "INTEGER", "fractional")]);
     for batch in 1..=2 {
         c.raw
             .execute(
-                "INSERT INTO U(_batch_id,id,G,WHOLE) VALUES(?1,1,77,?1)",
+                "INSERT INTO U_V1(_batch_id,id,G,WHOLE) VALUES(?1,1,77,?1)",
                 [batch],
             )
             .unwrap();
@@ -406,10 +415,7 @@ t.TXT = shop.Groups.high:to_string()
 t.N = shop.Groups.n
 dwh.T = t
 "#;
-    let c = fixture(&model);
-    c.raw
-        .execute_batch("ALTER TABLE U ADD COLUMN NOTE INTEGER NOT NULL")
-        .unwrap();
+    let c = extended(&model, "NOTE");
     publish_columns(
         &c,
         1,
@@ -472,10 +478,7 @@ t.MEAN = shop.Groups.mean
 t.N = shop.Groups.n
 dwh.T = t
 "#;
-    let c = fixture(&model);
-    c.raw
-        .execute_batch("ALTER TABLE U ADD COLUMN NOTE INTEGER NOT NULL")
-        .unwrap();
+    let c = extended(&model, "NOTE");
     publish_columns(
         &c,
         1,
@@ -538,11 +541,11 @@ dwh.T = t
 #[test]
 fn sum_does_not_require_a_computed_key_that_sqlite_cannot_read() {
     let model = unmanaged_source()
-        .replace("tq.Integer, {inverse", "tq.String, {inverse")
+        .replace("dimension{key=tq.Integer}", "dimension{key=tq.String}")
         .replace(r#"table="U""#, r#"table="U",key={"ID"}"#)
         .replace(
-            "u.ID = User.id",
-            "local r = u:row{ID=tq.String}\nu[r.ID:lower()] = User.id",
+            "u.ID = User.id.key[1]",
+            "local r = u:row{ID=tq.String}\nu[r.ID:lower()] = User.id.key[1]",
         )
         + r#"
 local key = User.buyer
@@ -582,14 +585,13 @@ fn changing_only_a_filtered_facts_alternative_key_keeps_sums_in_sync() {
         .replace(r#"table="U","#, r#"table="U",key={"ID"},"#)
         .replace("u.ID =", "u.ALT = User.alt\nu.ID =")
         + r#"
-shop.Alternative=tq.dimension()
+shop.Alternative=tq.dimension{key=tq.Integer}
 local User=shop.Alternative
-User:declare("id",tq.Integer,{inverse=true})
 User:declare("alt",tq.Integer,{inverse=true})
 User:declare("buyer",tq.Integer)
 User:declare("amount",tq.Number|nil)
 local alias=User:materialized_as{database="dwh",table="U",key={"ID"}}
-alias.ID = User.id
+alias.ID = User.id.key[1]
 alias.ALT = User.alt
 alias.G=User.buyer
 alias.AMOUNT=User.amount
@@ -619,14 +621,11 @@ dwh.T = t
     // Both metrics are injective. Exercise both rankings of the two
     // declarations for U, while F supplies only the ALT column.
     let swapped = model
-        .replace("alias.ALT = User.alt", "alias.ALT = User.id")
-        .replace("alias.ID = User.id", "alias.ID = User.alt")
-        .replace("f.ALT = F.alt", "f.ALT = F.id");
+        .replace("alias.ALT = User.alt", "alias.ALT = User.id.key[1]")
+        .replace("alias.ID = User.id.key[1]", "alias.ID = User.alt")
+        .replace("f.ALT = F.alt", "f.ALT = F.id.key[1]");
     for model in [model, swapped] {
-        let c = fixture(&model);
-        c.raw
-            .execute_batch("ALTER TABLE U ADD COLUMN ALT INTEGER NOT NULL")
-            .unwrap();
+        let c = extended(&model, "ALT");
         publish_columns(
             &c,
             1,
@@ -815,12 +814,12 @@ fn a_case_alias_cannot_circumvent_an_uninitialized_sqlite_writer() {
         + r#"
 
 local alias = User:materialized_as{database="dwh", table="u"}
-alias.ID = User.id
+alias.ID = User.id.key[1]
 alias.LABEL = User.amount
 dwh.A = alias
 local t = User:materialized_as{
     database="dwh",table="T",refresh={mode="incremental"}}
-t.ID = User.id
+t.ID = User.id.key[1]
 t.LABEL = User.amount
 dwh.T = t
 "#;

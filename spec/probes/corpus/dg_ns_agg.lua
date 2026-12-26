@@ -11,7 +11,7 @@ local O = tq.file_namespace("output")
 
 local m = tq.namespace("mg")
 local out = Deal:with_namespace(O)
-out.id = deal.id
-local r = m.Ghost:with_namespace(m).id:inverse(deal.aid)
+out.identifier = deal.id.key[1]
+local r = m.Ghost:with_namespace(m).id.key[1]:inverse(deal.aid)
 out.c = Deal:count{by = r}:at(r)
 return out

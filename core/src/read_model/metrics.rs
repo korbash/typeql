@@ -4,7 +4,7 @@ use super::*;
 #[cfg(test)]
 use crate::formula::ExpressionKind;
 use crate::semantic_plan::{
-    evaluation::Selection,
+    evaluation::{identity::IdentityProjection, Selection},
     values::{StaticType, Value as OwnedValue},
 };
 use crate::storage::cell_operation::{
@@ -122,16 +122,36 @@ pub(super) fn metric_view(
     let mut evaluator = crate::semantic_plan::evaluation::Evaluator::new(&store.sdk_types())?;
     for member in selection.members(store, path, crate::AmbiguityContext::Expression) {
         let member = member?;
-        let selected = fetch.cell(member.cell)?;
-        // An invalid declaration has no type to offer for completion.
-        // Reading it directly still reports its original cause.
-        if !matches!(selected.result.r#type, StaticType::Metric(_)) {
-            continue;
-        }
-        let analysis =
-            evaluator.member_analysis(receiver, completed, member.cell, &selected.result, fetch)?;
-        let result = types.with_definitions(&analysis.returns)?;
-        let binding = selection_binding(store, member.key, member.cell, member.name, path)?;
+        let (returns, binding) = if member.parts.is_empty() {
+            let selected = fetch.cell(member.cell)?;
+            // An invalid declaration has no type to offer for completion.
+            // Reading it directly still reports its original cause.
+            if !matches!(selected.result.r#type, StaticType::Metric(_)) {
+                continue;
+            }
+            let analysis = evaluator.member_analysis(
+                receiver,
+                completed,
+                member.cell,
+                &selected.result,
+                fetch,
+            )?;
+            (
+                analysis.returns,
+                selection_binding(store, member.key, member.cell, member.name, path)?,
+            )
+        } else {
+            let formula = member.application(*receiver);
+            let result = evaluator.evaluate(&formula, &mut *fetch)?;
+            let StaticType::Metric(metric) = result.r#type else {
+                continue;
+            };
+            (
+                metric.result,
+                selection_binding(store, None, &formula.id()?, member.name, path)?,
+            )
+        };
+        let result = types.with_definitions(&returns)?;
         metrics.push(MetricMember {
             name: member.name.into(),
             type_label: result.name,
@@ -141,11 +161,28 @@ pub(super) fn metric_view(
             applicability: member.applicability,
         });
     }
+    let mut system_id = false;
+    let mut roles = BTreeMap::new();
+    if result_type.has_product_type() {
+        let null = crate::semantic_plan::Type::builtin(crate::semantic_plan::identity::BuiltinKind::Null);
+        if let Some(fields) = result_type.product_layout(&null)? {
+            system_id = crate::semantic_plan::identity::is_system_id(&fields);
+            if !dimension && !system_id {
+                for field in fields.iter().filter(|field| {
+                    crate::semantics::identifier(&field.name)
+                }) {
+                    roles.insert(field.name.clone(), types.describe_type(&field.dtype, None)?.name);
+                }
+            }
+        }
+    }
     let descriptor = SymbolicView {
         name: name.into(),
         r#type: result,
         domain,
         invertible,
+        system_id,
+        roles,
         metrics,
         functions,
         common_functions,
@@ -167,7 +204,23 @@ pub(crate) struct SelectedMember<'a> {
     pub name: &'a str,
     pub key: Option<&'a Key>,
     pub cell: &'a crate::storage::CellId,
+    pub parts: Vec<crate::storage::CellId>,
     pub applicability: Applicability,
+}
+
+impl SelectedMember<'_> {
+    pub(crate) fn application(
+        &self,
+        receiver: crate::storage::CellId,
+    ) -> crate::storage::CellFormula {
+        use crate::storage::CellFormula;
+        if self.parts.is_empty() {
+            CellFormula::application(receiver, *self.cell)
+        } else {
+            let metrics = std::iter::once(*self.cell).chain(self.parts.iter().copied());
+            CellFormula::piecewise_application(receiver, metrics)
+        }
+    }
 }
 
 impl Selection {
@@ -200,6 +253,11 @@ impl Selection {
                     name,
                     key: key.as_ref(),
                     cell,
+                    parts: candidate
+                        .parts
+                        .iter()
+                        .map(|id| self.candidates[id - 1].1)
+                        .collect(),
                     applicability: if entry.full {
                         Applicability::Full
                     } else {
@@ -256,8 +314,9 @@ fn metric_ambiguity(
 ) -> Result<CoreError, CoreError> {
     let candidates = best
         .iter()
-        .map(|candidate| {
-            let (key, cell) = &candidates[candidate.id - 1];
+        .flat_map(|candidate| candidate.ids())
+        .map(|id| {
+            let (key, cell) = &candidates[id - 1];
             let mut binding = selection_binding(store, key.as_ref(), cell, name, path)?;
             {
                 let same_name = candidates
@@ -302,6 +361,40 @@ struct Reader<'a> {
     views: crate::storage::LocalCells,
     path: &'a str,
 }
+impl crate::storage::ReadCells for Reader<'_> {
+    fn cell(&mut self, id: &CellId) -> Result<Arc<crate::storage::GraphCell>, CoreError> {
+        let mut overlay = crate::storage::CellOverlay {
+            store: self.store,
+            local: &self.views,
+        };
+        crate::storage::ReadCells::cell(&mut overlay, id)
+    }
+
+    fn builtin_types(&self) -> Option<crate::temporal::Types> {
+        Some(self.store.sdk_types().clone())
+    }
+}
+
+impl IdentityProjection for Reader<'_> {
+    fn complete(&mut self, formula: crate::storage::CellFormula) -> Result<CellId, CoreError> {
+        self.evaluate(formula)
+    }
+
+    fn key_selection(
+        &self,
+        receiver: CellId,
+        roots: &[crate::semantic_plan::identity::NominalDeclKey],
+        history: &std::collections::BTreeMap<
+            crate::semantic_plan::identity::NominalDeclKey,
+            CellId,
+        >,
+    ) -> Result<Selection, CoreError> {
+        crate::semantic_plan::evaluation::Evaluator::base_key_selection(
+            receiver, roots, history, &mut self.store.names(),
+        )
+    }
+}
+
 impl Reader<'_> {
     fn fetch(
         &self,
@@ -379,6 +472,17 @@ impl Reader<'_> {
         name: &str,
         qualification: Option<&Qualification>,
     ) -> Result<(crate::storage::CellId, Option<BindingView>), CoreError> {
+        if name.starts_with('@') {
+            return Err("system ID is opaque; use .id.type or .id.key".into());
+        }
+        if let Ok(index) = name.parse::<usize>() {
+            if let Some(part) = self.key_position(current, index)? {
+                return Ok((part, None));
+            }
+        }
+        if let Some(part) = self.identity_part(current, name)? {
+            return Ok((part, None));
+        }
         let decision = self.select(current, Some(name), qualification)?;
         let mut binding = None;
         if decision.names.len() == 1 && !decision.formula.operation.is_projection() {
@@ -431,6 +535,7 @@ impl Reader<'_> {
                     });
                 }
                 let operation = match method.as_str() {
+                    "id" => return Err("read the system ID as .id".into()),
                     "defined" if call_arguments.is_empty() => Operation::Defined,
                     "witness" if call_arguments.is_empty() => Operation::Witness,
                     method => Operation::Call {
@@ -663,23 +768,19 @@ mod tests {
         ));
         let cell = owner.with(|| {
             owner.0.command(crate::Transaction::Begin).unwrap();
+            let declared_formula = CellFormula {
+                operation: Operation::fixture(
+                    "domain-fixture".into(),
+                    crate::storage::cell_operation::Datum::String("sample.Input".into()),
+                ),
+                inputs: vec![],
+            };
             let declared = owner
                 .0
                 .store
-                .cell_put(&CellFormula {
-                    operation: Operation::fixture(
-                        "domain-fixture".into(),
-                        crate::storage::cell_operation::Datum::String("sample.Input".into()),
-                    ),
-                    inputs: vec![],
-                })
-                .unwrap();
-            owner
-                .0
-                .store
-                .cell_complete(
-                    &declared,
-                    &Completed::new(
+                .save_cell(
+                    declared_formula,
+                    Completed::new(
                         OwnedValue::Set {
                             plan: crate::semantic_plan::values::SetPlan::Static(
                                 domain_type.clone(),
@@ -711,27 +812,23 @@ mod tests {
                     },
                 )
                 .unwrap();
-            let cell = owner
-                .0
-                .store
-                .cell_put(&CellFormula {
-                    operation: Operation::fixture(
-                        "saved-metric-read-fixture".into(),
-                        crate::storage::cell_operation::Datum::Integer(7),
-                    ),
-                    inputs: vec![],
-                })
-                .unwrap();
+            let cell_formula = CellFormula {
+                operation: Operation::fixture(
+                    "saved-metric-read-fixture".into(),
+                    crate::storage::cell_operation::Datum::Integer(7),
+                ),
+                inputs: vec![],
+            };
             let expression = Expr::Node(Box::new(crate::formula::Expression {
                 meta: Default::default(),
                 kind: ExpressionKind::Literal { value: 7.into() },
             }));
-            owner
+            let cell = owner
                 .0
                 .store
-                .cell_complete(
-                    &cell,
-                    &Completed::new(
+                .save_cell(
+                    cell_formula,
+                    Completed::new(
                         OwnedValue::Metric(MetricPlan {
                             shape: crate::model::MetricShape::Scalar,
                             source: Source::Nominal {
@@ -776,13 +873,12 @@ mod tests {
                 operation: Operation::Scope(scope.clone()),
                 inputs: vec![],
             };
-            let scope_cell = owner.0.store.cell_put(&formula).unwrap();
-            owner
+            let scope_cell = owner
                 .0
                 .store
-                .cell_complete(
-                    &scope_cell,
-                    &Completed::new(OwnedValue::Scope(scope), StaticType::Scope).unwrap(),
+                .save_cell(
+                    formula,
+                    Completed::new(OwnedValue::Scope(scope), StaticType::Scope).unwrap(),
                 )
                 .unwrap();
             owner
@@ -869,23 +965,19 @@ mod tests {
                     name: "Other".into(),
                 },
             ));
+            let cell_formula = CellFormula {
+                operation: Operation::fixture(
+                    "domain-fixture".into(),
+                    crate::storage::cell_operation::Datum::String("sample.Other".into()),
+                ),
+                inputs: vec![],
+            };
             let cell = owner
                 .0
                 .store
-                .cell_put(&CellFormula {
-                    operation: Operation::fixture(
-                        "domain-fixture".into(),
-                        crate::storage::cell_operation::Datum::String("sample.Other".into()),
-                    ),
-                    inputs: vec![],
-                })
-                .unwrap();
-            owner
-                .0
-                .store
-                .cell_complete(
-                    &cell,
-                    &Completed::new(
+                .save_cell(
+                    cell_formula,
+                    Completed::new(
                         OwnedValue::Set {
                             plan: crate::semantic_plan::values::SetPlan::Static(other.clone()),
                             source: None,

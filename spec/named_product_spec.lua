@@ -9,14 +9,14 @@ tq.use('JoinRoleInputs')
 describe('Named Cartesian products',function()
   it('rejects structural product fields that were never declared',function()
     local ns=tq.namespace('LogicalDimensionProducts')
-    ns.A=tq.dimension()
-    ns.B=tq.dimension()
+    ns.A=tq.dimension{key = tq.Integer}
+    ns.B=tq.dimension{key = tq.Integer}
     local record=tq.product{buyer=ns.A,seller=ns.A,details=tq.product{flag=tq.Bool,text=tq.String}}
     expect.raises_exact('no metric absent',function() return record.absent end)
   end)
   it('projects named and positional tuple components',function()
     local ns=projection_ns
-    ns.Item=tq.dimension()
+    ns.Item=tq.dimension{key = tq.Integer}
     ns.Item:with_namespace(ns):declare('raw',tq.Number)
     ns.Item:with_namespace(ns).payload=tq.tuple{buyer=ns.Item.raw,seller=ns.Item.raw+1,
       nested=tq.tuple{amount=ns.Item.raw,flag=false}}
@@ -46,16 +46,16 @@ describe('Named Cartesian products',function()
 
   it('projects arbitrary arity and nested fields from stored components',function()
     local ns=tq.file_namespace('product_recovery')
-    ns.Row=tq.dimension()
+    ns.Row=tq.dimension{key = tq.Number}
     local Row=ns.Row:with_namespace(ns)
     local price=tq.product{amount=tq.Number,currency=tq.String}
     local record=tq.product{enabled=tq.Bool,label=tq.String,price=price}
-    Row:declare('id',tq.Number,{inverse=true})
+    Row.identifier = Row.id.key[1]
     Row:declare('payload',record)
     Row:declare('optional_currency',tq.String|nil)
     Row.optional=Row.optional_currency:is_not():choose(tq.tuple{amount=Row.payload.price.amount,currency=Row.optional_currency:coalesce('usd')},nil)
     local source=ns.Row:materialized_as{database='fixture',table='flat_products'}
-    source.ID=Row.id
+    source.ID=Row.id.key[1]
     source.ENABLED=Row.payload.enabled
     source.LABEL=Row.payload.label
     source.AMOUNT=Row.payload.price.amount
@@ -73,13 +73,13 @@ describe('Named Cartesian products',function()
 
   it('disambiguates same-type roles in named cross joins',function()
     local ns=tq.namespace('JoinRoleInputs')
-    ns.User=tq.dimension()
-    ns.Flag=tq.dimension()
+    ns.User=tq.dimension{key = tq.String}
+    ns.Flag=tq.dimension{key = tq.Bool}
     local User=ns.User:with_namespace(ns)
     local Flag=ns.Flag:with_namespace(ns)
-    User:declare('id',tq.String,{inverse=true})
+    User.identifier = User.id.key[1]
     User:declare('email',tq.String)
-    Flag:declare('id',tq.Bool,{inverse=true})
+    Flag.identifier = Flag.id.key[1]
     local saved=require('spec.saved_support')
     saved.bind(ns.User,User,{'id','email'},'join_users')
     saved.bind(ns.Flag,Flag,{'id'},'join_flags',{{id=false},{id=true}})
@@ -89,8 +89,8 @@ describe('Named Cartesian products',function()
     local out=ns.Grid:with_namespace(tq.file_namespace("joined_roles"))
     out.buyer_email=Buyer.email
     out.seller_email=Seller.email
-    out.enabled_value=grid.enabled.id
+    out.enabled_value=grid.enabled.id.key[1]
     expect.raises_exact('metric email is not applicable to receiver domain',function() return grid.email end)
-    expect.raises_exact('product components must have the same source',function() return tq.tuple{user=User.id,flag=Flag.id} end)
+    expect.raises_exact('product components must have the same source',function() return tq.tuple{user=User.id.key[1],flag=Flag.id.key[1]} end)
   end)
 end)

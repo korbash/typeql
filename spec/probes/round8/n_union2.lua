@@ -7,6 +7,6 @@ local W = tq.use("probe_w4").build(s, dwh)
 local N, n, Mm, mm = W.N, W.n, W.Mm, W.mm
 local O = tq.file_namespace("output")
 local out = N:with_namespace(O)
-out.id = n.id
+out.identifier = n.id.key[1]
 out.v = N:case{{n.i:eq(1), n.i}, {n.i:eq(3), n.s}, {n.i:eq(2), n.x}}
 return out

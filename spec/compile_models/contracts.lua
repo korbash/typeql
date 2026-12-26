@@ -5,15 +5,15 @@ local namespace = 'sql.compile_contracts'
 local queries = tq.namespace(namespace)
 local function scope(name) return tq.namespace(namespace .. '.' .. name) end
 tq.set_default_namespace(scope('group_keys'))
-tq.use('JoinRoleInputs', {only={'email','id'}})
+tq.use('JoinRoleInputs', {only={'email','identifier'}})
 tq.use('ActorNavigationDetails', {only={'title'}})
 
 -- Ordinary base properties use their names as physical columns.
 do
   local ns=scope('ordinary_names')
-  ns.Row=tq.dimension()
+  ns.Row=tq.dimension{key = tq.String}
   local Row=ns.Row:with_namespace(ns)
-  Row:declare('id',tq.String,{inverse=true})
+  Row.identifier = Row.id.key[1]
   Row:declare('name',tq.String)
   Row:declare('kind',tq.Number)
   Row:declare('property',tq.Bool)
@@ -24,9 +24,9 @@ end
 -- A nested tuple field projects its underlying aggregate.
 do
   local ns=scope('summary_source')
-  ns.Item=tq.dimension()
+  ns.Item=tq.dimension{key = tq.String}
   local Item=ns.Item:with_namespace(ns)
-  Item:declare('id',tq.String,{inverse=true})
+  Item.identifier = Item.id.key[1]
   saved.bind(ns.Item,Item,{'id'},'summary_source')
   local out=tq.Unit:with_namespace(scope('summary'))
   local count=Item:count()
@@ -40,11 +40,11 @@ end
 -- Only explicitly selected properties have physical columns.
 do
   local ns=scope('selected_source')
-  ns.Item=tq.dimension()
+  ns.Item=tq.dimension{key = tq.String}
   local Item=ns.Item:with_namespace(ns)
-  Item:declare('id',tq.String,{inverse=true})
+  Item.identifier = Item.id.key[1]
   Item:declare('hidden',tq.Number)
-  local Selected=Item:with_namespace(ns:only{'id'})
+  local Selected=Item:with_namespace(ns:only{'identifier'})
   saved.bind(ns.Item,Selected,{'id'},'selected_source')
   local out=Item:with_namespace(scope('hidden_read'))
   out.value=Item.hidden
@@ -70,18 +70,18 @@ end
 -- Named products retain nullable decoded fields and role-qualified joins.
 do
   local ns=scope('product_recovery')
-  ns.Row=tq.dimension()
+  ns.Row=tq.dimension{key = tq.Number}
   local Row=ns.Row:with_namespace(ns)
   local price=tq.product{amount=tq.Number,currency=tq.String}
   local record=tq.product{enabled=tq.Bool,label=tq.String,price=price}
-  Row:declare('id',tq.Number,{inverse=true})
+  Row.identifier = Row.id.key[1]
   Row:declare('payload',record)
   Row:declare('optional_currency',tq.String|nil)
   -- The optional price shares the stored amount: it is a formula over the
   -- stored properties, and the nested payload is assembled from its columns.
   Row.optional=Row.optional_currency:is_not():choose(tq.tuple{amount=Row.payload.price.amount,currency=Row.optional_currency:coalesce('usd')},nil)
   local source=ns.Row:materialized_as{database='fixture',table='flat_products'}
-  source.ID=Row.id
+  source.ID=Row.id.key[1]
   source.ENABLED=Row.payload.enabled
   source.LABEL=Row.payload.label
   source.AMOUNT=Row.payload.price.amount
@@ -100,13 +100,13 @@ end
 -- Same-domain buyer and seller are separate roles.
 do
   local ns=tq.namespace('JoinRoleInputs')
-  ns.User=tq.dimension()
-  ns.Flag=tq.dimension()
+  ns.User=tq.dimension{key = tq.String}
+  ns.Flag=tq.dimension{key = tq.Bool}
   local User=ns.User:with_namespace(ns)
   local Flag=ns.Flag:with_namespace(ns)
-  User:declare('id',tq.String,{inverse=true})
+  User.identifier = User.id.key[1]
   User:declare('email',tq.String)
-  Flag:declare('id',tq.Bool,{inverse=true})
+  Flag.identifier = Flag.id.key[1]
   saved.bind(ns.User,User,{'id','email'},'join_users')
   saved.bind(ns.Flag,Flag,{'id'},'join_flags',{{id=false},{id=true}})
   local grid=tq.product{buyer=ns.User,seller=ns.User,enabled=ns.Flag}
@@ -115,13 +115,13 @@ do
   local out=queries.roles:with_namespace(scope("joined_roles"))
   out.buyer_email=Buyer.email
   out.seller_email=Seller.email
-  out.enabled_value=grid.enabled.id
+  out.enabled_value=grid.enabled.id.key[1]
 end
 
 -- An unbound nominal product cannot be displayed.
 do
   local ns = scope("unbound")
-  ns.A = tq.dimension()
+  ns.A = tq.dimension{key = tq.Integer}
   local product = tq.product{buyer=ns.A,seller=ns.A}
   queries:with_fields_in(scope("unbound_projections")).unbound=product
   queries.unbound:with_namespace(ns).buyer_fact=product.buyer
@@ -130,15 +130,15 @@ end
 -- Rename a published formula at display without changing its computation.
 do
   local ns=scope('imported_formulas')
-  ns.User=tq.dimension()
-  ns.Bot=tq.dimension()
+  ns.User=tq.dimension{key = tq.String}
+  ns.Bot=tq.dimension{key = tq.String}
   local User=ns.User:with_namespace(ns)
-  User:declare('id',tq.String,{inverse=true})
+  User.identifier = User.id.key[1]
   saved.bind(ns.User,User,{'id'},'external_users')
   local provider=scope('label_provider')
-  User:with_namespace(provider).label=User.id:lower()
+  User:with_namespace(provider).label=User.id.key[1]:lower()
   local Bot=ns.Bot:with_namespace(ns)
-  Bot:declare('id',tq.String,{inverse=true})
+  Bot.identifier = Bot.id.key[1]
   saved.bind(ns.Bot,Bot,{'id'},'external_bots')
   local actor=tq.one_of{ns.User,ns.Bot}
   actor.is_bot=actor:is(ns.Bot)
@@ -149,13 +149,13 @@ end
 -- Equivalent aliases can be compared in a filter.
 do
   local ns=scope('membership_aliases')
-  ns.User=tq.dimension()
+  ns.User=tq.dimension{key = tq.String}
   local User=ns.User:with_namespace(ns)
-  User:declare('id',tq.String,{inverse=true})
+  User.identifier = User.id.key[1]
   saved.bind(ns.User,User,{'id'},'membership_alias_users',{{id='a'},{id='b'}})
   local aliases=scope('fact_aliases')
   local out=User:with_namespace(aliases)
-  out.user=User.id:inverse(User.id)
+  out.user=User.id.key[1]:inverse(User.id.key[1])
   out.user_id=out.user
   queries.aliases = User:filter(out.user:is(out.user_id))
 end
@@ -163,18 +163,18 @@ end
 -- Disjoint alternatives remain explicit even when one key repeats.
 do
   local schema=scope('classification_inputs')
-  schema.A=tq.dimension()
-  schema.B=tq.dimension()
+  schema.A=tq.dimension{key = tq.Number}
+  schema.B=tq.dimension{key = tq.Number}
   local A,B=schema.A:with_namespace(schema),schema.B:with_namespace(schema)
-  A:declare('id',tq.Number,{inverse=true})
+  A.identifier = A.id.key[1]
   A:declare('optional',tq.String|nil)
-  B:declare('id',tq.Number,{inverse=true})
+  B.identifier = B.id.key[1]
   saved.bind(schema.A,A,{'id','optional'},'classification_a',{{id=0},{id=5,optional=''}})
   saved.bind(schema.B,B,{'id'},'classification_b',{{id=0}})
   local cases=scope('classification_outputs')
   local union=tq.one_of{A,B}
   union.tech=union:case{{union:is(A),'cv'},{union:is(B),'lite'}}
-  local nullable=A:case{{A.id:is(0),'cv'}}
+  local nullable=A:case{{A.id.key[1]:is(0),'cv'}}
   local classified=A:with_namespace(scope('classification_fallback'))
   local fallback=nullable:coalesce('lite')
   classified.tech=fallback
@@ -185,9 +185,9 @@ end
 -- A renamed projection retains its exact filtered population.
 do
   local schema=scope('subset_deals')
-  schema.Deal=tq.dimension()
+  schema.Deal=tq.dimension{key = tq.Number}
   local Deal=schema.Deal:with_namespace(schema)
-  Deal:declare('id',tq.Number,{inverse=true})
+  Deal.identifier = Deal.id.key[1]
   Deal:declare('amount',tq.Number)
   saved.bind(schema.Deal,Deal,{'id','amount'},'subset_deals',{{id=1,amount=5},{id=2,amount=15}})
   local selected=Deal:filter(Deal.amount:gt(0))
@@ -202,9 +202,9 @@ end
 -- Both named filter branches stay visible in the union.
 do
   local ns=scope('named_subsets')
-  ns.Deal=tq.dimension()
+  ns.Deal=tq.dimension{key = tq.Number}
   local Deal=ns.Deal:with_namespace(ns)
-  Deal:declare('id',tq.Number,{inverse=true})
+  Deal.identifier = Deal.id.key[1]
   Deal:declare('amount',tq.Number)
   saved.bind(ns.Deal,Deal,{'id','amount'},'named_subsets',{{id=1,amount=5},{id=2,amount=15}})
   ns.Cheap=Deal:filter(Deal.amount:lt(10))
@@ -227,7 +227,7 @@ do
   local User=catalog('User',{email=tq.String},{{id='shared',email='shared@example.test'}})
   local Service=catalog('Service',{},{{id='service'}})
   local metrics=scope('actor_kind')
-  Bot:with_namespace(metrics).bot_type=kind.id:inverse(bot.kind_key)
+  Bot:with_namespace(metrics).bot_type=kind.id.key[1]:inverse(bot.kind_key)
   local Actor=tq.one_of{User,Bot}
   local AnyActor=tq.one_of{Actor,Service}
   local nested=AnyActor:with_namespace(metrics).bot_type
@@ -252,9 +252,9 @@ end
 -- Defined includes false and excludes absent booleans.
 do
   local ns=scope('confirmed_users')
-  ns.User=tq.dimension()
+  ns.User=tq.dimension{key = tq.Number}
   local User=ns.User:with_namespace(ns)
-  User:declare('id',tq.Number,{inverse=true})
+  User.identifier = User.id.key[1]
   User:declare('confirmed',tq.Bool|nil)
   saved.bind(ns.User,User,{'id','confirmed'},'confirmed_users')
   queries.present = User.confirmed:defined()
@@ -263,12 +263,12 @@ end
 -- An explicit inverse reads stored normalization without recomputing it.
 do
   local ns=scope('normalized_user')
-  ns.User=tq.dimension()
+  ns.User=tq.dimension{key = tq.Number}
   local User=ns.User:with_namespace(ns)
-  User:declare('id',tq.Number,{inverse=true})
+  User.identifier = User.id.key[1]
   User:declare('email',tq.String)
   local source=ns.User:materialized_as{database='fixture',table='normalized_users'}
-  source.USER_ID=User.id
+  source.USER_ID=User.id.key[1]
   -- Stored emails are already lower-case: the trusted inverse is the identity.
   source.NORMALIZED=User.email:lower():with_inverse(function(v) return v end)
   ns.NORMALIZED_USERS=source
@@ -279,12 +279,12 @@ end
 -- Reference recovery uses the declared inverse key.
 do
   local ns=scope('buyer_emails')
-  ns.User=tq.dimension()
-  ns.Deal=tq.dimension()
+  ns.User=tq.dimension{key = tq.Number}
+  ns.Deal=tq.dimension{key = tq.Number}
   local User,Deal=ns.User:with_namespace(ns),ns.Deal:with_namespace(ns)
-  User:declare('id',tq.Number,{inverse=true})
+  User.identifier = User.id.key[1]
   User:declare('email',tq.String,{inverse=true})
-  Deal:declare('deal_id',tq.Number,{inverse=true})
+  Deal.deal_id = Deal.id.key[1]
   Deal:declare('buyer_email',tq.String|nil)
   saved.bind(ns.User,User,{'id','email'},'users_by_email')
   saved.bind(ns.Deal,Deal,{'deal_id','buyer_email'},'deals_by_email')
@@ -307,9 +307,9 @@ end
 -- Membership case tests the manager fact, while both outputs stay on Active.
 do
   local ns=scope('case_manager_inputs')
-  ns.User=tq.dimension()
+  ns.User=tq.dimension{key = tq.Number}
   local User=ns.User:with_namespace(ns)
-  User:declare('id',tq.Number,{inverse=true})
+  User.identifier = User.id.key[1]
   User:declare('manager_id',tq.Number)
   User:declare('name',tq.String)
   User:declare('active',tq.Bool)
@@ -318,7 +318,7 @@ do
   local Active=ns.Active
   local Admin=User:filter(User.active:is_not(true))
   local input=Active:with_namespace(scope('case_manager_metrics'))
-  input.manager=User.id:inverse(Active:with_namespace(ns).manager_id)
+  input.manager=User.id.key[1]:inverse(Active:with_namespace(ns).manager_id)
   local out=Active:with_namespace(scope('case_manager_rows'))
   out.status=Active:case{{input.manager:is(Active),'active'},default='other'}
   out.is_active=out.status:is('active')
@@ -329,9 +329,9 @@ end
 -- Temporal shifts for a compound lookup preserve date and hour precision.
 do
   local schema=scope('calendar_lookup')
-  schema.Event=tq.dimension()
+  schema.Event=tq.dimension{key = tq.Number}
   local Event=schema.Event:with_namespace(schema)
-  Event:declare('id',tq.Number,{inverse=true})
+  Event.identifier = Event.id.key[1]
   Event:declare('day',tq.Day)
   Event:declare('category',tq.String)
   Event:declare('amount',tq.Number)
@@ -354,9 +354,9 @@ end
 -- Constant and mixed tuples stay on the declared row domain.
 do
   local schema=scope('constant_table')
-  schema.Row=tq.dimension()
+  schema.Row=tq.dimension{key = tq.Number}
   local Row=schema.Row:with_namespace(schema)
-  Row:declare('id',tq.Number,{inverse=true})
+  Row.identifier = Row.id.key[1]
   Row:declare('optional',tq.Number|nil)
   saved.bind(schema.Row,Row,{'id','optional'},'constant_table')
   local out=Row:with_namespace(scope('constant_fields'))
@@ -376,10 +376,10 @@ end
 -- Exact literals of a formula need no stored status column.
 do
   local ns=scope('literal_decoder_type')
-  ns.Item=tq.dimension()
+  ns.Item=tq.dimension{key = tq.String}
   local Item=ns.Item:with_namespace(ns)
-  Item:declare('id',tq.String,{inverse=true})
-  Item.status=Item:case{{Item.id:is('first'),'closed'},default='open'}
+  Item.identifier = Item.id.key[1]
+  Item.status=Item:case{{Item.id.key[1]:is('first'),'closed'},default='open'}
   saved.bind(ns.Item,Item,{'id'},'raw_items')
   queries.decoder = Item
 end
@@ -387,12 +387,12 @@ end
 -- A namespace callable can return the classified union display.
 do
   local schema=scope('callable_sources')
-  schema.Item=tq.dimension()
-  schema.Archive=tq.dimension()
+  schema.Item=tq.dimension{key = tq.Number}
+  schema.Archive=tq.dimension{key = tq.Number}
   local Item=schema.Item:with_namespace(schema)
   local Archive=schema.Archive:with_namespace(schema)
-  Item:declare('id',tq.Number,{inverse=true})
-  Archive:declare('id',tq.Number,{inverse=true})
+  Item.identifier = Item.id.key[1]
+  Archive.identifier = Archive.id.key[1]
   Item:declare('amount',tq.Number)
   Archive:declare('amount',tq.Number)
   local bind=saved.bind
@@ -409,9 +409,9 @@ end
 -- A reserved-looking physical column is data.
 do
   local ns=scope('runtime_column')
-  ns.Item=tq.dimension()
+  ns.Item=tq.dimension{key = tq.String}
   local Item=ns.Item:with_namespace(ns)
-  Item:declare('id',tq.String,{inverse=true})
+  Item.identifier = Item.id.key[1]
   Item:declare('_runtime',tq.Number)
   saved.bind(ns.Item,Item,{'id','_runtime'},'runtime_named_storage')
   queries.runtime = Item
@@ -420,18 +420,18 @@ end
 -- Method calls retain their classification and grouping plans.
 do
   local ns=scope('builtin_formula_input')
-  ns.Item=tq.dimension()
+  ns.Item=tq.dimension{key = tq.Number}
   local Item=ns.Item:with_namespace(ns)
-  Item:declare('id',tq.Number,{inverse=true})
+  Item.identifier = Item.id.key[1]
   Item:declare('amount',tq.Number)
   saved.bind(ns.Item,Item,{'id','amount'},'formula_items',{{id=1,amount=5}})
   local amount=Item.amount
   local condition=amount:gt(0)
   local classified=condition:choose('positive','other')
-  local total=amount:sum{by=Item.id}
+  local total=amount:sum{by=Item.id.key[1]}
   local out=Item:with_namespace(scope('classification'))
   out.kind=classified
-  local built=Item.id:literal('builder')
+  local built=Item.id.key[1]:literal('builder')
   out.label=built
   local grouped=total:defined()
   grouped.total=total
@@ -442,9 +442,9 @@ end
 -- Ordered cases keep false and nullable branches in the source rows.
 do
   local ns=scope('case_rows')
-  ns.Row=tq.dimension()
+  ns.Row=tq.dimension{key = tq.Number}
   local Row=ns.Row:with_namespace(ns)
-  Row:declare('id',tq.Number,{inverse=true})
+  Row.identifier = Row.id.key[1]
   Row:declare('amount',tq.Number)
   saved.bind(ns.Row,Row,{'id','amount'},'case_rows',{{id=1,amount=5}})
   local result=Row:with_namespace(scope('case_output'))
@@ -458,9 +458,9 @@ end
 -- Defined projection narrows optional values.
 do
   local schema=scope('optional_source')
-  schema.Item=tq.dimension()
+  schema.Item=tq.dimension{key = tq.Number}
   local Item=schema.Item:with_namespace(schema)
-  Item:declare('id',tq.Number,{inverse=true})
+  Item.identifier = Item.id.key[1]
   Item:declare('optional',tq.String|nil)
   saved.bind(schema.Item,Item,{'id','optional'},'optional_items',{{id=1,optional='present'},{id=2}})
   local selected = Item.optional:defined()
@@ -470,16 +470,16 @@ end
 -- Explicit inverse identity needs its parameter even when ID is hidden.
 do
   local schema=scope('parameterized_facts')
-  schema.Row=tq.dimension()
+  schema.Row=tq.dimension{key = tq.Number}
   local Row=schema.Row:with_namespace(schema)
-  Row:declare('stored_id',tq.Number,{inverse=true})
+  Row.stored_id = Row.id.key[1]
   Row:declare('label',tq.Number)
   -- with_inverse accepts literals only: the salted id is a formula over the
   -- stored id (logs/T3c/bugs.md T3c-5).
-  Row.id=Row.stored_id+tq.Number:parameter('identity_salt','Offset applied to fact IDs')
+  Row.identifier=Row.stored_id+tq.Number:parameter('identity_salt','Offset applied to fact IDs')
   saved.bind(schema.Row,Row,{'stored_id','label'},'parameterized_facts',{{stored_id=1,label=5},{stored_id=2,label=5}})
-  local first=Row:filter(Row.id:lte(8))
-  local second=Row:filter(Row.id:gte(8))
+  local first=Row:filter(Row.identifier:lte(8))
+  local second=Row:filter(Row.identifier:gte(8))
   local both=tq.one_of{first,second}
   local count=tq.Unit:with_namespace(scope('hidden_id_count'))
   count.total=both:count()
@@ -490,12 +490,12 @@ end
 -- A stored multiple of a property is inverted by rule 5.
 do
   local ns = scope('reverse_builder_item')
-  ns.Item = tq.dimension()
+  ns.Item = tq.dimension{key = tq.String}
   local Item = ns.Item:with_namespace(ns)
-  Item:declare('id',tq.String,{inverse=true})
+  Item.identifier = Item.id.key[1]
   Item:declare('amount',tq.Number)
   local source = ns.Item:materialized_as{database='fixture',table='reverse_builder'}
-  source.PUBLIC_ID = Item.id
+  source.PUBLIC_ID = Item.id.key[1]
   source.AMOUNT_CENTS = Item.amount * 100
   ns.REVERSE_BUILDER = source
   Item:require_storage{from = {ns.REVERSE_BUILDER}}
@@ -505,9 +505,9 @@ end
 -- Conversion arguments reach the SQL dialect intact.
 do
   local ns=scope('converted_inputs')
-  ns.Row=tq.dimension()
+  ns.Row=tq.dimension{key = tq.Number}
   local Row=ns.Row:with_namespace(ns)
-  Row:declare('id',tq.Number,{inverse=true})
+  Row.identifier = Row.id.key[1]
   Row:declare('amount',tq.Number)
   Row:declare('text',tq.String)
   Row:declare('stamp',tq.Time)

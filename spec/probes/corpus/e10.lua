@@ -10,6 +10,6 @@ local O = tq.file_namespace("output")
 local a = tq.tuple(deal.tag, deal.isu, 1)
 local b = tq.tuple(tq.tuple(deal.tag, deal.isu), 1)
 local out = Deal:with_namespace(O)
-out.id = deal.id
+out.identifier = deal.id.key[1]
 out.eq = a:eq(b)
 return out

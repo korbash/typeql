@@ -82,7 +82,7 @@ pub(crate) struct TestRelation<'a> {
     pub conditions: Vec<CellId>,
     /// Physical columns with their declared types.
     pub columns: BTreeMap<String, Type>,
-    pub documents: BTreeMap<String, crate::model::DocumentStorage>,
+    pub documents: BTreeMap<String, crate::model::DocumentFormat>,
     /// Physical names of the row key.
     pub key: Vec<String>,
     /// State assertions on this publication, including those for which no
@@ -171,6 +171,7 @@ pub(crate) fn data_tests(store: &Store) -> Result<Vec<DataTest>> {
             error: None,
         });
     }
+    derived::build(store, None, &mut tests)?;
     tests.sort_by(|a, b| a.id.cmp(&b.id));
     Ok(tests)
 }
@@ -268,8 +269,11 @@ pub(crate) fn untrusted_type(declared: &Type) -> Result<(Type, ReadAs)> {
     for alternative in alternatives {
         let carrier = match alternative.storage_kind()? {
             StorageKind::String => Type::builtin(BuiltinKind::String),
-            StorageKind::Number => Type::builtin(BuiltinKind::Number),
+            StorageKind::Number => crate::scalar::numeric_carrier(&alternative)?,
             StorageKind::Boolean => Type::builtin(BuiltinKind::Bool),
+            StorageKind::DateTime | StorageKind::Time => {
+                crate::scalar::row_carrier(&alternative)?.unwrap_or(alternative)
+            }
             _ => alternative,
         };
         widened = widened.union(&carrier)?;
@@ -344,7 +348,7 @@ fn value_check(store: &Store, declared: &Type) -> Result<std::result::Result<boo
 
 impl<'a> TestRelation<'a> {
     pub(crate) fn scalar_key(&self) -> Option<&String> {
-        self.row_key.is_scalar().then(|| &self.key[0])
+        self.row_key.null_excludes_row.then(|| &self.key[0])
     }
 
     pub(crate) fn new(
@@ -450,7 +454,7 @@ fn table_tests(
     let key = &relation.key;
     let mut row_premises = Vec::new();
     if !relation.conditions.is_empty() {
-        row_premises.push(if representation.row_inverse.is_empty() {
+        row_premises.push(if representation.row_conditions().is_empty() {
             format!("{name}: строки выведены из фильтра хранимого множества")
         } else {
             format!("{name}: строки заданы with_inverse")
@@ -492,7 +496,7 @@ fn table_tests(
         table,
         domain,
         representation.optional,
-        row_key.rule.name(),
+        row_key.population_rule(),
         key_roles,
         &relation.conditions,
         condition_slots,
@@ -504,9 +508,13 @@ fn table_tests(
         None => scope,
     };
     let origin = origin(store, binding)?;
-    let (domain_name, single_row) = match store.require_result(&domain)?.r#type {
-        StaticType::Set(dtype) => (Some(dtype.presentation()?), unit_domain(&dtype)?),
-        _ => (None, false),
+    let (domain_name, unit, singleton) = match store.require_result(&domain)?.r#type {
+        StaticType::Set(dtype) => (
+            Some(dtype.presentation()?),
+            unit_domain(&dtype)?,
+            store.singleton_root(&dtype)?,
+        ),
+        _ => (None, false, false),
     };
     // A statement with a query, or with the reason it has no evidence.
     let mut queries = Vec::new();
@@ -626,7 +634,7 @@ fn table_tests(
     if explicit.is_some() {
         premises.push(format!("{name}: явный key"));
     }
-    if single_row {
+    if unit || singleton || row_key.rule == RowKeyRule::SingleRow {
         // An explicit key has its own uniqueness check. Its distinct values
         // cannot justify storing two rows of the sole possible fact.
         let check = if key.is_empty() {
@@ -634,15 +642,27 @@ fn table_tests(
         } else {
             "unit_cardinality"
         };
-        let (description, query) = if !representation.optional && requires_unit(store, &domain)? {
+        // A primary key image or current slice with an empty key can be
+        // empty. Only a proven Unit population implies a required row.
+        let (description, query) = if unit
+            && !representation.optional
+            && requires_unit(store, &domain)?
+        {
             (
                 "Таблица множества с одним фактом хранит ровно одну строку-факт. Нарушитель — число строк-фактов, если оно не равно одному.",
                 TestQuery::NotOne,
             )
         } else {
             (
-                "Для подмножества Unit допустимо не более одной строки-факта. При повторе проверка возвращает число строк-фактов.",
-                TestQuery::Repeated { columns: vec![], nonnull: false },
+                if unit {
+                    "Для подмножества Unit допустимо не более одной строки-факта. При повторе проверка возвращает число строк-фактов."
+                } else {
+                    "При пустом ключе допустимо не более одной строки-факта. При повторе проверка возвращает число строк-фактов."
+                },
+                TestQuery::Repeated {
+                    columns: vec![],
+                    nonnull: false,
+                },
             )
         };
         push(
@@ -693,7 +713,6 @@ fn table_tests(
             None => format!("привязка [{}]", check.source.join(", ")),
         };
         let (kind, description) = match check.kind {
-            
             FactCheckKind::When if check.reason.is_some() => (
                 "when",
                 format!("Условие when определяет допустимость значения. Проверяемая привязка — {location}."),

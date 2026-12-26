@@ -32,6 +32,7 @@ impl Graph {
         name: &str,
         formula: CellFormula,
     ) -> Result<()> {
+        let formula = self.lift_totals(formula)?;
         let cell = match &site.location {
             Some(location) => complete_at(formula, location, Vec::new(), name)?,
             None => complete(formula)?,

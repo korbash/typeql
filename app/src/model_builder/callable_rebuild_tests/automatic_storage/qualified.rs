@@ -6,14 +6,14 @@ fn same_spelling_in_another_namespace_does_not_supply_a_missing_property() {
         "{SCHEMA}\n{}",
         r#"
 local discount = n.Deal:with_namespace(tq.namespace('discounts'))
-discount.id = d.id
+discount.identifier = d.id.key[1]
 discount:declare('amount', tq.Integer)
 "#
     );
     let storage = r#"
 local n = tq.use('sales')
 local t = n.Deal:materialized_as{database='fixture', table='PRICES'}
-t.DEAL_KEY = t.id
+t.DEAL_KEY = t.id.key[1]
 t.PRICE = t.amount
 tq.namespace('warehouse').Prices = t
 "#;

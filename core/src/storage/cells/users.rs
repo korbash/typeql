@@ -161,15 +161,16 @@ mod tests {
     use serde_json::json;
     fn cell(db: &Store, value: i64, inputs: Vec<Input>) -> CellId {
         let id = db
-            .cell_put(&Formula {
-                operation: crate::storage::cell_operation::Operation::fixture(
-                    "test".into(),
-                    crate::storage::cell_operation::Datum::from(json!(value)),
-                ),
-                inputs,
-            })
-            .unwrap();
-        db.cell_complete(&id, &super::test_result(json!(value)))
+            .save_cell(
+                Formula {
+                    operation: crate::storage::cell_operation::Operation::fixture(
+                        "test".into(),
+                        crate::storage::cell_operation::Datum::from(json!(value)),
+                    ),
+                    inputs,
+                },
+                super::test_result(json!(value)),
+            )
             .unwrap();
         id
     }
@@ -424,14 +425,15 @@ mod alias_candidate_tests {
     fn direct_alias_source_edges_replace_atomically_without_an_extra_cell_reference() {
         let db = Store::memory().unwrap();
         let cell = db
-            .cell_put(&Formula {
-                operation: crate::storage::cell_operation::Operation::Literal(
-                    crate::storage::cell_operation::Datum::Integer(1),
-                ),
-                inputs: vec![],
-            })
-            .unwrap();
-        db.cell_complete(&cell, &super::super::test_result(json!(1)))
+            .save_cell(
+                Formula {
+                    operation: crate::storage::cell_operation::Operation::Literal(
+                        crate::storage::cell_operation::Datum::Integer(1),
+                    ),
+                    inputs: vec![],
+                },
+                super::super::test_result(json!(1)),
+            )
             .unwrap();
         let a = NameKey::object("source", "a");
         let b = NameKey::object("source", "b");

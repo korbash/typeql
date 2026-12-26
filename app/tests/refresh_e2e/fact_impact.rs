@@ -2,6 +2,9 @@
 //! remain NULL. Only the exact output difference belongs in the journal.
 use super::{fixture::Run, rows, Action, Case, Integer};
 
+use super::revisioned::producer::Field;
+pub(super) const FIELDS: &[Field] = &[("MANAGER_ID", "INTEGER", "manager_id"), ("LEVEL", "INTEGER", "level"), ("ZONE", "INTEGER", "zone"), ("PRICE", "INTEGER", "price"), ("STATE", "TEXT", "state"), ("DISCOUNT", "INTEGER", "discount"), ("NOTE", "TEXT", "note")];
+
 pub(super) const SOURCE: &str = r#"
 local shop = tq.namespace("shop")
 local dwh = tq.namespace("dwh")
@@ -22,11 +25,11 @@ V:declare("note", tq.String | nil,{when=eligible})
 history.User=tq.one_of{V, State("deleted")}
 local H=history.User
 local h=H:materialized_as{database="dwh",table="USERS_HISTORY",changes={input={database="raw",table="USERS"}}}
-h.id=H.id
+h.id=H.key.id.key[1]
 h.revision=H.revision
 h.VERSION=H.version
 h.GENERATION=H.batch.generation
-h.BATCH_ID=H.batch.id
+h.BATCH_ID=H.batch.batch_id
 h.MANAGER_ID = H.manager_id
 h.LEVEL = H.level
 h.ZONE = H.zone
@@ -38,7 +41,7 @@ dwh.USERS_HISTORY=h
 shop.User=H:current()
 local User=shop.User
 local u = User:materialized_as{database="dwh",table="USERS",refresh={mode="incremental"}}
-u.ID = User.id
+u.ID = User.id.key[1]
 u.VERSION=User.version
 u.MANAGER_ID = User.manager_id
 u.LEVEL = User.level
@@ -48,26 +51,20 @@ u.STATE = User.state
 u.DISCOUNT = User.discount
 u.NOTE = User.note
 dwh.USERS=u
-User.manager = User.id:inverse(User.manager_id)
+User.manager = User.id.key[1]:inverse(User.manager_id)
 
 local output = {database="dwh", table="RESULTS", refresh={mode="incremental"}}
 "#;
 
 fn update(output: &str, columns: &str, oracle: &str) -> (Case, Run) {
     let c = Case::new(&(SOURCE.to_owned() + output));
+    c.format("USERS", 1, FIELDS);
     // 1 enters eligibility with NULL, 2 changes version but remains eligible,
     // 3 and 4 change the other argument, 5 only price, 6 only discount.
     // 7 has no delivery but reads the manager (8) leaving eligibility.
     c.raw
         .execute_batch(
-            "ALTER TABLE USERS ADD COLUMN MANAGER_ID INTEGER NOT NULL;
-         ALTER TABLE USERS ADD COLUMN LEVEL INTEGER NOT NULL;
- ALTER TABLE USERS ADD COLUMN ZONE INTEGER NOT NULL;
-         ALTER TABLE USERS ADD COLUMN PRICE INTEGER NOT NULL;
-         ALTER TABLE USERS ADD COLUMN STATE TEXT;
-         ALTER TABLE USERS ADD COLUMN DISCOUNT INTEGER;
-         ALTER TABLE USERS ADD COLUMN NOTE TEXT;
-         INSERT INTO USERS(_batch_id,ID,LEVEL,MANAGER_ID,ZONE,PRICE,STATE,DISCOUNT,NOTE)
+            "INSERT INTO USERS_V1(_batch_id,ID,LEVEL,MANAGER_ID,ZONE,PRICE,STATE,DISCOUNT,NOTE)
          VALUES
          (1,1,1,2,7,11,'ok',NULL,NULL),
          (1,2,2,2,7,12,'ok',5,'yes'),
@@ -103,7 +100,7 @@ fn conditional_slots_follow_each_argument_and_the_related_fact() {
     let (c, run) = update(
         r#"
 local t = User:materialized_as(output)
-t.ID = User.id
+t.ID = User.id.key[1]
 t.PRICE = User.price
 t.DISCOUNT = User.discount
 t.NOTE = User.note
@@ -172,7 +169,7 @@ dwh.RESULTS = t
     // the destination must still be included in the replacement measure.
     c.raw
         .execute_batch(
-            "INSERT INTO USERS(_batch_id,ID,LEVEL,MANAGER_ID,ZONE,PRICE,STATE,DISCOUNT,NOTE)
+            "INSERT INTO USERS_V1(_batch_id,ID,LEVEL,MANAGER_ID,ZONE,PRICE,STATE,DISCOUNT,NOTE)
          VALUES (3,6,1,6,8,16,'ok',NULL,NULL)",
         )
         .unwrap();

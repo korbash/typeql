@@ -139,6 +139,35 @@ fn rebuild(root: &Path, store: &str) -> Value {
     serde_json::from_slice(&output.stdout).unwrap()
 }
 
+/// The addresses of cells that fail while a file cannot be parsed. A
+/// formula is lowered by the type of its receiver (`x.id.key[1]` reads the key
+/// of a known base). A cold build never knew the type of the missing receiver,
+/// a warm one lowered the formula before the edit, so both fail with the same
+/// diagnostic at different addresses. The repaired step compares them exactly.
+fn failed_during_recovery(report: &Value) -> Vec<String> {
+    let errors = report["errors"].as_array().unwrap();
+    if !errors.iter().any(|error| error["code"] == "lua_syntax") {
+        return Vec::new();
+    }
+    // Every failed cell has a diagnostic name `<cell>:<location>`.
+    report["names"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|row| row[0]["kind"] == "diagnostic")
+        .map(|row| {
+            let name = row[0]["value"]["name"].as_str().unwrap();
+            name.split(':').next().unwrap().to_owned()
+        })
+        .collect()
+}
+
+fn without(cells: &[String], text: String) -> String {
+    cells
+        .iter()
+        .fold(text, |text, cell| text.replace(cell, "FAILED"))
+}
+
 fn snapshot_from_report(root: &Path, store: &str, view: &str, report: &Value) -> Snapshot {
     let names = if report["errors"]
         .as_array()
@@ -160,6 +189,7 @@ fn snapshot_from_report(root: &Path, store: &str, view: &str, report: &Value) ->
     } else {
         report["names"].clone()
     };
+    let failed = failed_during_recovery(report);
     let mut errors = report["errors"]
         .as_array()
         .unwrap_or_else(|| panic!("{report}"))
@@ -194,8 +224,8 @@ fn snapshot_from_report(root: &Path, store: &str, view: &str, report: &Value) ->
             .into_iter()
             .map(|(file, line, message)| format!("{file}:{line} {message}"))
             .collect(),
-        cells: pretty(&report["cells"]),
-        names: pretty(&names),
+        cells: without(&failed, pretty(&report["cells"])),
+        names: without(&failed, pretty(&names)),
         sql: text(&["sql", view]),
         schema: text(&["schema"]),
     }
@@ -291,8 +321,81 @@ fn assert_steps(entry: &str, steps: &[Step]) {
     );
 }
 
-const CORE_USER: &str = "\nlocal core = tq.namespace('core')\ncore.User = tq.dimension()\nreturn core.User\n";
-const CORE_USER_K: &str = "\nlocal core = tq.namespace('core')\ncore.User = tq.dimension()\ncore.User:with_namespace(core).k = 1\nreturn core.User\n";
+/// The diagnostics of `typeql check`, which also prepares every returned
+/// view, as sorted `file:line message`.
+fn checked(root: &Path, store: &str) -> Vec<String> {
+    let output = command(root, &["check"], store);
+    let report: Value = serde_json::from_slice(&output.stdout)
+        .unwrap_or_else(|_| panic!("{}", String::from_utf8_lossy(&output.stderr)));
+    let mut errors = report["errors"]
+        .as_array()
+        .unwrap_or_else(|| panic!("{report}"))
+        .iter()
+        .map(|error| {
+            let file = Path::new(error["path"].as_str().unwrap()).file_name().unwrap();
+            let message = error["message"].as_str().unwrap();
+            format!("{}:{} {message}", file.to_string_lossy(), error["line"])
+        })
+        .collect::<Vec<_>>();
+    errors.sort();
+    errors
+}
+
+/// `return ns.NAME` builds no formula: the name is read when the view is
+/// shown. While nobody publishes it, the file reports a missing export of
+/// that namespace at its `return`; a publication by another module is seen
+/// without an edit of the view.
+#[test]
+fn a_returned_object_nobody_publishes_is_a_missing_export_until_it_is_published() {
+    let view = "local ns = tq.namespace('history_errors')\nreturn ns.USERS:with_namespace(tq.namespace('history_USERS'))\n";
+    let publisher = "local ns = tq.namespace('history_errors')\nns.USERS = tq.Unit\nreturn true\n";
+    let verify = |errors: &[String], published: bool, what: &str| {
+        if published {
+            assert!(errors.is_empty(), "{what}: {errors:?}");
+            return;
+        }
+        assert_eq!(errors.len(), 1, "{what}: {errors:?}");
+        let error = &errors[0];
+        assert!(
+            error.starts_with("view.lua:2 ")
+                && error.contains("namespace")
+                && error.contains("history_errors.USERS"),
+            "{what}: {error}"
+        );
+    };
+    let steps: [(&str, Option<&str>, bool); 3] = [
+        ("view.lua", Some(view), false),
+        ("publisher.lua", Some(publisher), true),
+        ("publisher.lua", None, false),
+    ];
+    let warm = root("view");
+    let store = warm.join("warm.redb").to_string_lossy().into_owned();
+    let mut current = std::collections::BTreeMap::new();
+    for (index, (path, source, published)) in steps.into_iter().enumerate() {
+        write(&warm, &[(path, source)]);
+        match source {
+            Some(source) => current.insert(path, source),
+            None => current.remove(path),
+        };
+        let cold = root("view");
+        for (path, source) in &current {
+            write(&cold, &[(path, Some(source))]);
+        }
+        let cold_store = cold.join("cold.redb").to_string_lossy().into_owned();
+        verify(&checked(&cold, &cold_store), published, &format!("cold check of step {}", index + 1));
+        verify(&checked(&warm, &store), published, &format!("warm check of step {}", index + 1));
+        assert_same(
+            &snapshot(&warm, &store, "view.lua"),
+            &snapshot(&cold, &cold_store, "view.lua"),
+            &format!("warm rebuild of step {}", index + 1),
+        );
+    }
+    command(&warm, &["owner", "stop"], &store);
+    verify(&checked(&warm, &store), false, "check after an owner restart");
+}
+
+const CORE_USER: &str = "\nlocal core = tq.namespace('core')\ncore.User = tq.dimension{key=tq.Integer}\nreturn core.User\n";
+const CORE_USER_K: &str = "\nlocal core = tq.namespace('core')\ncore.User = tq.dimension{key=tq.Integer}\ncore.User:with_namespace(core).k = 1\nreturn core.User\n";
 const B_K: &str = "\nlocal core = tq.namespace('core')\ncore.User:with_namespace(core).k = 2\nreturn true\n";
 const MAIN_AB: &str =
     "\nlocal User = tq.namespace('core').User\n\nreturn User\n";
@@ -321,8 +424,8 @@ fn a_duplicate_key_publication_takes_the_key_once_the_holder_drops_it() {
 #[test]
 fn a_duplicate_object_publication_takes_the_key_once_the_holder_drops_it() {
     let a = "\nlocal core = tq.namespace('core')\nreturn 1\n";
-    let a_user = "\nlocal core = tq.namespace('core')\ncore.User = tq.dimension()\nreturn 1\n";
-    let b = "\nlocal core = tq.namespace('core')\ncore.User = tq.dimension()\nreturn true\n";
+    let a_user = "\nlocal core = tq.namespace('core')\ncore.User = tq.dimension{key=tq.Integer}\nreturn 1\n";
+    let b = "\nlocal core = tq.namespace('core')\ncore.User = tq.dimension{key=tq.Integer}\nreturn true\n";
     let main = "\n\n\nreturn tq.namespace('core').User\n";
     let dup: &[&str] = &["b.lua:3 duplicate export core.User"];
     assert_steps(
@@ -344,7 +447,7 @@ fn a_duplicate_object_publication_takes_the_key_once_the_holder_drops_it() {
 
 #[test]
 fn moving_a_metric_between_modules_reports_the_same_holder_as_a_cold_build() {
-    let a = "\nlocal core = tq.namespace('core')\ntq.set_default_namespace(core)\ncore.User = tq.dimension()\nlocal User = core.User\nUser:declare('age', tq.Number)\nUser.double = 5\nreturn User\n";
+    let a = "\nlocal core = tq.namespace('core')\ntq.set_default_namespace(core)\ncore.User = tq.dimension{key=tq.Integer}\nlocal User = core.User\nUser:declare('age', tq.Number)\nUser.double = 5\nreturn User\n";
     let a_moved = a.replace("User.double = 5\n", "");
     let b = "\nlocal core = tq.namespace('core')\ntq.set_default_namespace(core)\ntq.use(core)\nlocal User = core.User\nUser.triple = User.age * 3\nreturn true\n";
     let b_both = b.replace("return true", "User.double = 5\nreturn true");
@@ -371,12 +474,13 @@ fn moving_a_metric_between_modules_reports_the_same_holder_as_a_cold_build() {
 
 #[test]
 fn equal_domains_from_a_changed_dimension_are_one_duplicate_check() {
-    let core = "\nlocal core = tq.namespace('core')\ntq.set_default_namespace(core)\ntq.use(core)\ncore.User = tq.dimension()\nlocal User = core.User\nUser:declare('email', tq.String)\nUser:declare('phone', tq.String|nil)\nreturn User\n";
+    let core = "\nlocal core = tq.namespace('core')\ntq.set_default_namespace(core)\ntq.use(core)\ncore.User = tq.dimension{key=tq.Integer}\nlocal User = core.User\nUser:declare('email', tq.String)\nUser:declare('phone', tq.String|nil)\nreturn User\n";
     let core_total = core.replace("tq.String|nil", "tq.String");
     let m = "\nlocal core = tq.namespace('core')\ntq.set_default_namespace(core)\ntq.use(core)\nlocal User = core.User\ncore.E = User.email:defined()\ncore.P = User.phone:defined()\ncore.E.m = 1\ncore.P.m = 2\nreturn true\n";
-    let main =
-        "\nlocal User = tq.namespace('core').User\nreturn User\n";
+    let main = "\nlocal User = tq.namespace('core').User\nreturn User\n";
     let dup: &[&str] = &["m.lua:9 duplicate export core.m"];
+    let nested: &[&str] =
+        &["m.lua:9 incompatible metric domains core.m: nested domains are not proved disjoint"];
     // When the change makes the two domains equal, the second publication of
     // the module waits at its parked address in both builds and follows its
     // own domain, so it returns when the domains differ again.
@@ -389,10 +493,10 @@ fn equal_domains_from_a_changed_dimension_are_one_duplicate_check() {
                     ("core.lua", Some(core)),
                     ("m.lua", Some(m)),
                 ],
-                &[],
+                nested,
             ),
             (&[("core.lua", Some(&core_total))], dup),
-            (&[("core.lua", Some(core))], &[]),
+            (&[("core.lua", Some(core))], nested),
             (&[("core.lua", Some(&core_total))], dup),
         ],
     );
@@ -400,9 +504,39 @@ fn equal_domains_from_a_changed_dimension_are_one_duplicate_check() {
 
 
 
+/// Selections by published flags are disjoint while the flags test one
+/// value for different roots. The proof follows the flags of another module:
+/// when one of them changes to a test that meets the other, the publication
+/// of one name on both selections is refused, and accepted again afterwards.
+#[test]
+fn selections_by_flags_of_another_module_follow_the_tests_behind_the_flags() {
+    let core = "\nlocal core = tq.namespace('core')\ntq.set_default_namespace(core)\ntq.use(core)\ncore.Shop = tq.dimension{key=tq.Integer}\ncore.Bank = tq.dimension{key=tq.Integer}\ncore.Side = tq.dimension{key=tq.Integer}\nlocal Side = core.Side\nSide:declare('owner', core.Shop | core.Bank | nil)\nSide:declare('amount', tq.Integer | nil)\nSide.of_shop = Side.owner:is(core.Shop)\nSide.of_bank = Side.owner:is(core.Bank)\nreturn Side\n";
+    let core_meeting = core.replace("Side.owner:is(core.Bank)", "Side.owner:is(core.Shop, core.Bank)");
+    assert_ne!(core, core_meeting);
+    let m = "\nlocal core = tq.namespace('core')\ntq.set_default_namespace(core)\ntq.use(core)\nlocal Side = core.Side\ncore.Small = Side:filter(Side.of_shop):filter(Side.amount:lt(10):coalesce(false))\ncore.Banked = Side:filter(Side.of_bank)\ncore.Small.place = 'shop'\ncore.Banked.place = 'bank'\nreturn core.Small\n";
+    let main = "\nlocal core = tq.use('core')\nreturn core.Side\n";
+    let meeting: &[&str] =
+        &["m.lua:9 incompatible metric domains core.place: nested domains are not proved disjoint"];
+    assert_steps(
+        "main",
+        &[
+            (
+                &[
+                    ("main.lua", Some(main)),
+                    ("core.lua", Some(core)),
+                    ("m.lua", Some(m)),
+                ],
+                &[],
+            ),
+            (&[("core.lua", Some(&core_meeting))], meeting),
+            (&[("core.lua", Some(core))], &[]),
+        ],
+    );
+}
+
 #[test]
 fn a_publication_on_a_failed_published_receiver_reports_only_the_cause() {
-    let main = "\nlocal shop = tq.namespace('shop')\ntq.set_default_namespace(shop)\ntq.use(shop)\nshop.User = tq.dimension()\nlocal User = shop.User\nUser:declare('age', tq.Number)\nshop.Broken = User:filter(User.nope:gte(1))      -- 8 broken domain\nlocal Broken = shop.Broken\nBroken.m = 1                                     -- 10 publish on broken domain\nUser.r = User.m                                   -- 11 reader\nBroken.r2 = Broken.m + 1                          -- 12 reader on broken receiver\nUser.r3 = User.r + 1                              -- 13 transitive reader\nlocal L = User:filter(User.nope2:gte(1))          -- 14 local broken\nL.q = 1\nUser.r4 = User.q                                  -- 16\nreturn User\n";
+    let main = "\nlocal shop = tq.namespace('shop')\ntq.set_default_namespace(shop)\ntq.use(shop)\nshop.User = tq.dimension{key=tq.Integer}\nlocal User = shop.User\nUser:declare('age', tq.Number)\nshop.Broken = User:filter(User.nope:gte(1))      -- 8 broken domain\nlocal Broken = shop.Broken\nBroken.m = 1                                     -- 10 publish on broken domain\nUser.r = User.m                                   -- 11 reader\nBroken.r2 = Broken.m + 1                          -- 12 reader on broken receiver\nUser.r3 = User.r + 1                              -- 13 transitive reader\nlocal L = User:filter(User.nope2:gte(1))          -- 14 local broken\nL.q = 1\nUser.r4 = User.q                                  -- 16\nreturn User\n";
     assert_steps(
         "main",
         &[(
@@ -416,21 +550,89 @@ fn a_publication_on_a_failed_published_receiver_reports_only_the_cause() {
     );
 }
 
+fn core_with_bad(formula: &str) -> String {
+    format!("\nlocal core = tq.namespace('core')\ntq.set_default_namespace(core)\ntq.use(core)\ncore.User = tq.dimension{{key=tq.Integer}}\ncore.User:declare('age', tq.Number)\ncore.User.bad = {formula}\nreturn core.User\n")
+}
+// The cause is in another file: this file reports it once, where the image
+// is built; the publication repeats it.
+const IMAGE_OF_BAD: &str = "\nlocal core = tq.use('core')\nlocal User = core.User\nlocal out = User.bad:image{'t'}\nlocal report = tq.file_namespace('report')\nreport:with_fields_in(report).Rows = out\nreturn report.Rows:with_namespace(report)\n";
+const INHERITED: &[&str] = &["core.lua:7 no metric nope", "main.lua:4 no metric nope"];
+
 #[test]
-fn an_ambiguous_lookup_published_on_one_line_is_reported_once() {
-    let main = "\nlocal shop = tq.namespace('shop')\ntq.set_default_namespace(shop)\ntq.use(shop)\nshop.User = tq.dimension()\nshop.Purchase = tq.dimension()\nshop.User.m2 = 1\nshop.Purchase.m2 = 2\nshop.UP = shop.User | shop.Purchase\nshop.UP.d = shop.UP.m2\nreturn shop.User\n";
+fn a_published_image_of_a_failed_value_reports_where_the_image_is_built() {
+    let core = core_with_bad;
+    let (good, broken) = (core("core.User.age + 1"), core("core.User.nope + 1"));
+    let main = IMAGE_OF_BAD;
+    // The cause is in this file: the image and its publication repeat it.
+    let own = "\nlocal core = tq.use('core')\nlocal User = core.User\nUser:with_namespace(core).hit = User.nope2 + 1\nlocal out = User:with_namespace(core).hit:image{'t'}\nlocal report = tq.file_namespace('report')\nreport:with_fields_in(report).Rows = out\nreturn report.Rows:with_namespace(report)\n";
     assert_steps(
         "main",
-        &[(
-            &[("main.lua", Some(main))],
-            &["main.lua:10 ambiguous metric m2"],
-        )],
+        &[
+            (&[("main.lua", Some(main)), ("core.lua", Some(&broken))], INHERITED),
+            (&[("core.lua", Some(&good))], &[]),
+            (&[("main.lua", Some(own)), ("core.lua", Some(&good))], &["main.lua:4 no metric nope2"]),
+            (&[("main.lua", Some(main))], &[]),
+        ],
+    );
+}
+
+/// The file of the image is not executed when its dependency fails again.
+/// The wave reports the published image on the line that builds it, where
+/// a build that executes the file reports the failed operation. The reported
+/// lines, the cells, the SQL and the schema equal a cold build. The
+/// diagnostic Names do not: a cold build names every failed operation of the
+/// file (the read of `bad`), and the site of an operation without a Name of
+/// its own is known only while the file executes.
+#[test]
+fn a_dependency_failing_again_reports_the_lines_of_a_cold_build() {
+    let good = core_with_bad("core.User.age + 1");
+    let broken = core_with_bad("core.User.nope + 1");
+    let warm = root("main");
+    let store = warm.join("warm.redb").to_string_lossy().into_owned();
+    let none: &[&str] = &[];
+    for (step, (source, expected)) in [(&broken, INHERITED), (&good, none), (&broken, INHERITED)]
+        .into_iter()
+        .enumerate()
+    {
+        write(&warm, &[("main.lua", Some(IMAGE_OF_BAD)), ("core.lua", Some(source.as_str()))]);
+        let built = snapshot(&warm, &store, "main.lua");
+        let files = [("main.lua", IMAGE_OF_BAD), ("core.lua", source.as_str())]
+            .map(|(path, source)| (path.to_owned(), source.to_owned()));
+        let cold = cold("main", &files);
+        assert_eq!(cold.errors, expected, "cold build of step {}", step + 1);
+        assert_eq!(built.errors, cold.errors, "warm rebuild of step {}", step + 1);
+        assert_eq!(built.cells, cold.cells, "cells of step {}", step + 1);
+        assert_eq!(built.sql, cold.sql, "sql of step {}", step + 1);
+        assert_eq!(built.schema, cold.schema, "schema of step {}", step + 1);
+    }
+    command(&warm, &["owner", "stop"], &store);
+}
+
+#[test]
+fn an_ambiguous_lookup_published_on_one_line_is_reported_once() {
+    let main = "\nlocal shop = tq.namespace('shop')\ntq.set_default_namespace(shop)\ntq.use(shop)\nshop.User = tq.dimension{key=tq.Integer}\nshop.Purchase = tq.dimension{key=tq.Integer}\nshop.User.m2 = 1\nshop.Purchase.m2 = 2\nshop.UP = shop.User | shop.Purchase\nshop.UP.d = shop.UP.m2\nreturn shop.User\n";
+    // A second function on User from another visible namespace. The same
+    // definition on the disjoint Purchase would join the first one instead.
+    let other = main.replace(
+        "shop.Purchase.m2 =",
+        "shop.User:with_namespace(tq.use('other')).m2 =",
+    );
+    assert_steps(
+        "main",
+        &[
+            (&[("main.lua", Some(main))], &[]),
+            (
+                &[("main.lua", Some(&other))],
+                &["main.lua:10 ambiguous metric m2"],
+            ),
+            (&[("main.lua", Some(main))], &[]),
+        ],
     );
 }
 
 #[test]
 fn a_repeated_factory_publication_is_diagnosed_where_it_publishes() {
-    let main = "\nlocal shop = tq.namespace('shop')\ntq.set_default_namespace(shop)\ntq.use(shop)\nshop.User = tq.dimension()\nlocal User = shop.User\nUser:declare('base_amount', tq.Number)\nlocal lib = tq.use('lib')\nlib.publish(User, 'x2', 2)\nlib.publish(User, 'x2', 2)\n\nreturn User\n";
+    let main = "\nlocal shop = tq.namespace('shop')\ntq.set_default_namespace(shop)\ntq.use(shop)\nshop.User = tq.dimension{key=tq.Integer}\nlocal User = shop.User\nUser:declare('base_amount', tq.Number)\nlocal lib = tq.use('lib')\nlib.publish(User, 'x2', 2)\nlib.publish(User, 'x2', 2)\n\nreturn User\n";
     let lib = "\nlocal lib = tq.namespace('lib')\ntq.set_default_namespace(lib)\ntq.use('shop')\n\nfunction lib.publish(D, name, k)\n  D[name] = D.base_amount * k      -- publishes with lib default (definition file)\n  return true\nend\n";
     assert_steps(
         "main",
@@ -460,9 +662,9 @@ return tq.Unit
 
 #[test]
 fn a_repaired_recovery_source_leaves_no_recovery_error() {
-    let bad = "\nlocal probe = tq.namespace('wm.probe'); probe.P = tq.dimension(); tq.use(probe)\nlocal P = probe.P:with_namespace(probe)\nP:declare('id', tq.String, {inverse=true})\nP.broken = P.id:nope()\nlocal src = probe.P:materialized_as{database='fx', table='parties'}\nsrc.PID = src.id\nsrc.BROKEN = src.broken\ntq.namespace('wm.dwh').PARTIES = src\nprobe.P:require_storage{from={tq.namespace('wm.dwh').PARTIES}}\nreturn tq.Unit\n";
+    let bad = "\nlocal probe = tq.namespace('wm.probe'); probe.P = tq.dimension{key=tq.String}; tq.use(probe)\nlocal P = probe.P:with_namespace(probe)\n\nP.broken = P.id.key[1]:nope()\nlocal src = probe.P:materialized_as{database='fx', table='parties'}\nsrc.PID = src.id.key[1]\nsrc.BROKEN = src.broken\ntq.namespace('wm.dwh').PARTIES = src\nprobe.P:require_storage{from={tq.namespace('wm.dwh').PARTIES}}\nreturn tq.Unit\n";
     let good = bad
-        .replace("P.broken = P.id:nope()\n", "")
+        .replace("P.broken = P.id.key[1]:nope()\n", "")
         .replace("src.BROKEN = src.broken\n", "");
     // The failed metric is the only cause: its column and storage requirement do not
     // cascade.
@@ -482,7 +684,7 @@ fn a_one_of_decoder_over_a_failed_source_reports_causes_not_cascades() {
     // Party is assembled from two parts: a keyed table and an archive with
     // an explicit key; the source component of the identity comes from the
     // part filters (rule 7).
-    let bad = "\nlocal probe = tq.namespace('c.probe'); tq.use(probe)\nprobe.Party = tq.dimension()\nlocal Party = probe.Party:with_namespace(probe)\nlocal PId = tq.product{src=tq.value(tq.String,'p')|tq.value(tq.String,'a'), nid=tq.String}\nParty:declare('id', PId, {inverse=true})\nParty:declare('label', tq.String | nil)\nParty.broken = Party.label:nope()\nlocal dwh = tq.namespace('c.dwh')\nlocal parties = probe.Party:filter(probe.Party.id.src:eq('p')):materialized_as{database='fx', table='parties', key={'PID'}}\nparties.PID = parties.id.nid; parties.PLABEL = parties.label\nparties.BROKEN = parties.broken\ndwh.PARTIES = parties\nlocal archive = probe.Party:filter(probe.Party.id.src:eq('a')):materialized_as{database='fx', table='archive', key={'AID'}}\narchive.AID = archive.id.nid; archive.ALABEL = archive.label\ndwh.ARCHIVE = archive\nprobe.Party:require_storage{from={dwh.PARTIES, dwh.ARCHIVE}}\nreturn tq.Unit\n";
+    let bad = "\nlocal probe = tq.namespace('c.probe'); tq.use(probe)\nlocal PId = tq.product{src=tq.value(tq.String,'p')|tq.value(tq.String,'a'), nid=tq.String}\nprobe.Party = tq.dimension{key=PId}\nlocal Party = probe.Party:with_namespace(probe)\n\nParty:declare('label', tq.String | nil)\nParty.broken = Party.label:nope()\nlocal dwh = tq.namespace('c.dwh')\nlocal parties = probe.Party:filter(probe.Party.id.key.src:eq('p')):materialized_as{database='fx', table='parties', key={'PID'}}\nparties.PID = parties.id.key.nid; parties.PLABEL = parties.label\nparties.BROKEN = parties.broken\ndwh.PARTIES = parties\nlocal archive = probe.Party:filter(probe.Party.id.key.src:eq('a')):materialized_as{database='fx', table='archive', key={'AID'}}\narchive.AID = archive.id.key.nid; archive.ALABEL = archive.label\ndwh.ARCHIVE = archive\nprobe.Party:require_storage{from={dwh.PARTIES, dwh.ARCHIVE}}\nreturn tq.Unit\n";
     let good = bad
         .replace("Party.broken = Party.label:nope()\n", "")
         .replace("parties.BROKEN = parties.broken\n", "");
@@ -502,13 +704,13 @@ fn a_one_of_decoder_over_a_failed_source_reports_causes_not_cascades() {
 const DEALS_SCHEMA: &str = "
 local deals = tq.namespace('deals')
 tq.use(deals)
-deals.User = tq.dimension()
-deals.Deal = tq.dimension()
+deals.User = tq.dimension{key=tq.Integer}
+deals.Deal = tq.dimension{key=tq.Integer}
 local user = deals.User:with_namespace(deals)
-user:declare('id', tq.Integer, {inverse=true})
+
 user:declare('country', tq.String | nil)
 local deal = deals.Deal:with_namespace(deals)
-deal:declare('id', tq.Integer, {inverse=true})
+
 deal:declare('amount', tq.Number)
 return true
 ";
@@ -516,11 +718,11 @@ const DEALS_TABLES: &str = "
 local deals = tq.use('deals')
 local dwh = tq.namespace('dwh')
 local u = deals.User:materialized_as{database='dwh', table='USERS'}
-u.USER_ID = u.id
+u.USER_ID = u.id.key[1]
 u.COUNTRY = u.country
 dwh.USERS = u
 local t = deals.Deal:materialized_as{database='dwh', table='DEALS'}
-t.DEAL_ID = t.id
+t.DEAL_ID = t.id.key[1]
 t.AMOUNT = t.amount
 t.RAW_FLAG = tq.unused
 dwh.DEALS = t
@@ -534,7 +736,7 @@ local fin = tq.namespace('fin')
 tq.set_default_namespace(fin)
 local Deal, User = deals.Deal, deals.User
 Deal.double = Deal.amount * 2
-User.code = User.id + 1
+User.code = User.id.key[1] + 1
 return true
 ";
 const DEALS_PROJECT: &str = "
@@ -576,12 +778,12 @@ fn unchanged_consumer_follows_physical_coverage_and_its_removal() {
     let split = DEALS_TABLES.replace(
         "deals.Deal:require_storage{from={dwh.DEALS}}",
         "local x = deals.Deal:materialized_as{database='dwh', table='NOTE_ROWS'}
-x.ID = x.id
+x.ID = x.id.key[1]
 x.NOTE_TEXT = x.note
 dwh.NOTE_ROWS = x
 deals.Deal:require_storage{from={dwh.DEALS, dwh.NOTE_ROWS}}",
     );
-    let covered = split.replace("x.ID = x.id", "x.ID = x.id\nx.COVERED_PRICE = x.amount");
+    let covered = split.replace("x.ID = x.id.key[1]", "x.ID = x.id.key[1]\nx.COVERED_PRICE = x.amount");
     let warm = root("project");
     let store = warm.join("warm.redb").to_string_lossy().into_owned();
     let fixed = [
@@ -650,7 +852,7 @@ fn formula_and_binding_edits(background_modules: usize) -> [std::time::Duration;
         files.push((
             format!("extra{i}.lua"),
             format!(
-                "local ns=tq.namespace('extra{i}'); ns.Item=tq.dimension()
+                "local ns=tq.namespace('extra{i}'); ns.Item=tq.dimension{{key=tq.Integer}}
              local item=ns.Item:with_namespace(ns)
              for j=1,100 do item:declare('field'..j, tq.String) end"
             ),
@@ -750,13 +952,13 @@ fn measure_formula_and_binding_edits() {
 #[test]
 fn adding_and_removing_an_independent_requirement_keeps_the_same_plan() {
     let schema = "local n=tq.use('n')
-n.User=tq.dimension()
-n.User:with_namespace(n):declare('id',tq.Integer,{inverse=true})
+n.User=tq.dimension{key=tq.Integer}
+
 local a=n.User:materialized_as{database='main',table='people_a'}
-a.ID=a.id
+a.ID=a.id.key[1]
 n.A=a
 local b=n.User:materialized_as{database='main',table='people_b'}
-b.ID=b.id
+b.ID=b.id.key[1]
 n.B=b
 return true";
     let a = "local n=tq.namespace('n'); n.User:with_namespace(n):require_storage{from={n.A}}";
@@ -931,21 +1133,22 @@ fn swapping_declarations_keeps_the_identity_of_a_cold_build() {
     let project = "
 local deals = tq.namespace('deals')
 tq.use(deals)
-deals.User = tq.dimension()
+deals.User = tq.dimension{key=tq.Integer}
 local user = deals.User:with_namespace(deals)
 user:declare('uid', tq.String, {inverse=true})
-user:declare('id', tq.Integer, {inverse=true})
+user:declare('identifier', tq.Integer, {inverse=true})
 local dwh = tq.namespace('dwh')
 local u = deals.User:materialized_as{database='dwh', table='USERS'}
-u.A = u.id
+u.ID = u.id.key[1]
+u.A = u.identifier
 u.B = u.uid
 dwh.USERS = u
 deals.User:require_storage{from={dwh.USERS}}
 return deals.User
 ";
     let swapped = project.replace(
-        "user:declare('uid', tq.String, {inverse=true})\nuser:declare('id', tq.Integer, {inverse=true})\n",
-        "user:declare('id', tq.Integer, {inverse=true})\nuser:declare('uid', tq.String, {inverse=true})\n",
+        "user:declare('uid', tq.String, {inverse=true})\nuser:declare('identifier', tq.Integer, {inverse=true})\n",
+        "user:declare('identifier', tq.Integer, {inverse=true})\nuser:declare('uid', tq.String, {inverse=true})\n",
     );
     assert_steps(
         "project",
@@ -968,23 +1171,23 @@ fn a_union_requirement_follows_a_changed_view_like_a_cold_build() {
     let schema = "
 local deals=tq.namespace('deals')
 tq.use(deals)
-deals.User=tq.dimension()
-deals.Bot=tq.dimension()
+deals.User=tq.dimension{key=tq.Integer}
+deals.Bot=tq.dimension{key=tq.Integer}
 local User,Bot=deals.User,deals.Bot
-User:with_namespace(deals):declare('id',tq.Integer,{inverse=true})
-Bot:with_namespace(deals):declare('id',tq.Integer,{inverse=true})
+
+
 local dwh=tq.namespace('dwh')
 local u=User:materialized_as{database='dwh',table='USERS'}
-u.USER_ID=u.id
+u.USER_ID=u.id.key[1]
 dwh.USERS=u
 local b=Bot:materialized_as{database='dwh',table='BOTS'}
-b.BOT_ID=b.id
+b.BOT_ID=b.id.key[1]
 dwh.BOTS=b
 deals.Actor=tq.one_of{User,Bot}
 local Actor=deals.Actor
 local t=Actor:materialized_as{database='dwh',table='ACTORS'}
 t.KIND=Actor:case{{Actor:is(User),'u'},{Actor:is(Bot),'b'}}
-t.ID=Actor:case{{Actor:is(User),User.id},{Actor:is(Bot),Bot.id}}
+t.ID=Actor:case{{Actor:is(User),User.id.key[1]},{Actor:is(Bot),Bot.id.key[1]}}
 dwh.ACTORS=t
 return true
 ";
@@ -1027,7 +1230,7 @@ return true
 fn a_reader_of_a_failed_module_reports_the_retired_name() {
     let a = "
 local A=tq.namespace('A')
-A.X=tq.dimension()
+A.X=tq.dimension{key=tq.Integer}
 A.X:with_namespace(A):declare('v',tq.Number)
 
 return true
@@ -1065,13 +1268,13 @@ return tq.namespace('A').X
 fn rewiring_an_alias_between_equal_formulas_matches_a_cold_build() {
     let schema = "local n = tq.namespace('demo')
 tq.use(n)
-n.Row = tq.dimension()
+n.Row = tq.dimension{key=tq.Integer}
 local r = n.Row:with_namespace(n)
-r:declare('id', tq.Integer, {inverse=true})
-r.a = r.id + 1
-r.b = r.id + 1
+
+r.a = r.id.key[1] + 1
+r.b = r.id.key[1] + 1
 local t = n.Row:materialized_as{database='demo',table='rows'}
-t.ID = t.id
+t.ID = t.id.key[1]
 n.Rows = t
 n.Row:require_storage{from={n.Rows}}
 return true";
@@ -1084,7 +1287,7 @@ out.follow = out.selected + 1
 return true";
     let main = "tq.use('out')\nreturn tq.namespace('demo').Row";
     let rewired = aliases.replace("selected = r.a", "selected = r.b");
-    let changed = schema.replace("r.b = r.id + 1", "r.b = r.id + 2");
+    let changed = schema.replace("r.b = r.id.key[1] + 1", "r.b = r.id.key[1] + 2");
     assert_steps(
         "main",
         &[
@@ -1102,4 +1305,38 @@ return true";
             (&[("aliases.lua", Some(&rewired))], &[]),
         ],
     );
+}
+
+/// The key of a union is rebuilt when a branch changes its own key. A layout
+/// that the union cannot read is an error of the line reading the key, as on
+/// a cold build, and the read returns with the common layout.
+#[test]
+fn a_key_read_follows_the_changed_key_of_a_union_branch() {
+    let core = |key: &str| {
+        format!("\nlocal core = tq.namespace('core')\ntq.set_default_namespace(core)\ntq.use(core)\ncore.A = tq.dimension{{key=tq.String}}\ncore.B = tq.dimension{{key={key}}}\ncore.AB = tq.one_of{{core.A, core.B}}\ncore.Deal = tq.dimension{{key=tq.Integer}}\ncore.Deal:declare('side', core.AB)\nreturn true\n")
+    };
+    let main = "\nlocal core = tq.use('core')\nlocal Deal = core.Deal\nlocal report = tq.file_namespace('report')\nDeal:with_namespace(report).code = Deal.side.id.key[1]\nreturn true\n";
+    let flat = core("tq.String");
+    let wide = core("tq.product{shop=tq.String, n=tq.Integer}");
+    let warm = root("main");
+    let store = warm.join("warm.redb").to_string_lossy().into_owned();
+    for (step, (source, broken)) in
+        [(&flat, false), (&wide, true), (&flat, false), (&wide, true)].into_iter().enumerate()
+    {
+        write(&warm, &[("main.lua", Some(main)), ("core.lua", Some(source.as_str()))]);
+        let built = snapshot(&warm, &store, "main.lua");
+        let files = [("main.lua", main), ("core.lua", source.as_str())]
+            .map(|(path, source)| (path.to_owned(), source.to_owned()));
+        let cold = cold("main", &files);
+        assert_eq!(
+            cold.errors.iter().map(|error| error.starts_with("main.lua:5 ")).collect::<Vec<_>>(),
+            vec![true; usize::from(broken)],
+            "cold build of step {}: {:?}",
+            step + 1,
+            cold.errors
+        );
+        assert_eq!(built.errors, cold.errors, "warm rebuild of step {}", step + 1);
+        assert_eq!(built.cells, cold.cells, "cells of step {}", step + 1);
+    }
+    command(&warm, &["owner", "stop"], &store);
 }

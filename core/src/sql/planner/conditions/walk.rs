@@ -1,6 +1,6 @@
 //! The pass that finds the restriction of every stage before the SQL plan
 //! (docs/sql-generation.md §7 p. 0). It walks the formulas of the query
-//! result, the root population and its display formulas, carrying the
+//! result and the root population, carrying the
 //! premises of the rows a formula is read on; where a formula reads a stage
 //! (aggregate, image, window) by a key, the transfer rule of the parent
 //! module gives the reader's restriction. Inside a stage the walk continues
@@ -13,14 +13,13 @@
 //! The same walk collects the demand on each recovery record (§7 p. 0): the
 //! properties read on the facts of its set, wherever they are read (own
 //! rows, facts found by a reference or an inverse lookup, stage inputs,
-//! filter predicates, display formulas, product roles). The record of a read
+//! filter predicates, product roles). The record of a read
 //! is the one the planner finds: the record of the field's population, or,
 //! on rows of a stored subset, the record of those rows. A read the walk
 //! cannot attribute is not demanded; the planner serves it and counts it.
 use crate::sql::planner::materializations::{Demand, FormulaPath, Want};
 use crate::sql::planner::Attempt;
 use super::{Conjunction, Result};
-use crate::dimension_display::DisplayFormulas;
 use crate::semantic_plan::evaluation::{Evaluator, FilterAssumptions};
 use crate::semantic_plan::values::{Source, Value as Plan};
 use crate::semantic_plan::Expr;
@@ -122,6 +121,7 @@ enum Operand {
 #[derive(Clone, PartialEq, Eq, Hash)]
 enum Rows {
     Population(String),
+    KnownFact(String),
     /// The rows of a context under the filters of a chain.
     Under(usize, usize),
 }
@@ -154,7 +154,7 @@ struct WalkRecord {
     /// The set the record recovers.
     target: Option<crate::semantic_plan::Type>,
     /// The record: its stored formulas.
-    recovery: crate::storage::bindings::Recovery,
+    recovery: Arc<crate::storage::bindings::Recovery>,
 }
 
 struct Walk<'a> {
@@ -211,7 +211,6 @@ pub(in crate::sql::planner) fn collect(
     evaluator: &mut Evaluator,
     root: &CellId,
     columns: &[(String, Option<CellId>)],
-    display: &DisplayFormulas,
     whole: &HashSet<StageInput>,
     late: &std::collections::BTreeSet<CellId>,
 ) -> super::Result<(HashMap<StageInput, super::Restricted>, BTreeMap<String, Demand>)> {
@@ -244,7 +243,7 @@ pub(in crate::sql::planner) fn collect(
             promised: HashSet::new(),
             servers: HashMap::new(),
         };
-        walk.result(root, columns, display)?;
+        walk.result(root, columns)?;
         for cell in late {
             walk.late_measure(cell)?;
         }
@@ -301,14 +300,11 @@ impl super::super::recoveries::PathRecords for Walk<'_> {
 }
 
 impl Walk<'_> {
-    /// The root rows with the displayed columns and the display formulas:
-    /// the row formula on the root rows, those of types on facts found
-    /// elsewhere.
+    /// The root rows and the requested output expressions.
     fn result(
         &mut self,
         root: &CellId,
         columns: &[(String, Option<CellId>)],
-        display: &DisplayFormulas,
     ) -> Result<()> {
         let (formula, value) = fetch!(self).read(root)?;
         let Some(source) = crate::semantic_plan::values::population_of(value.value) else {
@@ -323,12 +319,6 @@ impl Walk<'_> {
                 Plan::Literal { expression } => self.expression(formula, expression, Some(context))?,
                 _ => {}
             }
-        }
-        if let Some(row) = &display.row {
-            self.visit(&row.cell, Some(context))?;
-        }
-        for formula in display.by_type() {
-            self.visit(&formula.cell, None)?;
         }
         Ok(())
     }
@@ -507,15 +497,34 @@ impl Walk<'_> {
     fn history_population(&mut self, formula: &CellFormula) -> Result<()> {
         // A report predicate is evaluated on live keys. Only the
         // history's own filters may restrict the latest revision.
-        if let Some(current) = super::super::history::current(formula) {
+        if let Some(inputs) = super::super::history::evidence(formula, self.store, fetch!(self))? {
+            for (history, fields) in inputs {
+                let (declaration, value) = fetch!(self).read(&history)?;
+                let Plan::Set { source: Some(source), .. } = value.value else {
+                    return Err("missing primary history source".into());
+                };
+                let input = self.population(&declaration, &source, &Above::default())?;
+                for field in fields {
+                    self.visit(&field, Some(input))?;
+                }
+            }
+        } else if let Some(current) = super::super::history::current(formula) {
             let input =
                 self.population(formula, &Source::Input(current.input), &Above::default())?;
             for field in [current.id, current.revision, current.version] {
                 self.visit(&field, Some(input))?;
             }
         } else if let Some(domain) = crate::history::domain(formula.id()?, fetch!(self))? {
+            // A whole history not selected is read by its declared branches,
+            // each as its own population (`Planner::populations`): a branch
+            // cell is the unwrapped declaration, which need not be an input
+            // of the history formula (a published branch is its name there).
             for branch in domain.variants.into_values() {
-                self.population(formula, &Source::Input(branch), &Above::default())?;
+                let (declaration, value) = fetch!(self).read(&branch)?;
+                let Plan::Set { source: Some(source), .. } = value.value else {
+                    return Err(crate::CoreError::Internal("a history branch without its population".into()));
+                };
+                self.population(&declaration, &source, &Above::default())?;
             }
         }
         Ok(())
@@ -913,6 +922,17 @@ impl Walk<'_> {
                         }
                         _ => {
                             self.demand_on_subset(receiver, function)?;
+                            let resolved = crate::semantic_plan::source::for_cell(function, fetch!(self))?;
+                            if super::super::history::carries_key(&resolved, fetch!(self))? {
+                                // A typed receiver binds the key. Its domain input
+                                // can be a payload-free signature for a cyclic field.
+                                let key = resolved.address().to_owned();
+                                let held = self.context(Rows::KnownFact(key.clone()), Context {
+                                    keys: std::iter::once(key).collect(), image: None,
+                                    source: None, chain: 0, facts: None,
+                                });
+                                return self.visit(function, Some(held));
+                            }
                             self.visit(function, None)
                         }
                     },
@@ -923,11 +943,61 @@ impl Walk<'_> {
         }
     }
 
+    /// A node read on the current fact of `context`, by the rows each of its
+    /// operands is read on (`operands::reads`, the translation's owner too).
     fn node(&mut self, formula: &CellFormula, node: &super::super::values::Node, context: Option<usize>) -> Result<()> {
-        use crate::formula::ExpressionKind;
-        match &node.kind {
-            ExpressionKind::Window { partition_by, .. } => {
-                let Some(population) = &node.meta.source_type else { return Ok(()) };
+        use super::super::operands::Reads;
+        match super::super::operands::reads(node) {
+            Reads::Pointwise(operands) => {
+                for operand in operands {
+                    self.expression(formula, operand, context)?;
+                }
+                Ok(())
+            }
+            Reads::Field { plan, .. } => {
+                self.demand_field(formula, plan, context)?;
+                use crate::storage::cell_operation::Operation;
+                // The ID of a known object is intrinsic to the typed
+                // receiver, including an image of primary references.
+                // Its key signature is not another enumeration.
+                if matches!(&formula.operation, Operation::HistoryProjection(role) if role == "id")
+                    && {
+                        let source = crate::semantic_plan::source::for_cell(&formula.id()?, fetch!(self))?;
+                        super::super::history::carries_key(&source, fetch!(self))?
+                    }
+                {
+                    return Ok(());
+                }
+                if let Some(id) = context {
+                    let key = self.key(plan, formula)?;
+                    if self.contexts[id].keys.contains(&key) && matches!(formula.operation, Operation::HistoryProjection(_)) {
+                        return Ok(());
+                    }
+                }
+                self.population(formula, plan, &Above::default())?;
+                Ok(())
+            }
+            // Inside a measure the operands are read on the input rows, the
+            // rows of `context`.
+            Reads::Measure { metric, group_key, .. } => {
+                self.expression(formula, metric, context)?;
+                if let Some(key) = group_key {
+                    self.expression(formula, key, context)?;
+                }
+                Ok(())
+            }
+            Reads::First { metric, group_key, order_by } => {
+                self.expression(formula, metric, context)?;
+                if let Some(key) = group_key {
+                    self.expression(formula, key, context)?;
+                }
+                for order in order_by {
+                    self.expression(formula, order, context)?;
+                }
+                Ok(())
+            }
+            Reads::Window { population, partition_by, operands } => {
+                let Some(population) = population else { return Ok(()) };
                 let stage = StageInput::window(population, formula, fetch!(self) as &mut dyn ReadCells)?;
                 self.stage(&stage, formula, population, None)?;
                 let reader = match context {
@@ -939,58 +1009,30 @@ impl Walk<'_> {
                 };
                 self.read(&stage, reader);
                 // The operands are computed on the rows of the stage.
-                let mut operands = Vec::new();
-                node.kind.visit_refs(&mut |expr| { operands.push(expr.clone()); Ok(()) }, &mut |_| Ok(()), &mut |_| Ok(()))?;
                 let window = operands.iter().map(|expr| match expr {
                     Expr::Input(cell) => Some(*cell),
                     _ => None,
                 }).collect::<Vec<_>>();
-                for (index, operand) in operands.iter().enumerate() {
+                for (index, operand) in operands.into_iter().enumerate() {
                     self.operand(&stage, formula, operand, Operand::Window(window.clone(), index))?;
                 }
                 Ok(())
             }
-            ExpressionKind::Aggregate { metric, group_key, .. } => {
-                // Inside a measure: its operands are read on the input rows.
-                self.expression(formula, metric, context)?;
-                if let Some(key) = group_key {
-                    self.expression(formula, key, context)?;
-                }
-                Ok(())
-            }
-            ExpressionKind::Top { value, by, other, input_source, .. } => {
-                if let Some(source) = input_source {
+            // The input rows are enumerated; the walk does not attribute the
+            // facts the input operands are read on.
+            Reads::Top { probe, other, ranked, by, input } => {
+                if let Some(source) = input {
                     self.population(formula, source, &Above::default())?;
                 }
-                self.expression(formula, value, context)?;
+                self.expression(formula, probe, context)?;
                 self.expression(formula, other, context)?;
-                self.expression(formula, value, None)?;
+                self.expression(formula, ranked, None)?;
                 self.expression(formula, by, None)
             }
-            ExpressionKind::InQuery { value, candidate, candidate_source } => {
-                self.population(formula, candidate_source, &Above::default())?;
-                self.expression(formula, value, context)?;
+            Reads::InQuery { probe, candidate, candidates } => {
+                self.population(formula, candidates, &Above::default())?;
+                self.expression(formula, probe, context)?;
                 self.expression(formula, candidate, None)
-            }
-            _ => {
-                if let ExpressionKind::Field { plan, .. } = &node.kind {
-                    self.demand_field(formula, plan, context)?;
-                }
-                let mut expressions = Vec::new();
-                let mut sources = Vec::new();
-                node.kind.visit_refs(
-                    &mut |expr| { expressions.push(expr.clone()); Ok(()) },
-                    &mut |plan| { sources.push(plan.clone()); Ok(()) },
-                    &mut |_| Ok(()),
-                )?;
-                node.kind.visit_refs(&mut |_| Ok(()), &mut |_| Ok(()), &mut |source| { sources.push(source.clone()); Ok(()) })?;
-                for expr in expressions {
-                    self.expression(formula, &expr, context)?;
-                }
-                for source in sources {
-                    self.population(formula, &source, &Above::default())?;
-                }
-                Ok(())
             }
         }
     }
@@ -1371,7 +1413,6 @@ fn cancellation_stops_demand_before_reading_any_cells() {
             &mut evaluator,
             &CellId::fixture("unread root"),
             &[],
-            &DisplayFormulas::default(),
             &HashSet::new(),
             &std::collections::BTreeSet::from([CellId::fixture("unread late measure")]),
         )

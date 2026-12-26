@@ -74,6 +74,8 @@ pub(crate) enum Value {
         members: Vec<(String, CellId)>,
         constraints: Vec<CellId>,
     },
+    /// A checked table, with the proof that its rows are facts.
+    Table(Box<crate::table_key::KeyProof>),
     Error(crate::error::SemanticError),
 }
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -101,7 +103,7 @@ impl StaticType {
         }
     }
 
-    fn identity(&self) -> TypeId {
+    pub(crate) fn identity(&self) -> TypeId {
         match self {
             Self::Metric(metric) => TypeId::metric(metric.domain.identity(), metric.result.identity()),
             Self::Set(dtype) => TypeId::tagged(b"dimension", &[dtype.identity()]),
@@ -117,37 +119,40 @@ impl StaticType {
         }
     }
 }
-#[derive(Clone, Debug, Serialize, Deserialize)]
+#[derive(Clone, Debug, Serialize)]
 pub struct Completed {
     pub(crate) value: Value,
     pub(crate) r#type: StaticType,
-    pub type_hash: String,
     /// Length of the longest input chain ending at this result (see
     /// `depth::MAX_FORMULA_DEPTH`).
-    #[serde(default)]
     pub(crate) depth: u32,
 }
 impl Completed {
+    /// Identity of the static type. Equal bounds of different exact sets
+    /// share it, see `Domain::signature_id`.
+    pub(crate) fn type_id(&self) -> TypeId {
+        self.r#type.identity()
+    }
+
     pub(crate) fn new(value: Value, r#type: StaticType) -> Result<Self> {
         // A result type is stored as a tree. A formula whose type
         // repeats a shared part, such as `tq.tuple(x, x)` in a loop, would grow
         // it exponentially: such a result is an error instead (review 8, 4.5).
-        let (value, r#type) = if r#type.tree_size() > MAX_TYPE_NODES {
+        let limit = MAX_TYPE_NODES;
+        let (value, r#type) = if r#type.tree_size() > limit {
             (
                 Value::Error(crate::error::SemanticError::new(
-                    crate::error::SemanticErrorKind::General,
-                    format!("the result type has more than {MAX_TYPE_NODES} nodes"),
+                    crate::error::SemanticErrorKind::TypeSize,
+                    format!("the result type has more than {limit} nodes"),
                 )),
                 StaticType::Error,
             )
         } else {
             (value, r#type)
         };
-        let type_hash = r#type.identity().hex();
         Ok(Self {
             value,
             r#type,
-            type_hash,
             depth: 0,
         })
     }
@@ -164,7 +169,7 @@ impl Completed {
             if allowed.contains(id) {
                 Ok(())
             } else {
-                Err(format!("result refers to cell {} outside its formula inputs", id).into())
+                Err(crate::CoreError::Internal(format!("result refers to cell {id} outside its formula inputs")))
             }
         })
     }
@@ -236,7 +241,7 @@ impl Source {
         }
     }
 
-    fn visit_inputs(&self, visit: &mut impl FnMut(&CellId) -> Result<()>) -> Result<()> {
+    pub(crate) fn visit_inputs(&self, visit: &mut impl FnMut(&CellId) -> Result<()>) -> Result<()> {
         match self {
             Source::Unit | Source::Read { .. } | Source::Nominal { .. } => Ok(()),
             Source::Input(id) => visit(id),
@@ -298,7 +303,7 @@ impl Value {
                 }
                 Ok(())
             }
-            Value::Namespace(_) | Value::Callable(_) | Value::Scope(_) | Value::Error(_) => Ok(()),
+            Value::Namespace(_) | Value::Callable(_) | Value::Scope(_) | Value::Table(_) | Value::Error(_) => Ok(()),
         }
     }
 }
@@ -436,7 +441,7 @@ impl MetricOrigin {
     fn slot(self, cell: &GraphCell) -> &std::sync::OnceLock<Option<std::sync::Arc<CellId>>> {
         match self {
             Self::Property => &cell.metric_behind,
-            Self::Stored => &cell.stored_key,
+            Self::Stored => &cell.queries().stored_key,
         }
     }
 
@@ -594,7 +599,7 @@ impl CellFormula {
 
 impl ValueProperty for ConditionalRead {
     fn slot(cell: &GraphCell) -> &std::sync::OnceLock<Self> {
-        &cell.conditional_read
+        &cell.queries().conditional_read
     }
 
     fn inputs(cell: &GraphCell, pending: &mut Vec<CellId>) -> Result<Self> {
@@ -602,7 +607,11 @@ impl ValueProperty for ConditionalRead {
             return Ok(Self(true));
         }
         if let Value::Metric(plan) = &cell.result.value {
-            let member = matches!(cell.formula.operation, crate::storage::cell_operation::Operation::Member(_));
+            use crate::storage::cell_operation::Operation;
+            let member = matches!(
+                cell.formula.operation,
+                Operation::Member(_) | Operation::PiecewiseMember(_)
+            );
             plan.expression.visit_inputs(&mut |input| {
                 if member || super::evaluation::current_fact_input(&cell.formula, input) {
                     pending.push(*input);
@@ -626,6 +635,53 @@ impl ValueProperty for ConditionalRead {
     }
 }
 
+/// Whether the field expression needs its own aggregate or window stage.
+/// A set operand is tested for membership in its original population.
+/// Computing that population can require earlier stages even for a
+/// pointwise field on a row already found in it.
+#[derive(Clone, Copy)]
+pub(crate) struct PointwiseField(bool);
+
+pub(crate) fn pointwise_field(cell: &CellId, fetch: &mut dyn ReadCells) -> Result<bool> {
+    Ok(PointwiseField::derive(cell, fetch)?.0)
+}
+
+impl ValueProperty for PointwiseField {
+    fn slot(cell: &GraphCell) -> &std::sync::OnceLock<Self> {
+        &cell.queries().pointwise_field
+    }
+
+    fn inputs(cell: &GraphCell, pending: &mut Vec<CellId>) -> Result<Self> {
+        let expression = match &cell.result.value {
+            Value::Metric(plan) => &plan.expression,
+            Value::Literal { expression } => expression,
+            Value::Set { .. } => return Ok(Self(true)),
+            _ => return Ok(Self(false)),
+        };
+        if introduces_stage(expression) {
+            return Ok(Self(false));
+        }
+        expression.visit_inputs(&mut |input| {
+            pending.push(*input);
+            Ok(())
+        })?;
+        Ok(Self(true))
+    }
+
+    fn combine(&mut self, input: Self) {
+        self.0 &= input.0;
+    }
+
+    fn complete(&self) -> bool { !self.0 }
+
+    fn finish(self, _: &Completed) -> Result<Self> { Ok(self) }
+}
+
+fn introduces_stage(expression: &Expr) -> bool {
+    matches!(expression, Expr::Node(node) if matches!(node.kind,
+        ExpressionKind::Aggregate { .. } | ExpressionKind::First { .. } | ExpressionKind::Window { .. }))
+}
+
 /// Maximum number of aggregate/window operations on an input path.
 /// Follow the completed value's actual dependencies, not all formula edges
 /// (which include name resolution). Physical stage placement remains local.
@@ -634,7 +690,7 @@ pub(crate) struct StageDepth(pub u32);
 
 impl ValueProperty for StageDepth {
     fn slot(cell: &GraphCell) -> &std::sync::OnceLock<Self> {
-        &cell.stage_depth
+        &cell.queries().stage_depth
     }
 
     fn inputs(cell: &GraphCell, pending: &mut Vec<CellId>) -> Result<Self> {
@@ -655,8 +711,7 @@ impl ValueProperty for StageDepth {
             Value::Literal { expression } => Some(expression),
             _ => None,
         };
-        let stage = matches!(expression, Some(Expr::Node(node)) if matches!(node.kind,
-            ExpressionKind::Aggregate { .. } | ExpressionKind::Window { .. }));
+        let stage = expression.is_some_and(introduces_stage);
         crate::interrupt::count_work(crate::interrupt::WorkKind::StageDepths);
         Ok(Self(self.0 + u32::from(stage)))
     }
@@ -714,7 +769,7 @@ impl ScalarAccess {
 
 impl ValueProperty for ScalarAccess {
     fn slot(cell: &GraphCell) -> &std::sync::OnceLock<Self> {
-        &cell.scalar_access
+        &cell.queries().scalar_access
     }
 
     fn inputs(cell: &GraphCell, pending: &mut Vec<CellId>) -> Result<Self> {
@@ -949,7 +1004,7 @@ mod tests {
         let limited = crate::interrupt::cancel_after(1, || key("alias", &mut fetch));
         assert!(matches!(limited, Err(crate::CoreError::Limit(_))));
         for name in ["alias", "published", "body"] {
-            assert!(cells[&id(name)].stored_key.get().is_none());
+            assert!(cells[&id(name)].queries().stored_key.get().is_none());
         }
         assert_eq!(key("alias", &mut fetch)?, id("body"));
         for name in ["alias", "published", "body"] {
@@ -997,8 +1052,8 @@ mod tests {
         };
         let empty = || {
             assert!(alias.metric_behind.get().is_none());
-            assert!(alias.stage_depth.get().is_none());
-            assert!(alias.scalar_access.get().is_none());
+            assert!(alias.queries().stage_depth.get().is_none());
+            assert!(alias.queries().scalar_access.get().is_none());
         };
         assert!(derive(&cells).iter().all(Result::is_err));
         empty();
@@ -1040,8 +1095,8 @@ mod tests {
         assert_eq!(metric_behind(id("alias"), &mut fetch)?, id("input"));
         assert_eq!(StageDepth::derive(&id("alias"), &mut fetch)?.0, 0);
         assert!(matches!(ScalarAccess::derive(&id("alias"), &mut fetch)?, ScalarAccess::Read(_)));
-        assert!(narrowed.scalar_access.get().is_none());
-        assert!(original.scalar_access.get().is_some());
+        assert!(narrowed.queries().scalar_access.get().is_none());
+        assert!(original.queries().scalar_access.get().is_some());
         assert!(cancel_after(0, || derive(&cells)).iter().all(Result::is_ok));
         for kind in [WorkKind::StageDepths, WorkKind::MetricOrigins, WorkKind::CellAccesses] {
             assert_eq!(work.count(kind), 2);
@@ -1202,7 +1257,7 @@ pub(crate) fn is_parameter(
     let mut cell = cell.clone();
     loop {
         if !active.insert(cell.clone()) {
-            return Err("cycle in immutable parameter inputs".into());
+            return Err(crate::CoreError::Internal("cycle in immutable parameter inputs".into()));
         }
         let (formula, value) = fetch.read(&cell)?;
         value.validate_inputs(&formula)?;

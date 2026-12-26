@@ -7,7 +7,7 @@ tq.set_default_namespace(s)
 local probes = tq.use("early_filter_probes")
 local O = tq.file_namespace("output")
 local Event, e = probes.tagged(s, dwh)
-local next = e.id:inverse(tq.tuple{source = e.source, native_id = e.native_id + 1})
+local next = e.id.key:inverse(tq.tuple{source = e.source, native_id = e.native_id + 1})
 e.next_at = next:with_namespace(s).at
 O.Rows = Event:filter(e.source:eq("order"):and_(e.at:gte(20)))
 local out = O.Rows:with_namespace(O)

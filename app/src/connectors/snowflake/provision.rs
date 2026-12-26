@@ -3,10 +3,10 @@ use super::{derived, inputs, quote, registry, table};
 mod views;
 use serde::Serialize;
 use std::collections::BTreeMap;
-use typeql_protocol::refresh::{Address, Definition, SchemaColumn};
+use typeql_protocol::refresh::{Address, Definition, InputColumn, SchemaProfile, PARAMS_COLUMN};
 pub(crate) use views::{check_address, Catalog};
 
-type Columns = BTreeMap<String, SchemaColumn>;
+type Columns = BTreeMap<String, InputColumn>;
 type Result<T> = std::result::Result<T, String>;
 
 #[derive(Serialize)]
@@ -53,7 +53,7 @@ fn fixed(path: &str, name: &str, kind: &'static str, fields: &[(&str, &str)]) ->
         .map(|(key, ty)| {
             (
                 key.to_string(),
-                SchemaColumn {
+                InputColumn {
                     ty: ty.to_string(),
                     nullable: kind == "input_registry",
                 },
@@ -74,11 +74,32 @@ fn fixed(path: &str, name: &str, kind: &'static str, fields: &[(&str, &str)]) ->
 const NUMBER: &str = "NUMBER(38,0)";
 const TEXT: &str = "VARCHAR";
 
-pub(crate) fn registries(input: &str) -> Result<Vec<Object>> {
-    registry::REGISTRIES
-        .iter()
-        .map(|(name, fields)| fixed(input, name, "input_registry", fields))
-        .collect()
+pub(crate) fn registry(input: &str) -> Result<Object> {
+    fixed(input, "BATCHES", "input_registry", registry::BATCHES)
+}
+
+/// The input table that the loader of this history must provide.
+pub(crate) fn input(d: &Definition) -> Result<Object> {
+    let address = d.input.clone().ok_or("server: missing input for history")?;
+    let mut columns = Columns::new();
+    for (name, ty) in d.input_columns()? {
+        let ty = SchemaProfile::snowflake_type(ty).ok_or("server: unsupported key type")?;
+        columns.insert(
+            name.into(),
+            InputColumn {
+                ty: ty.into(),
+                nullable: false,
+            },
+        );
+    }
+    columns.insert(
+        PARAMS_COLUMN.into(),
+        InputColumn {
+            ty: SchemaProfile::Snowflake.document_type().into(),
+            nullable: true,
+        },
+    );
+    create("input_table", Some(&d.target), address, columns)
 }
 
 pub(crate) fn control(tech: &str, queue: bool) -> Result<Vec<Object>> {
@@ -100,7 +121,6 @@ pub(crate) fn control(tech: &str, queue: bool) -> Result<Vec<Object>> {
         "_TQ_BATCH_LOG",
         &[("SOURCE", TEXT), ("BATCH_ID", NUMBER), ("BODY", TEXT)],
     )?;
-    add("_TQ_OFFERS", &[("ID", TEXT), ("STAMP_MS", NUMBER)])?;
     add(
         "_TQ_CHECKS",
         &[
@@ -109,7 +129,6 @@ pub(crate) fn control(tech: &str, queue: bool) -> Result<Vec<Object>> {
             ("BODY", TEXT),
         ],
     )?;
-    add("_TQ_APPROVALS", &[("ID", TEXT)])?;
     add("TQ_SERVER_ACTIVE", &[("RELEASE", TEXT)])?;
     add(
         "TQ_SERVER_RELEASES",
@@ -213,15 +232,12 @@ impl Object {
     }
 }
 
-pub(crate) fn parts(tech: &str, slot: &str) -> Result<Object> {
+/// Batches a history view of this slot may read.
+pub(crate) fn accepted(tech: &str, slot: &str) -> Result<Object> {
     fixed(
         tech,
-        &typeql_protocol::read_manifest::generation_table(slot, "_TQ_PARTS")?,
-        "parts",
-        &[
-            ("SOURCE", TEXT),
-            ("BATCH_ID", NUMBER),
-            ("SCHEMA_VERSION", NUMBER),
-        ],
+        &typeql_protocol::read_manifest::generation_table(slot, "_TQ_ACCEPTED")?,
+        "accepted",
+        &[("SOURCE", TEXT), ("BATCH_ID", NUMBER)],
     )
 }

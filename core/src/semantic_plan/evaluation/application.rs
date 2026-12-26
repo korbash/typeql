@@ -2,8 +2,13 @@
 use super::*;
 use crate::formula::ExpressionKind;
 use crate::{
-    formula::Metadata,
-    semantic_plan::{application as kernel, domains::Domain, membership::Population, Lookup},
+    formula::{Branch, Metadata},
+    semantic_plan::{
+        application as kernel,
+        domains::Domain,
+        membership::{self as checks, Population},
+        Lookup,
+    },
 };
 use cell_operation::{Argument as Syntax, Datum};
 /// A decision about fixed inputs. Branch assumptions never enter a saved
@@ -14,6 +19,68 @@ struct Applied<'a> {
     metric_domain: Type,
     dynamic: bool,
     analysis: kernel::Analysis,
+}
+
+fn population(
+    selected: CellId,
+    target: Type,
+    dynamic: bool,
+    static_source: Option<ResolvedSource>,
+) -> Result<Population> {
+    let source = Source::Input(selected);
+    Ok(Population {
+        kind: target.storage_kind()?,
+        target,
+        candidate: Expr::Node(Box::new(Expression {
+            meta: Metadata::default(),
+            kind: ExpressionKind::Field {
+                plan: source.clone(),
+                name: crate::model::FACT_IDENTITY.into(),
+            },
+        })),
+        source,
+        dynamic,
+        parameter: false,
+        static_source,
+    })
+}
+
+/// Only a known ID source proves membership. Two ID types may overlap
+/// while their populations do not, so type compatibility alone cannot
+/// justify eliding an inverse lookup.
+fn on_id_image(
+    function: &CellId,
+    operation: &CellFormula,
+    argument: &CellId,
+    fetch: &mut dyn crate::storage::ReadCells,
+) -> Result<bool> {
+    if !matches!(
+        operation.operation,
+        Operation::Call {
+            method: Method::Id,
+            ..
+        }
+    ) {
+        return Ok(false);
+    }
+    let Some(CellInput::Cell(original)) = operation.inputs.first() else {
+        return Ok(false);
+    };
+    if !matches!(fetch.read(original)?.1.r#type, StaticType::Set(_)) {
+        // For ID(f(x)) inversion must still recover x, not f(x).
+        return Ok(false);
+    }
+    if argument == function {
+        return Ok(true);
+    }
+    let Some((image, _, path)) = crate::semantic_plan::subject::image_projection(*argument, fetch)?
+    else {
+        return Ok(false);
+    };
+    let (definition, _) = fetch.read(&image)?;
+    Ok(path.is_empty()
+        && matches!(definition.operation, Operation::Image)
+        && definition.inputs.first() == Some(&CellInput::Cell(*function)))
 }
 
 impl Evaluator {
@@ -140,6 +207,33 @@ impl Evaluator {
         if !compatible {
             return Err(format!("{name} receiver is incompatible with the lookup key").into());
         }
+        // A whole projection of this very image needs no lookup.
+        if method == Method::Inverse
+            && !nonnull.is_empty()?
+            && on_id_image(function, &function_formula, receiver, fetch)?
+        {
+            let expression = super::super::product::project_role(
+                Expr::Input(*receiver),
+                key,
+                crate::semantic_plan::identity::ID_ROLE,
+                null,
+            )?;
+            return Completed::new(
+                Value::Metric(MetricPlan {
+                    shape: crate::model::MetricShape::Scalar,
+                    source,
+                    expression,
+                    properties: crate::metric_properties::Properties {
+                        nullable: !result.disjoint(null)?,
+                    },
+                    unique: result.disjoint(null)?,
+                }),
+                StaticType::Metric(MetricType {
+                    domain,
+                    result: result.clone(),
+                }),
+            );
+        }
         let empty = nonnull.is_empty()?;
         let (expression, result) = if empty {
             (
@@ -195,6 +289,20 @@ impl Evaluator {
 
         if arguments.len() != 1 || arguments[0].input() != Some(1) || inputs.len() != 2 {
             return Err("at needs one receiver".into());
+        }
+        // `f:at(x)` names no metric: the argument is a key of the built
+        // expression. A key outside its domain is a mismatch of key types.
+        let passed = match &inputs[1].1.r#type {
+            StaticType::Metric(dtype) => Some(&dtype.result),
+            StaticType::Set(dtype) | StaticType::Literal(dtype) => Some(dtype),
+            _ => None,
+        };
+        if let (StaticType::Metric(function), Some(passed)) = (&inputs[0].1.r#type, passed) {
+            let null = self.builtins.require("Null")?;
+            let passed = passed.without_null(null)?;
+            if !passed.is_empty()? && passed.disjoint(&function.domain)? {
+                return Err(key_mismatch(&function.domain, &passed, null)?.into());
+            }
         }
         self.application(
             &inputs[1].0,
@@ -252,22 +360,7 @@ impl Evaluator {
             constraints,
             fetch,
         )?;
-        let source = Source::Input(*selected_id);
-        let population = Population {
-            target: metric_domain.clone(),
-            kind: metric_domain.storage_kind()?,
-            candidate: Expr::Node(Box::new(Expression {
-                meta: Metadata::default(),
-                kind: ExpressionKind::Field {
-                    plan: source.clone(),
-                    name: crate::model::FACT_IDENTITY.into(),
-                },
-            })),
-            source,
-            dynamic,
-            parameter: false,
-            whole: false,
-        };
+        let population = population(*selected_id, metric_domain, dynamic, None)?;
         let expression = kernel::expression(*selected_id, *receiver_id, population, &analysis)?;
         let mut properties = plan.properties.clone();
         properties.nullable = analysis.nullable();
@@ -294,6 +387,112 @@ impl Evaluator {
             StaticType::Metric(MetricType {
                 domain,
                 result: analysis.returns,
+            }),
+        )
+    }
+
+    /// One statically selected function over disjoint populations. Lower it
+    /// to the ordinary CASE and Apply expressions, testing membership rather
+    /// than the result of a branch (which may itself legitimately be NULL).
+    pub(super) fn piecewise_application(
+        &mut self,
+        (receiver_id, receiver): &(CellId, Completed),
+        selected: &[(CellId, Completed)],
+        fetch: &mut dyn crate::storage::ReadCells,
+    ) -> Result<Completed> {
+        let (input, domain) = match &receiver.r#type {
+            StaticType::Metric(dtype) => (&dtype.result, &dtype.domain),
+            StaticType::Set(dtype) => (dtype, dtype),
+            _ => return Err("member receiver is not a dimension or metric".into()),
+        };
+        let null = self.builtins.require("Null")?.clone();
+        let nonnull = input.without_null(&null)?;
+        let receiver_domain = match Domain::receiver_cell(receiver_id, fetch)? {
+            Some(domain) => domain.nonnull(nonnull),
+            None => Domain::typed(nonnull),
+        };
+        let mut branches = Vec::new();
+        let mut returns = Vec::new();
+        let mut domains = Vec::new();
+        for (function, value) in selected {
+            let exact = Domain::metric_cell(function, fetch)?.ok_or_else(broken("missing branch domain"))?;
+            // A case branch may narrow a previously selected function to
+            // just part of its domain. Keep the saved selection, but never
+            // apply a disjoint branch to this narrowed receiver.
+            if receiver_domain.disjoint(&exact)? {
+                continue;
+            }
+            let applied = self.analyze_application(
+                receiver_id,
+                receiver,
+                function,
+                value,
+                None,
+                false,
+                None,
+                fetch,
+            )?;
+            let check = crate::membership::Check::Lookup(applied.metric_domain.clone());
+            let target = population(
+                *function,
+                applied.metric_domain,
+                applied.dynamic,
+                exact.declared_root().map(|_| exact.population().clone()),
+            )?;
+            let when = checks::build(&check, &Expr::Input(*receiver_id), &[target])?;
+            branches.push(Branch {
+                when,
+                then_value: Expr::Apply {
+                    function: *function,
+                    receiver: *receiver_id,
+                },
+            });
+            // Membership excludes this branch's outer application guards.
+            // Preserve a nullable property even when the whole function covers.
+            returns.push(
+                if applied.analysis.presence == kernel::Presence::MayBeNull {
+                    applied.analysis.returns
+                } else {
+                    applied.analysis.returns.without_null(&null)?
+                },
+            );
+            domains.push(exact);
+        }
+        if domains.is_empty()
+            || !input.disjoint(&null)?
+            || !Domain::union(&domains.iter().collect::<Vec<_>>())?.covers(&receiver_domain)?
+        {
+            returns.push(null.clone());
+        }
+        let result = Type::join_parts(returns)?;
+        let nullable = !result.disjoint(&null)?;
+        let default = Expr::Node(Box::new(Expression {
+            meta: Metadata::default(),
+            kind: ExpressionKind::Null {},
+        }));
+        let expression = if branches.is_empty() {
+            default
+        } else {
+            Expr::Node(Box::new(Expression {
+                meta: Metadata {
+                    ordered_case: true,
+                    ..Default::default()
+                },
+                kind: ExpressionKind::Case { branches, default },
+            }))
+        };
+        Completed::new(
+            Value::Metric(MetricPlan {
+                shape: crate::model::MetricShape::Scalar,
+                source: Source::Input(*receiver_id),
+                expression,
+                properties: crate::metric_properties::Properties { nullable },
+                // Individual inverses do not prove disjoint images.
+                unique: false,
+            }),
+            StaticType::Metric(MetricType {
+                domain: domain.clone(),
+                result,
             }),
         )
     }
@@ -432,17 +631,22 @@ impl Evaluator {
         if dynamic && crate::history::total_key_image(&metric_domain, &resolved, fetch)? {
             dynamic = false;
         }
-        if dynamic && matches!(&receiver.value, Value::Set { .. }) {
-            if let (Some(domain), Some(receiver)) = (
+        // Enumerated facts exist. A reference only promises its target set.
+        let mut promised = false;
+        if dynamic {
+            if let (Some(domain), Some(facts)) = (
                 Domain::metric_cell(selected_id, fetch)?,
-                Domain::dimension_cell(receiver_id, fetch)?,
+                Domain::receiver_cell(receiver_id, fetch)?,
             ) {
-                dynamic = !domain.covers(&receiver)?;
+                let covered = domain.covers(&facts)?;
+                promised = covered && !matches!(receiver.value, Value::Set { .. });
+                dynamic = !covered;
             }
         }
-        // A reference value carries an identity, not proof that its target
-        // exists. An image or group of those values has the same limitation.
-        // Reading a member of its own population still has the usual proof.
+        // A lookup of a state or profile can miss. The structural key of
+        // Known is already carried by a present reference, and a present
+        // `K.latest` is a state found in the history itself. The composition
+        // kernel still checks the receiver for null and domain coverage.
         if crate::history::reference_type(&metric_domain) {
             let lookup = match Domain::dimension_cell(receiver_id, fetch)? {
                 None => true,
@@ -456,11 +660,14 @@ impl Evaluator {
                         })
                 }
             };
-            if lookup {
+            if lookup
+                && !crate::history::is_known_key(selected_id, fetch)?
+                && !crate::history::is_latest_state(receiver_id, fetch)?
+            {
                 result = result.union(self.builtins.require("Null")?)?;
             }
         }
-        let analysis = kernel::analyze(
+        let mut analysis = kernel::analyze(
             &receiver_type,
             &metric_domain,
             &result,
@@ -468,14 +675,43 @@ impl Evaluator {
             presence,
             &self.builtins,
         )?;
+        analysis.guard_target = promised && !analysis.empty;
         Ok(Applied {
             plan,
             domain,
             metric_domain,
-            dynamic,
+            dynamic: dynamic || promised,
             analysis,
         })
     }
+}
+
+/// The first role whose types cannot meet explains a mismatch of tuple keys.
+fn key_mismatch(expected: &Type, passed: &Type, null: &Type) -> Result<String> {
+    let mut message = format!(
+        "at: the key has type {}, the expression is defined on {}",
+        passed.qualified()?,
+        expected.qualified()?
+    );
+    if let (Some(expected), Some(passed)) =
+        (expected.product_layout(null)?, passed.product_layout(null)?)
+    {
+        for field in expected.iter() {
+            let Some(other) = passed.iter().find(|other| other.name == field.name) else {
+                continue;
+            };
+            if other.dtype.without_null(null)?.disjoint(&field.dtype)? {
+                message.push_str(&format!(
+                    "; role {} has type {}, expected {}",
+                    field.name,
+                    other.dtype.qualified()?,
+                    field.dtype.qualified()?
+                ));
+                break;
+            }
+        }
+    }
+    Ok(message)
 }
 
 fn defined_observation(

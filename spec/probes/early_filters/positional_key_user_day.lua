@@ -16,6 +16,6 @@ local T = e.amount:sum{by = K}
 -- key (user, day); rows day = 2. expected [cell,id]: [11,3],[11,4],[13,5]
 O.Rows = Sale:filter(e.day:eq(2))
 local out = O.Rows:with_namespace(O)
-out.id = e.id
+out.identifier = e.id.key[1]
 out.cell = e.amount:sum{by = tq.tuple(e.user, e.day)}:at(tq.tuple(e.user, e.day))
 return out

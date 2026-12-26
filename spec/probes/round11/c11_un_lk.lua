@@ -154,13 +154,13 @@ local P, p = base("P", tq.Integer, {k = tq.Integer | nil, b = tq.Bool | nil, t =
   {ID = 215, T = true, V = 2150, D1 = "bad"}})
 local Cal, cal = base("Cal", tq.Day, {name = tq.String, n = tq.String | nil}, {{ID = tq.value(tq.Day, "2026-01-01"), NAME = "jan1", N = "1"}, {ID = tq.value(tq.Day, "2026-01-02"), NAME = "jan2", N = "2"}, {ID = tq.value(tq.Day, "2026-01-03"), NAME = "jan3", N = "3"}, {ID = tq.value(tq.Day, "2026-01-04"), NAME = "jan4"}})
 local O = tq.file_namespace("output")
-local function cn(k) return cal.id:inverse(k):with_namespace(s) end
+local function cn(k) return cal.id.key[1]:inverse(k):with_namespace(s) end
 s.A = P:filter(cn(p.d2:to_date()).name:eq("jan1"))
 s.B = P:filter(P:case{{p.k:eq(1), cn(p.d1:to_date()).name}}:is_not())
-s.U = tq.one_of{s.A, s.B}
+s.U = s.A | s.B
 local u = s.U:with_namespace(s)
 local out = s.U:with_namespace(O)
-out.id = u.id
+out.identifier = u.id.key[1]
 out.x = cn(u.d1:to_date()).name
 out.y = cn(u.d2:to_date()).n
 return out

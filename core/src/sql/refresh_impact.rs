@@ -84,6 +84,23 @@ impl Request<'_> {
         Ok(matches!(cell.result.value, Value::Metric(_)).then_some(id))
     }
 
+    fn project_role(&mut self, parent: CellId, role: &str) -> Result<CellId> {
+        let mut evaluator =
+            crate::semantic_plan::evaluation::Evaluator::new(&self.store.sdk_types())?;
+        let formula = CellFormula {
+            operation: Operation::Member(crate::storage::cell_operation::Member {
+                projection: true,
+                name: Some(role.to_owned()),
+                ..Default::default()
+            }),
+            inputs: vec![CellInput::Cell(parent)],
+        };
+        Ok(self
+            .store
+            .temporary_cell(&mut evaluator, &mut self.local, formula)?
+            .0)
+    }
+
     fn project_both(
         &mut self,
         root: CellId,
@@ -192,21 +209,23 @@ impl Request<'_> {
             if !inputs.is_empty() {
                 inputs.insert(predicate);
             }
-        } else if matches!(&cell.formula.operation, Operation::Member(member) if !member.projection)
+        } else if matches!(&cell.formula.operation,
+            Operation::Member(member) | Operation::PiecewiseMember(member) if !member.projection)
         {
-            if let Some((receiver, function)) =
-                subject::member_inputs(&cell.formula, &mut self.fetch())?
-            {
+            let members = subject::member_cells(&cell.formula, &mut self.fetch())?;
+            if let Some((&receiver, functions)) = members.split_first() {
                 if matches!(self.fetch().cell(&receiver)?.result.value, Value::Metric(_)) {
                     inputs.extend(self.when_inputs(receiver)?);
                 }
-                for input in self.when_inputs(function)? {
-                    let applied = self.apply(receiver, input)?.ok_or_else(|| {
-                        crate::CoreError::UnavailableReference(
-                            "cannot apply related when input".into(),
-                        )
-                    })?;
-                    inputs.insert(applied);
+                for function in functions {
+                    for input in self.when_inputs(*function)? {
+                        let applied = self.apply(receiver, input)?.ok_or_else(|| {
+                            crate::CoreError::UnavailableReference(
+                                "cannot apply related when input".into(),
+                            )
+                        })?;
+                        inputs.insert(applied);
+                    }
                 }
             }
         }

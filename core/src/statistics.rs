@@ -25,8 +25,7 @@ fn snowflake(profile: &SchemaProfile) -> bool {
     *profile == SchemaProfile::Snowflake
 }
 
-/// The exact source prefix and independently recomputed physical digests,
-/// keyed first by delivery number and then by branch (0 for Deleted).
+/// The exact source prefix of an independent read of the input table.
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct HistoryInput {
@@ -38,9 +37,8 @@ pub struct HistoryInput {
     #[serde(default, skip_serializing_if = "snowflake")]
     pub profile: SchemaProfile,
     pub source: typeql_protocol::refresh::Position,
-    pub registry: typeql_protocol::refresh::HistoryRegistry,
-    #[serde(default)]
-    pub observed: BTreeMap<u64, BTreeMap<u64, String>>,
+    /// The registry of deliveries, from the first one through the source.
+    pub batches: Vec<typeql_protocol::refresh::Batch>,
 }
 
 #[derive(Clone, Debug, Eq, PartialEq, Ord, PartialOrd, Hash, Serialize, Deserialize)]
@@ -137,7 +135,7 @@ pub enum CheckKind {
     ReferenceConsistency,
     FactVersion,
     HistoryState,
-    HistoryPart,
+    HistoryDelivery,
     HistoryConflict,
     HistoryBatch,
     Current,

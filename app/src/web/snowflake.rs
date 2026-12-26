@@ -761,6 +761,19 @@ impl Snowflake {
 mod release;
 
 impl QueryBackend for Snowflake {
+    fn can_refresh(&self) -> bool {
+        !self.config.account.is_empty()
+            && !self.config.database.is_empty()
+            && !self.config.user.is_empty()
+            && !self.config.private_key.trim().is_empty()
+    }
+
+    fn refreshed(&self, limits: &ExecutionLimits) -> ApiResult<Arc<dyn QueryBackend>> {
+        let next = Self::new(self.config.clone(), limits)?;
+        next.auth.check_local()?;
+        Ok(next)
+    }
+
     fn active_release<'a>(
         &'a self,
         scope: &'a typeql_protocol::refresh::AccessScope,

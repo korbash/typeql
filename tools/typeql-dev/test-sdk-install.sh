@@ -10,12 +10,30 @@ rev=$(printf 'a%.0s' {1..40})
 old=$(printf 'b%.0s' {1..40})
 mkdir -p "$rev/sdk" bin
 stamp() {
-    printf '{"development":false,"revision":"%s","platform":"linux-x86_64"}\n' "$1" > "$rev/sdk/sdk.json"
+    printf '{"version":"0.3.0","development":false,"revision":"%s","platform":"linux-x86_64"}\n' "$1" > "$rev/sdk/sdk.json"
     (cd "$rev" && sha256sum sdk/sdk.json >SHA256SUMS)
 }
 reject() {
     if "$@" >log 2>&1; then echo 'unexpected installation success' >&2; exit 1; fi
 }
+stamp "$rev"
+while IFS=$'\t' read -r kind content; do
+    printf '%s\n' "$content" > "consumer lock"
+    if [[ $kind == reject ]]; then
+        cp consumers consumers.bak
+        echo previous > dest/marker
+        reject sh install.sh --lock "consumer lock" dest
+        cmp consumers consumers.bak
+        test "$(cat dest/marker)" = previous
+    else
+        sh install.sh --lock "consumer lock" dest
+        cmp "$rev/sdk/sdk.json" dest/sdk.json
+    fi
+done <"$here/sdk-lock-cases.tsv"
+printf '{"revision":"%s","revision":"%s","development":false}\n' "$old" "$rev" > "$rev/sdk/sdk.json"
+(cd "$rev" && sha256sum sdk/sdk.json >SHA256SUMS)
+reject sh install.sh "$rev" dest
+test "$(cat dest/marker)" = previous
 stamp "$rev"
 printf '{"extra":{"revision":"%s"},"revision":"%s"}\n' "$old" "$rev" > "consumer lock"
 sh install.sh --lock "consumer lock" dest

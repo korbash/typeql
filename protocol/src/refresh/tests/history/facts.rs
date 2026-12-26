@@ -18,13 +18,13 @@ fn family_key_and_revision_are_bound_to_the_source() {
         |d| d.slots[2].ty = "time".into(),
         |d| d.history.as_mut().unwrap().identity.clear(),
         |d| d.history.as_mut().unwrap().key.clear(),
-        |d| d.slots[0].ty = "bool".into(),
+        |d| d.slots[0].ty = "unknown".into(),
         |d| d.slots[0].ty = "variant".into(),
-        |d| d.history.as_mut().unwrap().key = "revision".into(),
+        |d| d.history.as_mut().unwrap().key = vec!["revision".into()],
         |d| d.history.as_mut().unwrap().version = "missing".into(),
         |d| d.history.as_mut().unwrap().branch_formulas.clear(),
         |d| {
-            d.history.as_mut().unwrap().branches.remove(&0);
+            d.history.as_mut().unwrap().branches.remove(&DELETED);
         },
         |d| {
             d.history
@@ -45,7 +45,8 @@ fn family_key_and_revision_are_bound_to_the_source() {
 }
 #[test]
 fn added_source_copies_require_a_pinned_unchanged_equation() {
-    let (mut plan, _) = continued(vec![(batch(2, vec![part(1, 10, 1)]), 1)]);
+    let (mut plan, _) = continued(vec![(batch(2, 1), 1)]);
+    check_retained(&mut plan);
     let mut copy = plan.definition.slots[0].clone();
     copy.name = "SECOND_ID".into();
     plan.definition.slots.push(copy);
@@ -69,7 +70,7 @@ fn added_source_copies_require_a_pinned_unchanged_equation() {
         |p| p.definition.slots.last_mut().unwrap().nullable = true,
         |p| p.definition.slots.last_mut().unwrap().formula.push('x'),
         |p| p.definition.key[0] = "SECOND_ID".into(),
-        |p| p.definition.history.as_mut().unwrap().key = "SECOND_ID".into(),
+        |p| p.definition.history.as_mut().unwrap().key = vec!["SECOND_ID".into()],
         |p| p.definition.slots[0].formula.push('x'),
     ] {
         let mut bad = plan.clone();
@@ -160,7 +161,7 @@ fn verify_and_ingest_cannot_replace_or_acquire_a_family() {
         bad.seal();
         assert!(bad.validate().is_err());
     }
-    let (mut plan, _) = continued(vec![(batch(2, vec![part(1, 10, 1)]), 1)]);
+    let (mut plan, _) = continued(vec![(batch(2, 1), 1)]);
     plan.request
         .discovery
         .as_mut()

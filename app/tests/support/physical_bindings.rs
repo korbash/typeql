@@ -36,8 +36,8 @@ fn schema(model: &Model) -> Value {
 const HOT_SCHEMA: &str = r#"
 
 local ns=tq.namespace('hot')
-ns.Row=tq.dimension()
-ns.Row:with_namespace(ns):declare('id',tq.Integer)
+ns.Row=tq.dimension{key=tq.Integer}
+ns.Row:with_namespace(ns):declare('identifier',tq.Integer)
 return true
 "#;
 
@@ -45,15 +45,15 @@ const HOT_STORAGE: &str = r#"
 
 local schema=tq.namespace('hot')
 local stable=tq.namespace('stable')
-stable.Row=tq.dimension()
+stable.Row=tq.dimension{key=tq.Integer}
 local row=stable.Row:with_namespace(stable)
-row:declare('id',tq.Integer)
+row:declare('identifier',tq.Integer)
 local tables=tq.namespace('hot_tables')
 local unaffected=stable.Row:materialized_as{database='main',table='unaffected',key={'ID'}}
-unaffected.ID=row.id
+unaffected.ID=row.identifier
 tables.UNAFFECTED=unaffected
 local source=schema.Row:materialized_as{database='main',table='source',key={'ID'}}
-source.ID=schema.Row:with_namespace(schema).id
+source.ID=schema.Row:with_namespace(schema).identifier
 tables.SOURCE=source
 return true
 "#;
@@ -83,7 +83,7 @@ fn schema_reports_a_table_that_became_invalid_and_keeps_the_others() {
     );
     // The domain stops being a dimension; the storage module is not re-executed.
     // The entry point requires the schema, so it executes again (§4.3).
-    let broken = HOT_SCHEMA.replace("ns.Row=tq.dimension()", "ns.Row=tq.Integer");
+    let broken = HOT_SCHEMA.replace("ns.Row=tq.dimension{key=tq.Integer}", "ns.Row=tq.Integer");
     let edit = model.save("demo/schema.lua", &broken);
     assert_eq!(
         edit["attempt"]["modules"],
@@ -109,12 +109,12 @@ fn schema_reports_a_table_that_became_invalid_and_keeps_the_others() {
 const P4_SCHEMA: &str = r#"
 
 local ns=tq.namespace('rs')
-ns.User=tq.dimension(); ns.Bot=tq.dimension(); ns.Order=tq.dimension()
+ns.User=tq.dimension{key=tq.String}; ns.Bot=tq.dimension{key=tq.String}; ns.Order=tq.dimension{key=tq.Number}
 local user=ns.User:with_namespace(ns)
 user:declare('email',tq.String,{inverse=true})
 user:declare('actor',ns.User)
 local order=ns.Order:with_namespace(ns)
-order:declare('id',tq.Number,{inverse=true})
+order.identifier=order.id.key[1]
 order:declare('buyer',ns.User|nil)
 return true
 "#;
@@ -130,12 +130,14 @@ local people=ns.User:materialized_as{database='main',table='people'}
 local tables=tq.namespace('rs_tables')
 people.actor=user.actor:with_namespace(ns).email
 people.email=user.email
+people.k=user.id.key[1]
 tables.PEOPLE=people
 local archive=ns.User:materialized_as{database='main',table='archive'}
 archive.email=user.email
+archive.k=user.id.key[1]
 tables.ARCHIVE=archive
 local orders=ns.Order:materialized_as{database='main',table='orders'}
-orders.id=order.id
+orders.id=order.id.key[1]
 orders.fk=order.buyer:with_namespace(ns).email
 tables.ORDERS=orders
 return true
@@ -163,7 +165,7 @@ local ns=tq.namespace('rs')
 local tables=tq.namespace('rs_tables')
 local order=ns.Order:with_namespace(ns)
 order:require_storage{{from={{{sources}}}}}
-return order:with_namespace(ns:only{{'id','buyer'}})
+return order:with_namespace(ns:only{{'identifier','buyer'}})
 "#
     )
 }
@@ -182,7 +184,7 @@ fn broken_source_reports(archive: bool, sources: &str) -> (Vec<String>, Vec<Stri
         Model::new(&[
             (
                 "demo/model.lua",
-                "  local ns=tq.namespace('rs');return ns.Order:with_namespace(ns:only{'id','buyer'})",
+                "  local ns=tq.namespace('rs');return ns.Order:with_namespace(ns:only{'identifier','buyer'})",
             ),
             ("demo/schema.lua", schema),
             ("demo/storage.lua", P4_STORAGE),
@@ -225,32 +227,32 @@ fn lookup_over_an_invalid_candidate_keeps_the_same_report_warm_and_cold() {
     assert_eq!(warm, cold);
 }
 
-/// The StarPets migration example: an order view reads the label of the party
+/// An order view reads the label of the party
 /// it finds by key. `party_label` is a computed metric over the recovered
 /// reference.
 const PARTY_ORDERS: &str = r#"
-local probe = tq.use(tq.namespace("probe"), {only = {"id"}})
-probe.Party = tq.dimension()
+local probe = tq.use(tq.namespace("probe"), {only = {"identifier"}})
+probe.Party = tq.dimension{key=tq.String}
 local Party = probe.Party:with_namespace(probe)
-Party:declare("id", tq.String, {inverse = true})
+Party.identifier=Party.id.key[1]
 Party:declare("label", tq.String)
 local fixture = tq.namespace("fixture_tables")
 local parties = probe.Party:materialized_as{database = "fixture", table = "parties"}
-parties.id = Party.id
+parties.id = Party.id.key[1]
 parties.label = Party.label
 fixture.PARTIES = parties
 Party:require_storage{from={fixture.PARTIES}}
-probe.Order = tq.dimension()
+probe.Order = tq.dimension{key=tq.String}
 local Order = probe.Order:with_namespace(probe)
-Order:declare("id", tq.String, {inverse = true})
+Order.identifier=Order.id.key[1]
 Order:declare("party", probe.Party | nil)
 local orders = probe.Order:materialized_as{database = "fixture", table = "orders"}
-orders.id = Order.id
-orders.party_id = Order.party:with_namespace(probe).id
+orders.id = Order.id.key[1]
+orders.party_id = Order.party:with_namespace(probe).id.key[1]
 fixture.ORDERS = orders
 Order:require_storage{from={fixture.ORDERS}}
 local view = probe.Order:with_namespace(tq.namespace("view"))
-view.id = Order.id
+view.identifier = Order.id.key[1]
 view.party = Order.party
 view.party_label = Order.party:with_namespace(probe).label
 return view
@@ -288,8 +290,8 @@ fn assert_party_orders(source: &str) {
                      "rows":[{"id":"o1","party_id":"p1"},{"id":"o2","party_id":"missing"}]}
                 ],
                 "queries":[{"name":"property of a fact found by key","sql":query["sql"],"parameters":query["parameters"],
-                            "expected":[{"id":"o1","party":"p1","party_label":"First party"},
-                                        {"id":"o2","party":null,"party_label":null}]}]
+                            "expected":[{"identifier":"o1","party":r#"{"type":{"@base":["probe","Party"]},"key":["p1"]}"#,"party_label":"First party"},
+                                        {"identifier":"o2","party":null,"party_label":null}]}]
             }),
             false
         ),
@@ -306,11 +308,11 @@ fn a_property_of_a_fact_found_by_key_is_read_from_its_recovery() {
 fn a_property_of_a_fact_found_by_key_ignores_an_unpublished_table() {
     // A local, unpublished table cannot take part in the query.
     assert_party_orders(&PARTY_ORDERS.replace(
-        "probe.Order = tq.dimension()\n",
+        "probe.Order = tq.dimension{key=tq.String}\n",
         r#"local archive = probe.Party:materialized_as{database = "fixture", table = "archived_parties"}
-archive.id = Party.id
+archive.id = Party.id.key[1]
 archive.label = Party.label
-probe.Order = tq.dimension()
+probe.Order = tq.dimension{key=tq.String}
 "#,
     ));
 }
@@ -334,7 +336,7 @@ fn two_party_implementations(parties_fields: &[&str], coded_fields: &[&str]) -> 
             .iter()
             .map(|field| {
                 let property = if *field == "id" {
-                    "Party.id"
+                    "Party.id.key[1]"
                 } else if *field == "code" {
                     "Party.code"
                 } else {
@@ -347,7 +349,10 @@ fn two_party_implementations(parties_fields: &[&str], coded_fields: &[&str]) -> 
     let only = |fields: &[&str]| {
         fields
             .iter()
-            .map(|field| format!("\"{field}\""))
+            .map(|field| match *field {
+                "id" => "\"identifier\"".to_owned(),
+                _ => format!("\"{field}\""),
+            })
             .collect::<Vec<_>>()
             .join(", ")
     };
@@ -357,13 +362,13 @@ fn two_party_implementations(parties_fields: &[&str], coded_fields: &[&str]) -> 
             "Party:declare(\"label\", tq.String)\nParty:declare(\"code\", tq.String, {inverse = true})",
         )
         .replace(
-            "parties.id = Party.id\nparties.label = Party.label\n",
+            "parties.id = Party.id.key[1]\nparties.label = Party.label\n",
             &columns("parties", parties_fields),
         )
         .replace(
             "Party:require_storage{from={fixture.PARTIES}}",
             &format!(
-                "Party:with_namespace(probe:only{{{}}}):require_storage{{from={{fixture.PARTIES}}}}\nlocal coded = probe.Party:materialized_as{{database = \"fixture\", table = \"coded_parties\"}}\n{}fixture.CODED = coded\nParty:with_namespace(probe:only{{{}}}):require_storage{{from={{fixture.CODED}}}}",
+                "Party:with_namespace(probe:only{{{}}}):require_storage{{from={{fixture.PARTIES}}}}\nlocal coded = probe.Party:materialized_as{{database = \"fixture\", table = \"coded_parties\"}}\ncoded.native = Party.id.key[1]\n{}fixture.CODED = coded\nParty:with_namespace(probe:only{{{}}}):require_storage{{from={{fixture.CODED}}}}",
                 only(parties_fields),
                 columns("coded", coded_fields),
                 only(coded_fields)

@@ -18,29 +18,30 @@ local fields={'source','native_id','time','amount','comment','enabled'}
 
 local function parts(label,mode)
   local schema=tq.namespace(label)
-  schema.Event=tq.dimension()
+  schema.Event=tq.dimension{key = Identity}
   local Event=schema.Event
   local event=Event:with_namespace(schema)
-  event:declare('id',Identity,{inverse=true})
+
   event:declare('time',tq.Time)
   event:declare('amount',tq.Number)
   event:declare('comment',tq.String|nil)
   event:declare('enabled',tq.Bool|nil)
-  event.source=event.id.source
-  event.native_id=event.id.native_id
+  event.identifier=event.id.key
+  event.source=event.id.key.source
+  event.native_id=event.id.key.native_id
 
   local dwh=tq.namespace(label..'.dwh')
   local function part(source,table_name,key)
-    return Event:filter(event.id.source:eq(source)):materialized_as{database='DEFAULT',table=table_name,key={key}}
+    return Event:filter(event.id.key.source:eq(source)):materialized_as{database='DEFAULT',table=table_name,key={key}}
   end
   local old=part('old','OldEvents','legacy_id')
-  old.legacy_id=event.id.native_id
+  old.legacy_id=event.id.key.native_id
   old.recorded_at=event.time
   old.units=event.amount*100
   old.note=event.comment
   old.enabled=event.enabled
   local current=part('current','CurrentEvents','event_uuid')
-  current.event_uuid=event.id.native_id
+  current.event_uuid=event.id.key.native_id
   current.created_at=event.time
   current.units=event.amount
   current.note=event.comment
@@ -58,28 +59,32 @@ end
 local function rows(label,mode,with_copies)
   local schema=tq.namespace(label)
   local dwh=tq.namespace(label..'.dwh')
-  schema.OldRow=tq.dimension()
+  schema.OldRow=tq.dimension{key = with_copies and tq.Integer or tq.String}
   local row=schema.OldRow:with_namespace(schema)
   local columns={'legacy_id','recorded_at','units','note','enabled'}
   if with_copies then
-    row:declare('load_id',tq.Integer,{inverse=true})
+    row.load_id = row.id.key[1]
     row:declare('legacy_id',tq.String)
     table.insert(columns,1,'load_id')
   else
-    row:declare('legacy_id',tq.String,{inverse=true})
+    row.legacy_id = row.id.key[1]
   end
   row:declare('recorded_at',tq.Time)
   row:declare('units',tq.Number);row:declare('note',tq.String|nil);row:declare('enabled',tq.Bool|nil)
-  schema.CurrentRow=tq.dimension()
+  schema.CurrentRow=tq.dimension{key = tq.String}
   local current_row=schema.CurrentRow:with_namespace(schema)
-  current_row:declare('event_uuid',tq.String,{inverse=true});current_row:declare('created_at',tq.Time)
+  current_row.event_uuid = current_row.id.key[1];current_row:declare('created_at',tq.Time)
   current_row:declare('units',tq.Number);current_row:declare('note',tq.String|nil)
   current_row:declare('enabled',tq.Bool|nil)
   local old=schema.OldRow:materialized_as{database='DEFAULT',table='OldEvents'}
-  for _,name in ipairs(columns) do old[name]=row[name] end
+  for _,name in ipairs(columns) do
+    if name == columns[1] then old[name] = row.id.key[1]
+    else old[name] = row[name] end
+  end
   dwh.OLD=old
   local current=schema.CurrentRow:materialized_as{database='DEFAULT',table='CurrentEvents'}
-  for _,name in ipairs{'event_uuid','created_at','units','note','enabled'} do current[name]=current_row[name] end
+  current.event_uuid = current_row.id.key[1]
+  for _,name in ipairs{'created_at','units','note','enabled'} do current[name]=current_row[name] end
   dwh.CURRENT=current
   row:require_storage{from = {dwh.OLD}}
   current_row:require_storage{from = {dwh.CURRENT}}
@@ -106,21 +111,21 @@ local function rows(label,mode,with_copies)
   local OldEvents=old_decoded.OldRows
   local old_event=OldEvents:with_namespace(old_decoded)
   local native_id=old_event.grouped_native_id
-  old_event.id=tq.tuple{source='old',native_id=native_id}
+  old_event.identifier=tq.tuple{source='old',native_id=native_id}
   old_event.source='old';old_event.native_id=native_id
   old_event.time=raw.recorded_at:min{by=key}
   old_event.amount=(raw.units/100):min{by=key}
   old_event.comment=optional(raw.note)
   old_event.enabled=optional_flag(raw.enabled)
   local current_event={
-    id=tq.tuple{source='current',native_id=current_row.event_uuid},
+    identifier=tq.tuple{source='current',native_id=current_row.event_uuid},
     source='current',native_id=current_row.event_uuid,time=current_row.created_at,
     amount=current_row.units,comment=current_row.note,enabled=current_row.enabled,
   }
   local all=tq.one_of{OldEvents,current_rows}
-  -- one_of combines facts. Each common metric is an explicit case, rather
-  -- than an implicit same-name dispatch between branches.
-  for _,name in ipairs{'id',table.unpack(fields)} do
+  -- The branches share no field names: the current rows are described by
+  -- plain expressions. Each field of the union is therefore an explicit case.
+  for _,name in ipairs{'identifier',table.unpack(fields)} do
     all[name]=all:case{{all:is(OldEvents),old_event[name]},{all:is(current_rows),current_event[name]}}
   end
   local decoded=tq.namespace(label..'.decoded')
@@ -137,7 +142,7 @@ return function(label,mode,with_copies)
     Event,event=parts(label,mode)
   end
   local query=Event:with_namespace(tq.namespace(label..'.output'))
-  query.identity_source=event.id.source;query.identity_id=event.id.native_id
+  query.identity_source=event.identifier.source;query.identity_id=event.identifier.native_id
   for _,name in ipairs(fields) do query[name]=event[name] end
   return Event
 end

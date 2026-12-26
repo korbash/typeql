@@ -84,7 +84,7 @@ fn stored_element(value: Sql, position: usize) -> Sql {
 
 fn decode_stored(
     value: Sql,
-    storage: Option<crate::model::DocumentStorage>,
+    storage: Option<&crate::model::DocumentFormat>,
     layout: &crate::model::StoredKey,
     path: &mut Vec<usize>,
     discriminator: &impl Fn(&[usize]) -> Option<Sql>,
@@ -211,8 +211,24 @@ pub struct Parameter {
     pub encoding: Option<ParameterEncoding>,
 }
 
+/// One source operand of a normalized SELECT. The UTF-8 byte range covers
+/// only the relation, never an alias, predicate or user value. A batches
+/// read refers to its owner. None requests the whole row, Some(empty) its
+/// multiplicity only.
+#[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
+pub struct RelationRead {
+    pub scan: String,
+    pub batches: bool,
+    pub columns: Option<std::collections::BTreeSet<String>>,
+    pub start: usize,
+    pub end: usize,
+}
+
 #[derive(Debug, Deserialize, Serialize)]
 pub struct CompiledQuery {
+    /// Carried only by the internal saved-read response, not the public UI.
+    #[serde(skip)]
+    pub reads: Vec<RelationRead>,
     pub dialect: String,
     pub sql: String,
     pub parameters: Vec<Parameter>,
@@ -293,6 +309,23 @@ pub enum ResultColumnType {
     DateTime,
     Time,
     Variant,
+}
+
+impl From<crate::model::PhysicalType> for ResultColumnType {
+    fn from(physical: crate::model::PhysicalType) -> Self {
+        use crate::model::PhysicalType;
+        match physical {
+            PhysicalType::Bool => ResultColumnType::Bool,
+            PhysicalType::Int => ResultColumnType::Integer,
+            PhysicalType::Decimal => ResultColumnType::Number,
+            PhysicalType::Double => ResultColumnType::Double,
+            PhysicalType::Text => ResultColumnType::String,
+            PhysicalType::Date => ResultColumnType::Day,
+            PhysicalType::Timestamp => ResultColumnType::DateTime,
+            PhysicalType::Time => ResultColumnType::Time,
+            PhysicalType::Variant => ResultColumnType::Variant,
+        }
+    }
 }
 
 /// `read_<12 hex>` of a stable hash of the physical table name.

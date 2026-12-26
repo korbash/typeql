@@ -74,7 +74,9 @@ impl Graph {
         {
             return self.prepare_history_image(site, image, names);
         }
-        let fields = dtype.product_layout(&null)?;
+        let fields = dtype.product_layout(&null)?.filter(|fields| {
+            !crate::semantic_plan::identity::is_system_id(fields)
+        });
         let paths = match (names, fields.as_deref()) {
             (None, Some(fields)) if fields.first().is_some_and(|field| field.name != "1") =>
                 named_paths(fields.iter().map(|field| field.name.clone()))?,
@@ -151,8 +153,9 @@ impl Graph {
         let fields = paths
             .into_iter()
             .map(|(name, path)| {
+                if name == "id" { return Err("id is reserved for system identity".into()); }
                 if name == "_value" {
-                    return Err("_value is reserved for fact display".into());
+                    return Err(crate::module_graph::REMOVED_VALUE.into());
                 }
                 let cell = complete(CellFormula {
                     operation: Operation::PreparedProjection(path),
@@ -163,6 +166,43 @@ impl Graph {
             .collect::<Result<Vec<_>>>()?;
         self.complete_expression(site, name, descriptor(domain, fields))?;
         self.record_local_dimension(site, site.location.clone())
+    }
+
+    /// `D:with_namespace(ns).name = …` publishes a metric, which needs a
+    /// published receiver. Name the local set and both ways out.
+    fn qualified_local_field(
+        &self,
+        mut receiver: CellId,
+        name: &str,
+        written: &crate::lua_boundary::DeclarationLocation,
+        built: Option<&crate::lua_boundary::DeclarationLocation>,
+    ) -> Result<String> {
+        use crate::operations::Method;
+        let kind = loop {
+            let formula = crate::context::with(|c| c.store.formula(&receiver))?
+                .ok_or("missing local dimension formula")?;
+            break match (&formula.operation, formula.inputs.first()) {
+                (Operation::NamedValue { .. } | Operation::PreparedFields(_), Some(CellInput::Cell(input))) => {
+                    receiver = *input;
+                    continue;
+                }
+                (Operation::Call { method: Method::Filter, .. }, _) => "filter",
+                (Operation::Image, _) => "image",
+                (Operation::OneOf, _) => "tq.one_of union",
+                _ => "dimension",
+            };
+        };
+        let built = match built {
+            Some(built) if built.path == written.path => format!(" built on line {}", built.line),
+            Some(built) => format!(" built at {}:{}", built.path, built.line),
+            None => String::new(),
+        };
+        Ok(format!(
+            "cannot prepare a field through a qualified local dimension: the local {kind}{built} \
+             is not published. Assign it to a namespace first (ns.Name = D), so that \
+             D:with_namespace(ns).{name} publishes a metric, or prepare the field on the local \
+             dimension itself, without with_namespace"
+        ))
     }
 
     pub(in crate::module_graph) fn prepare_field(
@@ -178,31 +218,60 @@ impl Graph {
             construction,
         } = formula;
         let result: Result<()> = (|| {
-            if declaration.qualified {
-                return Err("cannot prepare a field through a qualified local dimension".into());
-            }
             let name = declaration.name;
+            if declaration.qualified {
+                return Err(self.qualified_local_field(receiver, &name, &declaration.location, construction.as_ref())?.into());
+            }
+            if name == "id" { return Err("id is reserved for system identity".into()); }
             if !identifier(&name) {
                 return Err("prepared field name must be an identifier".into());
             }
+            // The union took the fields of its branches when it was built. A
+            // later one would silently be null on it.
+            if matches!(&declaration.domain, DimensionInput::Address(address) if self.united.contains(address))
+            {
+                return Err(format!(
+                    "field {name} is added to a dimension already used as a tq.one_of branch; \
+                     declare the fields of a branch before the union"
+                )
+                .into());
+            }
             let definition = crate::context::with(|c| c.store.formula(&receiver))?
                 .ok_or("missing local dimension formula")?;
-            let (domain, mut fields) = prepared_descriptor(definition, |id| {
+            let formula_of = |id: &CellId| {
                 crate::context::with(|c| c.store.formula(id))?
                     .ok_or_else(|| "missing prepared dimension formula".into())
-            })?
-            .unwrap_or((receiver, Vec::new()));
+            };
+            let (domain, mut fields) =
+                prepared_descriptor(definition, formula_of)?.unwrap_or((receiver, Vec::new()));
+            // One name is one function. This also covers a field a `one_of`
+            // took from its branches: it is neither replaced nor outranked.
             if fields.iter().any(|(existing, _)| existing == &name) {
                 return Err(format!("duplicate prepared field {name}").into());
             }
+            // A property declared on a history branch is a function of its
+            // states under that name already.
+            let declared = super::history::declared_on_branch(
+                domain,
+                &name,
+                &mut crate::context::current().store.fetch(),
+            )?;
+            if let Some(namespace) = declared {
+                return Err(format!(
+                    "field {name} is prepared as a formula on a history branch that declares the \
+                     property {namespace}.{name}; one name is one function: rename the formula \
+                     or the property"
+                )
+                .into());
+            }
             let field = complete_at(
-                CellFormula {
+                self.lift_totals(CellFormula {
                     operation: Operation::Formula { unique: false },
                     inputs: vec![
                         CellInput::Cell(domain.clone()),
                         CellInput::Cell(self.syntax_cell(formula.reference)?),
                     ],
-                },
+                })?,
                 site.location
                     .as_ref()
                     .ok_or("missing prepared field location")?,
@@ -360,12 +429,15 @@ fn unresolved_image_paths(
     {
         return Ok(Vec::new());
     }
-    if let Operation::Product {
-        named: true,
-        fields,
-    } = formula.operation
-    {
-        let fields = named_paths(fields.into_iter().filter_map(|field| field.name))?;
+    let roles = match formula.operation {
+        Operation::Product { named: true, fields } => {
+            Some(fields.into_iter().filter_map(|field| field.name).collect())
+        }
+        Operation::Case => case_image_roles(&formula.inputs)?,
+        _ => None,
+    };
+    if let Some(roles) = roles {
+        let fields = named_paths(roles.into_iter())?;
         return match names {
             None => Ok(fields),
             Some(names) => {
@@ -392,6 +464,45 @@ fn unresolved_image_paths(
         positional_paths(key)?
     };
     Ok(names.into_iter().zip(paths).collect())
+}
+
+/// A conditional tuple can be published before its members resolve. Prepare
+/// roles only when every non-null alternative spells out the same layout.
+/// A null branch contributes no facts to the image.
+fn case_image_roles(inputs: &[CellInput]) -> Result<Option<Vec<String>>> {
+    fn alternatives(inputs: &[CellInput]) -> impl Iterator<Item = CellId> + '_ {
+        // Case inputs are receiver, (condition, value)*, default.
+        inputs.iter().enumerate().skip(1).filter_map(|(i, input)| match input {
+            CellInput::Cell(cell) if i % 2 == 0 || i + 1 == inputs.len() => Some(*cell),
+            _ => None,
+        })
+    }
+
+    let mut pending = alternatives(inputs).collect::<Vec<_>>();
+    let mut seen = BTreeSet::new();
+    let mut roles = None;
+    while let Some(cell) = pending.pop() {
+        if !seen.insert(cell) {
+            continue;
+        }
+        crate::interrupt::charge(1)?;
+        let branch = crate::context::with(|c| c.store.formula(&cell))?
+            .ok_or("missing image branch formula")?;
+        match branch.operation {
+            Operation::Case => pending.extend(alternatives(&branch.inputs)),
+            Operation::Literal(cell_operation::Datum::Null) => {}
+            Operation::Product { named: true, fields } if !fields.is_empty() => {
+                let mut names = fields.into_iter().filter_map(|field| field.name).collect::<Vec<_>>();
+                names.sort();
+                if roles.as_ref().is_some_and(|other| other != &names) {
+                    return Ok(None);
+                }
+                roles = Some(names);
+            }
+            _ => return Ok(None),
+        }
+    }
+    Ok(roles)
 }
 
 fn named_paths(names: impl IntoIterator<Item = String>) -> Result<Vec<(String, Vec<String>)>> {

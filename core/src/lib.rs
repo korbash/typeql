@@ -22,7 +22,7 @@ pub fn file_namespace_address(name: &str) -> bool {
 mod dimension_display;
 pub mod read_model;
 pub mod refresh;
-pub use read_model::PublishedModel;
+pub use read_model::{PublishedModel, ViewCheck};
 pub const SEMANTICS_VERSION: u32 = storage::SEMANTICS_VERSION;
 /// Stack for threads that evaluate, store or compile plans. Plans nest up to
 /// `semantic_plan::depth::MAX_FORMULA_DEPTH`, and those walks recurse.
@@ -35,7 +35,6 @@ pub mod interrupt;
 /// Longest input chain of a formula; Lua stops a module that builds a deeper one.
 pub use semantic_plan::depth::MAX_FORMULA_DEPTH;
 pub mod lua_boundary;
-use std::collections::BTreeMap;
 /// Inputs owned by an embedding process. No process-global environment changes
 /// are needed by the workspace owner.
 #[derive(Clone, Default)]
@@ -448,10 +447,6 @@ impl Engine {
         })
     }
 
-    pub fn input_versions(&self) -> Result<BTreeMap<String, Option<String>>, CoreError> {
-        self.attempt("storage:input_versions", || self.0.store.input_versions())
-    }
-
     pub fn finish_names(&self) -> Result<(), CoreError> {
         self.attempt("module_graph:names_finish", || {
             module_graph::finish_names(&self.0)
@@ -553,4 +548,5 @@ pub mod sets;
 pub mod sql;
 pub mod statistics;
 mod storage;
+mod table_key;
 pub mod temporal;

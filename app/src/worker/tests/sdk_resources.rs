@@ -18,7 +18,7 @@ fn shared_sdk_worker_keeps_project_edits_and_reloads_sdk_code() {
         fs::write(
             &project,
             format!(
-                "local ns=tq.namespace('shop')\nns.Item=tq.dimension()\ntq.use(ns)\n\
+                "local ns=tq.namespace('shop')\nns.Item=tq.dimension{{key=tq.Integer}}\ntq.use(ns)\n\
                  ns.Item:with_namespace(ns):declare('field',tq.{kind})\n\
                  local value=ns.Item.field\nreturn true\n"
             ),
@@ -83,7 +83,7 @@ fn shared_sdk_entrypoint_is_not_built_as_a_project_module() {
     fs::create_dir_all(project.parent().unwrap()).unwrap();
     fs::write(
         &project,
-        "local ns=tq.namespace('shop')\nns.Item=tq.dimension()\ntq.use(ns)\n\
+        "local ns=tq.namespace('shop')\nns.Item=tq.dimension{key=tq.Integer}\ntq.use(ns)\n\
          ns.Item:with_namespace(ns):declare('field',tq.Integer)\n\
          local value=ns.Item.field\nreturn true\n",
     )

@@ -45,7 +45,7 @@ n[10] = (n[6] * 3)
 n[11] = P:case{{n[7], n[4]}, {n[8], n[4]}}
 n[12] = n[3]:gt(-2)
 n[13] = P:case{{n[2], n[9]}}:max{by = p.g}:at(p.g)
-n[14] = n[6]:lag{order_by = p.id}
+n[14] = n[6]:lag{order_by = p.id.key[1]}
 n[15] = (n[14] + 2)
 n[16] = P:case{{p.e, n[13]}}:max{by = p.g}:at(p.g)
 n[17] = P:case{{n[12], n[15]}, default = n[1]}

@@ -13,7 +13,7 @@ function probes.build()
     {ID = 5, A = 1, B = 3, C = 3, OK = false},
   })
   local out = Q:with_namespace(tq.file_namespace("out"))
-  out.id = q.id
+  out.identifier = q.id.key[1]
   local ab = tq.tuple(q.a, q.b)
   return Q, q, out, tq.tuple(q.a, q.b, q.c), tq.tuple(ab, q.c)
 end

@@ -9,12 +9,12 @@ local W2 = tq.use("probe_w2").build(s, dwh)
 local T, t = W2.T, W2.t
 local O = tq.file_namespace("output")
 
-s.Ghost = tq.dimension()
+s.Ghost = tq.dimension{key = tq.Integer}
 local gh = s.Ghost:with_namespace(s)
-gh:declare("id", tq.Integer, {inverse = true})
+
 gh:declare("label", tq.String)
 
-s.Deal:with_namespace(s).ghost = gh.id:inverse(deal.aid)
+s.Deal:with_namespace(s).ghost = gh.id.key[1]:inverse(deal.aid)
 local out = Deal:with_namespace(O)
-out.id = deal.id
+out.identifier = deal.id.key[1]
 return out

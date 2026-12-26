@@ -43,7 +43,7 @@ n[8] = P:case{{n[4], q}}:max{by = p.g}:at(p.g)
 n[9] = n[6]:eq(n[6])
 n[10] = n[7]:coalesce(q2, D0)
 n[11] = (p.y + p.y)
-n[12] = p.y:lag{order_by = p.id}
+n[12] = p.y:lag{order_by = p.id.key[1]}
 n[13] = n[4]:not_()
 n[14] = n[10]:eq(J3)
 n[15] = P:case{{n[14], q2}}:max{by = p.g}:at(p.g)

@@ -16,7 +16,6 @@ use typeql_protocol::refresh::{Address, HistoryContract, SchemaProfile};
 
 impl PublishedModel {
     /// Each input covers all deliveries through source.version in this slice.
-    /// The caller attests the actual hashes independently of the manifest.
     pub fn history_statistics_manifest(
         &self,
         scope: AccessScope,
@@ -163,27 +162,14 @@ impl Record<'_, '_> {
 
 /// Keep explicit diagnostics for violations of prerequisite checks. Lack
 /// of evidence can block a pass, but cannot turn a counterexample into one.
-fn record_set(
-    record: &Record<'_, '_>,
-    batch: &mut Batch,
-    claims: Vec<sql::Claim>,
-    prerequisites: Vec<String>,
-    missing_parts: Option<String>,
-) -> Result<Vec<String>> {
-    schedule(claims, prerequisites, missing_parts, |claim, deps| {
-        record.append(batch, claim, deps)
-    })
-}
-
 fn schedule(
     claims: Vec<sql::Claim>,
     mut prerequisites: Vec<String>,
-    missing_parts: Option<String>,
     mut register: impl FnMut(sql::Claim, Vec<String>) -> Result<String>,
 ) -> Result<Vec<String>> {
     let mut values = vec![];
     let mut population = None;
-    let mut parts = missing_parts.into_iter().collect::<Vec<_>>();
+    let mut deliveries = vec![];
     let mut conflicts = vec![];
     for claim in claims {
         if matches!(
@@ -196,20 +182,20 @@ fn schedule(
         } else if claim.unit == Unit::Facts {
             values.push(claim);
         } else {
-            let part = claim.kind == CheckKind::HistoryPart;
+            let delivery = claim.kind == CheckKind::HistoryDelivery;
             let id = register(claim, vec![])?;
-            if part {
-                parts.push(id.clone());
+            if delivery {
+                deliveries.push(id.clone());
             }
             prerequisites.push(id);
         }
     }
     // A counterexample is conclusive on its own. Absence of conflicts
     // requires an independently verified prefix and all its deliveries.
-    parts.sort();
-    parts.dedup();
+    deliveries.sort();
+    deliveries.dedup();
     for claim in conflicts {
-        prerequisites.push(register(claim, parts.clone())?);
+        prerequisites.push(register(claim, deliveries.clone())?);
     }
     prerequisites.sort();
     prerequisites.dedup();
@@ -247,8 +233,19 @@ impl History<'_> {
             inputs: batch::inputs(store, rows.binding, rows.representation)?,
         };
         let mut required = vec![];
-        for claim in sql::accepted(store, rows, &self.contract)? {
-            required.push(record.append(batch, claim, vec![])?);
+        match sql::accepted(store, rows, &self.contract) {
+            Ok(claims) => {
+                for claim in claims {
+                    required.push(record.append(batch, claim, vec![])?);
+                }
+            }
+            // One column whose branches have unrelated scalar types cannot be
+            // read by an independent query. The other tables still can.
+            Err(error) => required.push(record.missing(
+                batch,
+                CheckKind::Coverage,
+                &error.data_test_reason()?,
+            )?),
         }
         let Some((pins, _)) = inputs.and_then(|pins| {
             pins.registries
@@ -272,13 +269,9 @@ impl History<'_> {
             .filter(|r| r.family.as_ref().unwrap_or(&r.source.address) == &self.source)
             .collect::<Vec<_>>();
         let contract = fingerprint(&(profile, pins.scope, pins.slice, &family, &self.contract))?;
-        let mut incomplete = false;
         for input in &family {
             definition.input = Some(input.source.address.clone());
-            if let Err(reason) = input
-                .registry
-                .validate_prefix(&definition, &input.source, profile)
-            {
+            if let Err(reason) = definition.validate_prefix(&input.source, &input.batches) {
                 required.push(record.missing(
                     batch,
                     CheckKind::Coverage,
@@ -286,68 +279,31 @@ impl History<'_> {
                 )?);
                 return Ok(required);
             }
-
-            let expected: BTreeMap<u64, BTreeMap<u64, String>> = input
-                .registry
-                .batches
-                .iter()
-                .map(|delivery| {
-                    (
-                        delivery.batch_id,
-                        delivery
-                            .parts
-                            .iter()
-                            .map(|p| (p.version, p.content_hash.clone()))
-                            .collect(),
-                    )
-                })
-                .collect::<BTreeMap<_, _>>();
             let (db, table) = rows
                 .representation
                 .storage
                 .table()
                 .ok_or("missing history table")?;
             let batches = format!("{table}{}", typeql_protocol::refresh::BATCHES_SUFFIX);
-            record
-                .inputs
-                .insert(batch::address(db, &batches), contract.clone());
-            let mut formats = BTreeSet::new();
-            for part in input.registry.batches.iter().flat_map(|b| &b.parts) {
-                let addr = &input.registry.formats[&part.schema_version].address;
-                if !formats.insert(addr) {
-                    continue;
-                }
-                ReadConstraint::excluding(rows.representation)?
-                    .verify_scan(&scan(&addr.database, &addr.table))?;
-                record.inputs.insert(
-                    batch::address(&addr.database, &addr.table),
-                    contract.clone(),
-                );
+            let source = &input.source.address;
+            ReadConstraint::excluding(rows.representation)?
+                .verify_scan(&scan(&source.database, &source.table))?;
+            for address in [
+                batch::address(db, &batches),
+                batch::address(&source.database, &source.table),
+            ] {
+                record.inputs.insert(address, contract.clone());
             }
-            incomplete |= expected != input.observed || expected.is_empty();
         }
-        let missing_parts = if incomplete {
-            let missing = record.missing(
-                batch,
-                CheckKind::HistoryPart,
-                "Нет независимого подтверждения отпечатков всех частей на срезе",
-            )?;
-            required.push(missing.clone());
-            Some(missing)
-        } else {
-            None
-        };
         let mut verified = required.clone();
-        match sql::deliveries(store, rows, &self.contract, &family) {
+        match sql::deliveries(store, rows, &definition, &family) {
             Ok(claims) => {
-                let observed = missing_parts.is_none();
-                verified.extend(record_set(&record, batch, claims, required, missing_parts)?);
+                verified.extend(schedule(claims, required, |claim, deps| {
+                    record.append(batch, claim, deps)
+                })?);
                 // deliveries compares the full (ID, revision) population and
-                // every remaining column after applying the registry mapping.
-                // Keep the generic diagnostics if any part is unconfirmed.
-                if observed {
-                    batch.pin_population(rows, rows.columns.keys().cloned().collect());
-                }
+                // every remaining column with the decoded input.
+                batch.pin_population(rows, rows.columns.keys().cloned().collect());
             }
             Err(error) => {
                 verified.push(record.missing(
@@ -370,7 +326,11 @@ fn projections(store: &Store, rows: &TestRelation<'_>) -> Result<BTreeMap<String
             continue;
         };
         if let Some((_, path)) = history::projection(slot.target, &mut store.fetch())? {
-            paths.insert(column.clone(), path);
+            if column == &slot.label {
+                paths.insert(column.clone(), path);
+            } else {
+                paths.entry(column.clone()).or_insert(path);
+            }
         }
     }
     Ok(paths)
@@ -383,22 +343,29 @@ fn snapshot(
     current: bool,
     previous: &crate::sql::data_tests::scope::Previous,
 ) -> Result<(Vec<sql::Claim>, BTreeSet<String>)> {
-    if rows.representation.optional || !rows.representation.row_inverse.is_empty() {
+    if rows.representation.optional || !rows.representation.row_conditions().is_empty() {
         return Err(CoreError::UnavailableReference(
             "для сверки нужно полное перечисление множества".into(),
         ));
     }
     let base = projections(store, &source.rows)?;
     let target = projections(store, rows)?;
-    let path = base.get(&source.contract.key).ok_or("missing history id")?;
-    let name = target
-        .iter()
-        .find(|(_, p)| p == &path)
-        .map(|(name, _)| name.clone())
-        .ok_or_else(|| {
-            CoreError::UnavailableReference("не удалось независимо восстановить ID".into())
-        })?;
-    let keys = vec![name];
+    let mut keys = Vec::with_capacity(source.contract.key.len());
+    for column in &source.contract.key {
+        let path = base.get(column).ok_or("missing history id component")?;
+        let name = target
+            .iter()
+            .filter(|(_, projection)| *projection == path)
+            .map(|(name, _)| name)
+            .min_by_key(|name| !rows.key.contains(name))
+            .ok_or_else(|| {
+                CoreError::UnavailableReference(format!(
+                    "не удалось независимо восстановить {}",
+                    path.join(".")
+                ))
+            })?;
+        keys.push(name.clone());
+    }
     let mut values = vec![];
     if current {
         for (name, path) in &target {
@@ -406,7 +373,7 @@ fn snapshot(
                 continue;
             }
             if let Some((column, _)) = base.iter().find(|(_, p)| p == &path) {
-                if source.contract.key != *column {
+                if !source.contract.key.contains(column) {
                     values.push((name.clone(), column.clone()));
                 }
             } else {
@@ -473,7 +440,6 @@ pub(super) fn append(store: &Store, batch: &mut Batch, pins: Option<&Inputs<'_>>
             .map(|name| profile.scan_key(name))
             .collect::<BTreeSet<_>>();
         let mut seen = BTreeSet::new();
-        let mut formats = BTreeMap::new();
         for input in inputs.registries {
             if !seen.insert(profile.key(&input.source.address))
                 || !sources
@@ -484,18 +450,10 @@ pub(super) fn append(store: &Store, batch: &mut Batch, pins: Option<&Inputs<'_>>
                     "unknown or duplicate supplier registry".into(),
                 ));
             }
-            for format in input.registry.formats.values() {
-                let name = profile.key(&format.address);
-                let owner = (&input.source.address, format.version);
-                if scans.contains(&name)
-                    || formats
-                        .insert(name, owner)
-                        .is_some_and(|prior| prior != owner)
-                {
-                    return Err(CoreError::Invalid(
-                        "aliased supplier table cannot verify history independently".into(),
-                    ));
-                }
+            if scans.contains(&profile.key(&input.source.address)) {
+                return Err(CoreError::Invalid(
+                    "aliased supplier table cannot verify history independently".into(),
+                ));
             }
         }
     }
@@ -545,13 +503,10 @@ pub(super) fn append(store: &Store, batch: &mut Batch, pins: Option<&Inputs<'_>>
         )?);
         let proved = match snapshot(store, &rows, source, current, &batch.previous) {
             Ok((claims, columns)) => {
-                let proved = record_set(
-                    &record,
-                    batch,
-                    claims,
-                    verified[source.rows.binding].clone(),
-                    None,
-                )?;
+                let sources = verified[source.rows.binding].clone();
+                let proved = schedule(claims, sources, |claim, deps| {
+                    record.append(batch, claim, deps)
+                })?;
                 if batch.pinned.contains_key(source.rows.binding) {
                     batch.pin_population(&rows, columns);
                 }
@@ -564,6 +519,34 @@ pub(super) fn append(store: &Store, batch: &mut Batch, pins: Option<&Inputs<'_>>
         reference(store, batch, &rows, &sources, &verified, &proved)?;
     }
     Ok(())
+}
+
+/// The sets that the branches of a field promise, each with the versions of
+/// its branches. One set for all of them needs no versions.
+fn promised(
+    store: &Store,
+    domain: &history::Domain,
+    field: &str,
+    metric: CellId,
+) -> Result<Vec<(history::Domain, Vec<i64>)>> {
+    let mut fetch = store.fetch();
+    if let Some(target) = history::reference(metric, &mut fetch)? {
+        return Ok(vec![(target, vec![])]);
+    }
+    let mut targets = BTreeMap::new();
+    for (&label, fields) in &domain.branches {
+        let Some(&declared) = fields.get(field) else {
+            continue;
+        };
+        if let Some(target) = history::reference(declared, &mut fetch)? {
+            targets
+                .entry(target.cell)
+                .or_insert_with(|| (target, vec![]))
+                .1
+                .push(label);
+        }
+    }
+    Ok(targets.into_values().collect())
 }
 
 fn reference(
@@ -586,92 +569,125 @@ fn reference(
         {
             continue;
         }
-        let Some(target) = history::reference(*metric, &mut store.fetch())? else {
-            continue;
-        };
-        let input = match target.kind {
-            Kind::Current | Kind::Identity => {
-                history::source_history(target.cell, &mut store.fetch())?
+        for (target, labels) in promised(store, &domain, field, *metric)? {
+            // Each group of versions has a check of its own.
+            let subject = match labels.as_slice() {
+                [] => field.clone(),
+                labels => {
+                    let labels = labels.iter().map(ToString::to_string).collect::<Vec<_>>();
+                    format!("{field} в версиях {}", labels.join(", "))
+                }
+            };
+            if target.kind == Kind::Known {
+                // A direct field is evidence. A narrower target is verified by
+                // the logical reference assertion over its exact population.
+                continue;
             }
-            Kind::History => Some(target.clone()),
-            _ => None,
-        };
-        let mut record = Record {
-            store,
-            rows,
-            inputs: batch::inputs(store, rows.binding, rows.representation)?,
-        };
-        let independent = ReadConstraint::excluding(rows.representation)?;
-        let Some(base) = sources.iter().find(|h| {
-            input.as_ref().is_some_and(|d| d.same_states(&h.domain))
-                && independent.allows(h.rows.representation)
-        }) else {
-            record.missing(
-                batch,
-                CheckKind::Reference,
-                &format!("{field} — нет независимой истории цели ссылки"),
-            )?;
-            continue;
-        };
-        let mut probes = vec![];
-        for mut path in crate::storage::bindings::history::key_paths(&target)? {
-            path.insert(0, field.clone());
-            if let Some((column, _)) = paths.iter().find(|(_, p)| **p == path) {
-                probes.push(column.clone());
+            let input = match target.kind {
+                Kind::Current | Kind::Identity => {
+                    history::source_history(target.cell, &mut store.fetch())?
+                }
+                Kind::History => Some(target.clone()),
+                _ => None,
+            };
+            let mut record = Record {
+                store,
+                rows,
+                inputs: batch::inputs(store, rows.binding, rows.representation)?,
+            };
+            let independent = ReadConstraint::excluding(rows.representation)?;
+            let Some(base) = sources.iter().find(|h| {
+                input.as_ref().is_some_and(|d| d.same_states(&h.domain))
+                    && independent.allows(h.rows.representation)
+            }) else {
+                record.missing(
+                    batch,
+                    CheckKind::Reference,
+                    &format!("{subject} — нет независимой истории цели ссылки"),
+                )?;
+                continue;
+            };
+            let mut probes = vec![];
+            for mut path in crate::storage::bindings::history::key_paths(&target)? {
+                path.insert(0, field.clone());
+                if let Some((column, _)) = paths.iter().find(|(_, p)| **p == path) {
+                    probes.push(column.clone());
+                }
             }
-        }
-        record.inputs.extend(batch::inputs(
-            store,
-            base.rows.binding,
-            base.rows.representation,
-        )?);
-        match sql::reference(
-            rows,
-            &probes,
-            &base.rows,
-            &base.contract,
-            target.kind,
-            &batch.previous,
-        ) {
-            Ok(claim) => {
-                let mut prerequisites = origin.to_vec();
-                prerequisites.extend_from_slice(&verified[base.rows.binding]);
-                prerequisites.sort();
-                prerequisites.dedup();
-                record.append(batch, claim, prerequisites)?;
-                // A single-key image can also witness the generic reference
-                // obligation. Do not elide subset or joint identity checks.
-                if let [column] = probes.as_slice() {
-                    // The selected base already proves same_states (same
-                    // family and complete set of branches). A filter over
-                    // an image/current, however, requires a separate proof.
-                    let exact =
-                        history::domain(target.cell, &mut store.fetch())?.is_some_and(|resolved| {
-                            resolved.kind == target.kind && resolved.cell == target.cell
-                        });
-                    if exact && batch.pinned.contains_key(base.rows.binding) {
-                        if let Some(checked) = batch.pinned.get_mut(rows.binding) {
-                            let domain = store
-                                .cell_dimension_domain(&target.cell)?
-                                .ok_or("missing history reference domain")?
-                                .key()?;
-                            for slot in &rows.equations {
-                                if slot.column.as_ref() == Some(column)
-                                    && checked.slots.contains(&slot.label)
-                                {
-                                    checked.references.insert(slot.label.clone(), domain);
+            record.inputs.extend(batch::inputs(
+                store,
+                base.rows.binding,
+                base.rows.representation,
+            )?);
+            let version = paths
+                .iter()
+                .find(|(_, path)| path.as_slice() == ["version"])
+                .map(|(column, _)| column.as_str());
+            let promise = match (labels.is_empty(), version) {
+                (true, _) => None,
+                (false, Some(version)) => Some((version, labels.as_slice())),
+                (false, None) => {
+                    record.missing(
+                        batch,
+                        CheckKind::Reference,
+                        &format!(
+                            "{subject} — ветви обещают разные множества, а колонки версии нет"
+                        ),
+                    )?;
+                    continue;
+                }
+            };
+            match sql::reference(
+                rows,
+                promise,
+                &probes,
+                &base.rows,
+                &base.contract,
+                target.kind,
+                &batch.previous,
+            ) {
+                Ok(claim) => {
+                    let mut prerequisites = origin.to_vec();
+                    prerequisites.extend_from_slice(&verified[base.rows.binding]);
+                    prerequisites.sort();
+                    prerequisites.dedup();
+                    record.append(batch, claim, prerequisites)?;
+                    // A single-key image can also witness the generic reference
+                    // obligation. Do not elide subset or joint identity checks.
+                    if let [column] = probes.as_slice() {
+                        // The selected base already proves same_states (same
+                        // family and complete set of branches). A filter over
+                        // an image/current, however, requires a separate proof.
+                        let exact = history::domain(target.cell, &mut store.fetch())?.is_some_and(
+                            |resolved| resolved.kind == target.kind && resolved.cell == target.cell,
+                        );
+                        if exact
+                            && promise.is_none()
+                            && batch.pinned.contains_key(base.rows.binding)
+                        {
+                            if let Some(checked) = batch.pinned.get_mut(rows.binding) {
+                                let domain = store
+                                    .cell_dimension_domain(&target.cell)?
+                                    .ok_or("missing history reference domain")?
+                                    .key()?;
+                                for slot in &rows.equations {
+                                    if slot.column.as_ref() == Some(column)
+                                        && checked.slots.contains(&slot.label)
+                                    {
+                                        checked.references.insert(slot.label.clone(), domain);
+                                    }
                                 }
                             }
                         }
                     }
                 }
-            }
-            Err(error) => {
-                record.missing(
-                    batch,
-                    CheckKind::Reference,
-                    &format!("{field} — {}", error.data_test_reason()?),
-                )?;
+                Err(error) => {
+                    record.missing(
+                        batch,
+                        CheckKind::Reference,
+                        &format!("{subject} — {}", error.data_test_reason()?),
+                    )?;
+                }
             }
         }
     }
@@ -739,35 +755,6 @@ pub(super) fn list(
 }
 
 #[test]
-fn conflict_requires_the_missing_observed_part_even_with_a_complete_catalog() -> Result<()> {
-    let claim = |kind, name: &str| sql::Claim {
-        kind,
-        unit: Unit::Keys,
-        guarantee: name.into(),
-        queries: Default::default(),
-    };
-    let claims = vec![
-        claim(CheckKind::Coverage, "coverage"),
-        claim(CheckKind::HistoryConflict, "conflict"),
-        claim(CheckKind::HistoryPart, "catalog"),
-    ];
-    let mut graph = BTreeMap::new();
-    let missing = String::from("observed");
-    schedule(
-        claims,
-        vec![missing.clone()],
-        Some(missing),
-        |claim, deps| {
-            graph.insert(claim.guarantee.clone(), deps);
-            Ok(claim.guarantee)
-        },
-    )?;
-    assert_eq!(graph["conflict"], ["catalog", "observed"]);
-    assert_eq!(graph["coverage"], ["catalog", "conflict", "observed"]);
-    Ok(())
-}
-
-#[test]
 fn value_comparisons_require_independent_coverage_on_both_sides() -> Result<()> {
     for population in [CheckKind::Coverage, CheckKind::Current, CheckKind::Image] {
         let claim = |kind, unit, name: &str| sql::Claim {
@@ -780,21 +767,21 @@ fn value_comparisons_require_independent_coverage_on_both_sides() -> Result<()> 
             claim(CheckKind::HistoryBatch, Unit::Facts, "first"),
             claim(population, Unit::Keys, "both"),
             claim(CheckKind::HistoryConflict, Unit::Keys, "conflict"),
-            claim(CheckKind::HistoryPart, Unit::Groups, "parts"),
-            claim(CheckKind::HistoryPart, Unit::Groups, "catalog"),
+            claim(CheckKind::HistoryDelivery, Unit::Groups, "rows"),
+            claim(CheckKind::HistoryDelivery, Unit::Groups, "catalog"),
             claim(CheckKind::StoredFormula, Unit::Facts, "payload"),
         ];
         let mut graph = BTreeMap::new();
-        let proved = schedule(claims, vec!["independent".into()], None, |claim, deps| {
+        let proved = schedule(claims, vec!["independent".into()], |claim, deps| {
             graph.insert(claim.guarantee.clone(), deps);
             Ok(claim.guarantee)
         })?;
         assert!(graph["catalog"].is_empty());
-        assert!(graph["parts"].is_empty());
-        assert_eq!(graph["conflict"], ["catalog", "parts"]);
+        assert!(graph["rows"].is_empty());
+        assert_eq!(graph["conflict"], ["catalog", "rows"]);
         assert_eq!(
             graph["both"],
-            ["catalog", "conflict", "independent", "parts"]
+            ["catalog", "conflict", "independent", "rows"]
         );
         assert_eq!(graph["first"], ["both"]);
         assert_eq!(graph["payload"], ["both"]);

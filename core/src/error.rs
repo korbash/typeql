@@ -33,7 +33,10 @@ pub enum ReadFailure {
         location: Option<crate::lua_boundary::DeclarationLocation>,
     },
     NoReturnedDimension,
-    MissingReturnedName { location: crate::lua_boundary::DeclarationLocation },
+    MissingReturnedName {
+        location: crate::lua_boundary::DeclarationLocation,
+        message: String,
+    },
     AmbiguousMetric {
         name: String,
         context: AmbiguityContext,
@@ -75,6 +78,20 @@ impl CoreError {
             .or_else(|| failure.downcast_ref::<&str>().map(|s| (*s).to_owned()))
             .unwrap_or_else(|| "TypeQL core encountered an internal error".into());
         Self::Internal(text)
+    }
+    /// The formula does not fit the types of its inputs, so it can be wrong
+    /// under the facts of one branch and right elsewhere. A limit, a failed
+    /// read or a broken invariant says nothing about types.
+    pub(crate) fn is_ill_typed(&self) -> bool {
+        use SemanticErrorKind::*;
+        match self {
+            Self::Invalid(_) => true,
+            Self::Semantic(error) => match error.kind {
+                General | MissingMetric | InvalidLiteral => true,
+                DuplicateDeclaration | MetricFamily(_) | InvalidBaseDimension | NestingDepth | TypeSize => false,
+            },
+            _ => false,
+        }
     }
     pub(crate) fn invalidates_command(&self) -> bool {
         !matches!(
@@ -132,13 +149,9 @@ impl fmt::Display for ReadFailure {
                 f.write_str(message)
             }
             Self::NoReturnedDimension => f.write_str("saved file has no returned dimension"),
-            Self::MissingReturnedName { location } => write!(
-                f,
-                "{}:{}: {}",
-                location.path,
-                location.line,
-                Self::MISSING_RETURNED_NAME
-            ),
+            Self::MissingReturnedName { location, message } => {
+                write!(f, "{}:{}: {message}", location.path, location.line)
+            }
             Self::AmbiguousMetric {
                 name,
                 context,
@@ -177,6 +190,8 @@ pub(crate) enum SemanticErrorKind {
     InvalidBaseDimension,
     /// A formula chain beyond `semantic_plan::depth::MAX_FORMULA_DEPTH`.
     NestingDepth,
+    /// A result type beyond `semantic_plan::values::MAX_TYPE_NODES`.
+    TypeSize,
 }
 impl SemanticError {
     pub(crate) fn new(kind: SemanticErrorKind, message: String) -> Self {

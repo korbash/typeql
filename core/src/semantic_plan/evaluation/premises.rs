@@ -127,6 +127,12 @@ impl Interval {
         }
     }
 
+    /// The literal of a range that contains a single value.
+    pub(super) fn point(&self) -> Option<&Type> {
+        let (Some(lower), Some(upper)) = (&self.lower, &self.upper) else { return None };
+        (lower.inclusive && upper.inclusive && lower.literal == upper.literal).then_some(&lower.literal)
+    }
+
     pub(crate) fn unbounded(&self) -> bool {
         self.lower.is_none() && self.upper.is_none()
     }
@@ -302,26 +308,42 @@ impl Evaluator {
             if !visited.insert((predicate, accepted)) {
                 continue;
             }
-            let residual = self.for_each_test(predicate, accepted, fetch, |proof| {
-                match proof.implication(Outcome::branch(accepted))? {
-                    Some(Implication::Restrict { subject, entire, bound, .. })
-                        if bound.bound != *entire || !bound.excluded.is_empty() => {
-                        impossible |= facts.add_bound(bound, entire, &may_keep_open)?;
-                        if !entire.disjoint(&null)? && bound.bound.disjoint(&null)? {
-                            present.push(subject);
+            let residual = self.for_each_test(predicate, Outcome::branch(accepted), fetch, |proof, outcome| {
+                let (cell, entire, own) = proof.own(outcome)?;
+                if own.bound != *entire {
+                    impossible |= facts.add_bound(own, entire, &may_keep_open)?;
+                    if !entire.disjoint(&null)? && own.bound.disjoint(&null)? {
+                        present.push(cell);
+                    }
+                    restrictions.push((cell, CaseResult::Values(own.bound.clone())));
+                    changed = true;
+                }
+                match proof.implication(outcome)? {
+                    Some(Implication::Restrict { subject, entire, bound, .. }) => {
+                        if bound.bound != *entire || !bound.excluded.is_empty() {
+                            impossible |= facts.add_bound(bound, entire, &may_keep_open)?;
+                            if !entire.disjoint(&null)? && bound.bound.disjoint(&null)? {
+                                present.push(subject);
+                            }
+                            restrictions.push((subject, CaseResult::Values(bound.bound.clone())));
+                            changed = true;
                         }
-                        restrictions.push((subject, CaseResult::Values(bound.bound.clone())));
-                        changed = true;
                     }
-                    Some(Implication::Range(id, subject, range)) => {
-                        facts.insert_range(subject.clone(), range.clone());
-                        let combined = facts.range(subject).expect("range just inserted");
+                    Some(Implication::Range { subject, term, interval, .. }) => {
+                        facts.insert_range(term.clone(), interval.clone());
+                        let combined = facts.range(term).expect("range just inserted");
                         impossible |= combined.is_empty();
-                        restrictions.push((id, CaseResult::Range(combined)));
-                        present.push(id);
+                        restrictions.push((subject, CaseResult::Range(combined)));
+                        present.push(subject);
                         changed = true;
                     }
-                    _ => {}
+                    None => {}
+                }
+                for operand in proof.present_operands(outcome) {
+                    impossible |= facts.add_bound(&operand.present, &operand.entire, &may_keep_open)?;
+                    restrictions.push((operand.cell, CaseResult::Values(operand.present.bound.clone())));
+                    present.push(operand.cell);
+                    changed = true;
                 }
                 Ok(())
             })?;
@@ -441,6 +463,9 @@ impl Evaluator {
     }
 }
 
+/// What premises say of one value: an upper bound of its type and a range.
+pub(crate) type Known = (Option<Type>, Option<Interval>);
+
 /// A persistent prefix of decisions on one fact. Literal exclusions are
 /// kept separate so long CASE chains need not rebuild open type differences.
 #[derive(Clone, Default, PartialEq)]
@@ -552,6 +577,10 @@ impl FilterAssumptions {
 
     pub(crate) fn insert(&mut self, subject: Term, bound: Type) -> Result<()> {
         self.entry(&subject).include(Some(&bound))
+    }
+
+    pub(crate) fn known(&self, subject: &Term) -> Result<Known> {
+        Ok((self.bound_of(subject)?, self.range(subject)))
     }
 
     pub(crate) fn bound_of(&self, subject: &Term) -> Result<Option<Type>> {
@@ -672,7 +701,17 @@ impl FilterAssumptions {
             match expr {
                 Expr::Input(id) => Ok(dtype.restrict(&input(id)?)?),
                 Expr::Node(node) => match &node.kind {
-                    ExpressionKind::Literal { value } => Ok(dtype.literal(value)?),
+                    ExpressionKind::Literal { value } => {
+                        // A literal role read through an optional row has
+                        // the row's absence in its range. Only the present
+                        // arm supplies the literal's scalar carrier.
+                        let present = dtype.without_null(&null)?;
+                        if present.is_empty()? {
+                            return Ok(dtype);
+                        }
+                        let literal = present.literal(value)?;
+                        Ok(if dtype == present { literal } else { literal.union(&null)? })
+                    }
                     ExpressionKind::Null {} => Ok(null),
                     _ => {
                         if let Some(fields) = &node.meta.named_fields {

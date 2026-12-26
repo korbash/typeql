@@ -7,7 +7,8 @@ use serde_json::{json, Value};
 use typeql_core::{
     lua_boundary::DeclarationLocation,
     read_model::{
-        Applicability, BindingView, ExpressionView, MethodKind, NamespaceMemberKind, SymbolicView,
+        Applicability, BindingView, ExpressionView, MethodKind, NamespaceMemberKind,
+        NamespaceSources, SymbolicView,
     },
 };
 
@@ -126,7 +127,7 @@ fn completion_separates_dot_metrics_from_colon_methods() {
             prefix: String::new(),
             method_access,
         };
-        let completion = render(&presentation, &doc, None).unwrap();
+        let completion = render(&presentation, &doc, None, None).unwrap();
         completion["items"]
             .as_array()
             .unwrap()
@@ -134,14 +135,76 @@ fn completion_separates_dot_metrics_from_colon_methods() {
             .map(|item| item["label"].as_str().unwrap().to_owned())
             .collect::<Vec<_>>()
     };
-    assert_eq!(labels(false), ["alias"]);
+    assert_eq!(labels(false), ["alias", "id"]);
     assert_eq!(labels(true), ["lower", "defined"]);
+}
+
+#[cfg(test)]
+#[test]
+fn identity_projections_complete_on_the_typed_value_even_through_an_alias() {
+    let doc = serde_json::from_value(json!({
+        "kind":"metric", "name":"origin", "type":{"key":"id","name":"TicketKey"},
+        "invertible":true, "systemId":true, "metrics":[], "functions":[], "commonFunctions":[]
+    }))
+    .unwrap();
+    let completion = |prefix: &str| {
+        let presentation = EditorPresentation::Completion {
+            prefix: prefix.into(),
+            method_access: false,
+        };
+        let response = render(&presentation, &doc, None, None).unwrap();
+        response["items"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|item| item["label"].as_str().unwrap().to_owned())
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(completion(""), ["id", "key", "type"]);
+    assert_eq!(completion("k"), ["key"]);
+}
+
+fn location_json(location: &DeclarationLocation) -> Value {
+    let line = location.line - 1;
+    let uri = platform::file_uri(std::path::Path::new(&location.path));
+    let position = json!({"line":line,"character":0});
+    json!({"uri":uri,"range":{"start":position,"end":position}})
+}
+
+fn namespace_text(sources: &NamespaceSources) -> String {
+    let mut text = format!("**namespace:** `{}`", sources.name);
+    if !sources.files.is_empty() {
+        text += "\n\n**Объявления в файлах**\n";
+        for (path, location) in &sources.files {
+            let label = format!("{path}:{}", location.line);
+            text += &format!("\n- {}", reference(&label, Some(location)));
+        }
+    }
+    text
+}
+
+pub(crate) fn namespace_navigation(
+    presentation: &EditorPresentation,
+    sources: &NamespaceSources,
+) -> Value {
+    match presentation {
+        EditorPresentation::Hover { identifier, .. } => {
+            json!({"contents":{"kind":"markdown","value":namespace_text(sources)},"range":identifier.range})
+        }
+        EditorPresentation::Definition { .. } => match sources.files.len() {
+            0 => Value::Null,
+            1 => location_json(sources.files.first_key_value().unwrap().1),
+            _ => Value::Array(sources.files.values().map(location_json).collect()),
+        },
+        EditorPresentation::Completion { .. } => unreachable!("completion needs members"),
+    }
 }
 
 pub(crate) fn render(
     presentation: &EditorPresentation,
     doc: &ExpressionView,
     explorer: Option<&EditorExplorer>,
+    call_sources: Option<&NamespaceSources>,
 ) -> Option<Value> {
     let symbolic = match doc {
         ExpressionView::Dimension(view) | ExpressionView::Metric(view) => Some(view),
@@ -197,10 +260,7 @@ pub(crate) fn render(
         let Some(location) = definition.filter(|location| !method && location.line > 0) else {
             return Some(Value::Null);
         };
-        let line = location.line - 1;
-        return Some(
-            json!({"uri":platform::file_uri(std::path::Path::new(&location.path)),"range":{"start":{"line":line,"character":0},"end":{"line":line,"character":0}}}),
-        );
+        return Some(location_json(location));
     }
     if let EditorPresentation::Completion {
         prefix,
@@ -252,10 +312,32 @@ pub(crate) fn render(
             | ExpressionView::Dimension(view)
             | ExpressionView::Table(typeql_core::read_model::TableView { rows: view, .. }) => {
                 if !method_access {
+                    // Built-in projections have no user declaration, import or SQL column.
+                    // Keep them out of the selected metric list and the returned schema.
+                    let mut field = |name: &str, detail: &str| {
+                        if name.starts_with(prefix) {
+                            items.push(json!({"label":name,"kind":5,"detail":detail,"sortText":format!("1_{name}")}));
+                        }
+                    };
+                    field("id", "System ID · (type, key)");
+                    if view.system_id {
+                        field("key", "Flat tuple of primitive key components");
+                        field("type", "Concrete fact type");
+                    }
+                    for (name, ty) in &view.roles {
+                        if name != "id" {
+                            field(name, &format!("{ty} · tuple field"));
+                        }
+                    }
                     for entry in view
                         .metrics
                         .iter()
-                        .filter(|entry| entry.name.starts_with(prefix))
+                        .filter(|entry| {
+                            entry.name.starts_with(prefix)
+                                && entry.name != "id"
+                                && !view.roles.contains_key(&entry.name)
+                                && !(view.system_id && matches!(entry.name.as_str(), "key" | "type"))
+                        })
                     {
                         let name = &entry.name;
                         let sort = match entry.applicability {
@@ -391,6 +473,9 @@ pub(crate) fn render(
                     reference(&domain.name, domain.definition.as_ref())
                 );
             }
+            if view.system_id {
+                text += "\n\n`.type` gives the concrete fact type. `.key` gives the flat key tuple.";
+            }
             (&view.name, text)
         }
     };
@@ -441,6 +526,9 @@ pub(crate) fn render(
             parameters.push("...");
         }
         text += &format!("\n\n```lua\n{name}({})\n```", parameters.join(", "));
+        if let Some(sources) = call_sources {
+            text += &format!("\n\n{}", namespace_text(sources));
+        }
     }
     if let Some(view) = symbolic {
         if view.invertible {
@@ -509,7 +597,7 @@ mod saved_link_tests {
                 "binding":binding,"definition":{"path":"/sample.lua","line":3}
             }))
             .unwrap();
-            let rendered = render(&hover(), &packet, Some(&explorer)).unwrap();
+            let rendered = render(&hover(), &packet, Some(&explorer), None).unwrap();
             let text = rendered["contents"]["value"].as_str().unwrap();
             let address = typeql_protocol::protocol::SavedAddress {
                 cell: cell.clone(),
@@ -529,7 +617,7 @@ mod saved_link_tests {
             "invertible":false,"metrics":[],"functions":[],"commonFunctions":[]
         }))
         .unwrap();
-        assert!(!render(&hover(), &unnamed, Some(&explorer))
+        assert!(!render(&hover(), &unnamed, Some(&explorer), None)
             .unwrap()
             .to_string()
             .contains("/c/"));

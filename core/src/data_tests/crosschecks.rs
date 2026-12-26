@@ -53,7 +53,7 @@ impl<'a> Table<'a> {
     fn rank(&self) -> (bool, bool, &str) {
         (
             self.rows.representation.optional,
-            !self.rows.representation.row_inverse.is_empty(),
+            !self.rows.representation.row_conditions().is_empty(),
             self.rows.binding,
         )
     }

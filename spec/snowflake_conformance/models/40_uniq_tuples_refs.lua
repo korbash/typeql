@@ -13,7 +13,7 @@ local D, d = base("D", tq.Integer, {b = tq.Integer | nil, day = tq.String | nil,
   {ID = 4, ISU = true},
   {ID = 5, ISU = false},
 })
-local ref = d.isu:choose(user.id:inverse(d.b), bot.id:inverse(d.b))
+local ref = d.isu:choose(user.id.key[1]:inverse(d.b), bot.id.key[1]:inverse(d.b))
 local out = tq.Unit:with_namespace(O)
 out.u_tuple = tq.tuple(d.b, d.day):uniq()
 out.u_ref = ref:uniq()

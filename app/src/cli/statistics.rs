@@ -358,8 +358,8 @@ mod tests {
             "scope": scope, "slice": "s1", "dialect": "snowflake",
             "registries": [{
                 "source": {"address":{"database":"raw","table":"T"}, "generation":"g", "version":1},
-                "registry": {"previous":{}, "formats":{}, "batches":[], "confirmations":[]},
-                "observed":{"1":{"0":"abc"}}
+                "batches":[{"batch_id":1,"breaking":false,"published_at":1,"published_at_nanos":0,
+                    "rows":3,"fingerprint":"abc"}]
             }]
         });
         let inputs = || serde_json::from_value::<HistoryInputs>(packet.clone()).unwrap();
@@ -373,10 +373,7 @@ mod tests {
         assert!(wire["request"]["registries"][0].get("profile").is_none());
         let decoded: SavedRequest = serde_json::from_value(wire.clone()).unwrap();
         assert_eq!(saved::wire(decoded).unwrap(), wire);
-        assert_eq!(
-            wire["request"]["registries"][0]["observed"]["1"]["0"],
-            "abc"
-        );
+        assert_eq!(wire["request"]["registries"][0]["batches"][0]["rows"], 3);
         assert!(inputs().validate(&scope, "s2", None).is_err());
         let mut other = inputs();
         other.scope.role = "other".into();
@@ -405,7 +402,7 @@ mod tests {
             "scope": {"connection": "c", "role": "current", "policy": "p"},
             "slice": "current", "run": run, "max_age": 900
         });
-        let request = SavedRequest::CompileWithCost {
+        let request = SavedRequest::CompileSql {
             request: Box::new(typeql_core::read_model::DisplayRequest {
                 selector: typeql_core::read_model::DisplayTarget::File {
                     path: "project.lua".into(),
@@ -413,20 +410,22 @@ mod tests {
                 scope: None,
                 max_lag: Some(0),
             }),
-            budget_ms: 750,
+            budget_ms: Some(750),
+            bind_slot: true,
             statistics: Some(serde_json::from_value(input.clone()).unwrap()),
         };
         let packet = saved::wire(request).unwrap();
-        let SavedRequest::CompileWithCost {
+        let SavedRequest::CompileSql {
             request,
             statistics: Some(stats),
             budget_ms,
+            bind_slot: true,
         } = serde_json::from_value(packet).unwrap()
         else {
             panic!("missing cost request")
         };
         assert_eq!(request.max_lag, Some(0));
-        assert_eq!(budget_ms, 750);
+        assert_eq!(budget_ms, Some(750));
         assert_eq!(stats.max_age, Some(900));
         assert_eq!(stats.scope.role, "current");
         assert_eq!(stats.run.scope.role, "old");

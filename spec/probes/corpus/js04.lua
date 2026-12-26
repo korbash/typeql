@@ -26,7 +26,7 @@ local Q, q = base("Q", tq.Integer, {v = tq.String | nil, x = tq.Number | nil, f 
 
 local mixed = Q:case{{q.f, q.x}, default = q.v}
 local out = Q:with_namespace(O)
-out.id = q.id
+out.identifier = q.id.key[1]
 out.m = mixed
-out.j = tq.tuple(mixed, q.id)
+out.j = tq.tuple(mixed, q.id.key[1])
 return out

@@ -13,11 +13,11 @@ local Ev, e = base("Ev", tq.Integer, {d1 = tq.String, d2 = tq.String, k = tq.Int
 local Cal, cal = base("Cal", tq.Day, {name = tq.String}, {
   {ID = tq.value(tq.Day, "2026-01-01"), NAME = "jan1"},
   {ID = tq.value(tq.Day, "2026-01-02"), NAME = "jan2"}})
-local A = cal.id:inverse(e.d1:to_date()):with_namespace(s).name
-local B = cal.id:inverse(e.d2:to_date()):with_namespace(s).name
+local A = cal.id.key[1]:inverse(e.d1:to_date()):with_namespace(s).name
+local B = cal.id.key[1]:inverse(e.d2:to_date()):with_namespace(s).name
 local O = tq.file_namespace("output")
 local out = Ev:with_namespace(O)
-out.id = e.id
+out.identifier = e.id.key[1]
 out.c1 = Ev:case{{e.k:eq(1), Ev:case{{B:eq("jan1"), A}, default = "n"}}, default = "-"}
 out.c2 = Ev:case{{e.k:eq(2), Ev:case{{A:eq("jan1"), B}, default = "n"}}, default = "-"}
 return out

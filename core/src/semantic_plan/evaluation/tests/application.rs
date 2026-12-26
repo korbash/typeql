@@ -615,19 +615,19 @@ fn defined_union_function_domain_keeps_predicates_when_its_static_type_matches_u
 }
 
 #[test]
-fn a_losing_cyclic_member_is_watched_but_not_applied() {
+fn an_inapplicable_cyclic_member_is_watched_but_not_applied() {
     use crate::storage::CellNameKey;
     let (types, item) = setup();
     let mut evaluator = Evaluator::new(&types).unwrap();
     let mut cells = Cells::new();
     let all = set(&mut cells, &item);
-    let some = set(&mut cells, &subset(&item, "Some"));
+    let aside = set(&mut cells, &nominal("Aside"));
     let broad = constant(&mut cells, &all, &item, &types["Integer"], 1);
     let read = |cells: &mut Cells, receiver| {
         file_selection(cells, &receiver, Some("rate"), None, vec![imported("demo")])
     };
     let (wide, scope, scope_cell) = read(&mut cells, all);
-    let (narrow, _, _) = read(&mut cells, some);
+    let (narrow, _, _) = read(&mut cells, aside);
     let (interface, _, _) = file_selection(
         &mut cells,
         &all,
@@ -641,7 +641,11 @@ fn a_losing_cyclic_member_is_watched_but_not_applied() {
         Completed::new(Value::Error("cyclic rate".into()), StaticType::Error).unwrap(),
     );
     let generic = CellNameKey::metric("demo", "rate", all);
-    let special = CellNameKey::metric("demo", "rate", some);
+    let special = CellNameKey::metric("demo", "rate", aside);
+    let family = CellNameKey::MetricFamily {
+        namespace: "demo".into(),
+        name: "rate".into(),
+    };
     let bindings = BTreeMap::from([
         (generic.clone(), vec![broad]),
         (special.clone(), vec![failed]),
@@ -665,10 +669,11 @@ fn a_losing_cyclic_member_is_watched_but_not_applied() {
         let selection = select(read);
         assert!(selection.formula.operation.condition().is_none());
         assert_eq!(selection.names, [(generic.clone(), broad)]);
+        // The family wakes the read if the other declaration ever applies.
         assert!(selection
             .formula
             .inputs
-            .contains(&CellInput::Name(special.clone())));
+            .contains(&CellInput::Name(family.clone())));
         assert!(!selection.formula.inputs.contains(&CellInput::Cell(failed)));
     }
     assert!(matches!(

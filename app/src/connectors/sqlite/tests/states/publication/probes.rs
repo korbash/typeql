@@ -23,16 +23,16 @@ tq.set_default_namespace(shop)
 tq.use(shop)
 local family=tq.history{id=tq.Integer, revision=tq.Integer}
 local live=family(1)
-live:declare("value",tq.Integer,{inverse=true})
+live:declare("v",tq.Integer,{inverse=true})
 shop.Event=tq.one_of{live,family("deleted")}
 local e=shop.Event
 local t=e:materialized_as{database="dwh",table="T",changes={input={database="raw",table="EVENTS"}}}
-t.id=e.id
+t.id=e.key.id.key[1]
 t.revision=e.revision
-t.FIRST_ID=e.batch.id
+t.FIRST_ID=e.batch.batch_id
 t.GEN=e.batch.generation
 t.VER=e.version
-t.V=e.value
+t.V=e.v
 shop.T=t
 shop.Active=e:current()
 local links=tq.history{id=tq.Integer, revision=tq.Integer}
@@ -41,12 +41,12 @@ ref:declare("event",shop.Active)
 shop.Links=tq.one_of{ref,links("deleted")}
 local a=shop.Links
 local b=a:materialized_as{database="dwh",table="LINKS",changes={input={database="raw",table="LINKS"}}}
-b.id=a.id
+b.id=a.key.id.key[1]
 b.revision=a.revision
-b.FIRST_ID=a.batch.id
+b.FIRST_ID=a.batch.batch_id
 b.GEN=a.batch.generation
 b.VER=a.version
-b.V=a.event.id
+b.V=a.event.id.key[1]
 shop.LINKS=b
 "#,
     )?;
@@ -75,19 +75,15 @@ shop.LINKS=b
                 false,
             )
         };
-        use typeql_protocol::refresh::publish::{PublishReply, PublishRequest, RequestedPart};
-        let send = |batch_id, version, expected_rows| {
+        use typeql_protocol::refresh::publish::{PublishReply, PublishRequest};
+        let send = |batch_id, rows| {
             f.0.publish_batch(
                 &PublishRequest {
                     source: "raw.EVENTS".into(),
                     generation: "initial".into(),
                     batch_id,
                     breaking: false,
-                    parts: vec![RequestedPart {
-                        version,
-                        schema_version: if version == 0 { 8 } else { 4 },
-                        expected_rows,
-                    }],
+                    rows,
                 },
                 "build",
                 &plan,
@@ -101,11 +97,7 @@ shop.LINKS=b
                 generation: "initial".into(),
                 batch_id,
                 breaking: false,
-                parts: vec![RequestedPart {
-                    version: 1,
-                    schema_version: 4,
-                    expected_rows: 1,
-                }],
+                rows: 1,
             };
             let reply =
                 f.0.publish_batch(&request, "build", &links, ("install", "release"), |state| {
@@ -130,14 +122,16 @@ shop.LINKS=b
             INSERT INTO _tq_server_generation VALUES(1,'install','release')",
         )?;
         f.source()?
-            .execute_batch("DELETE FROM _TQ_DRAFTS; CREATE INDEX delivery ON LIVE(_batch_id)")?;
-        f.source()?.execute_batch("CREATE TABLE REFS(V INTEGER NOT NULL,_batch_id INTEGER NOT NULL,revision INTEGER NOT NULL,id INTEGER NOT NULL);
-        CREATE TABLE UNLINK(_batch_id INTEGER NOT NULL, revision INTEGER NOT NULL, id INTEGER NOT NULL);
-        INSERT INTO SCHEMAS SELECT 'raw.LINKS',schema_version,version, CASE version WHEN 1 THEN 'REFS' ELSE 'UNLINK' END, layout,columns FROM SCHEMAS WHERE source='raw.EVENTS';
-        INSERT INTO REFS VALUES(10,1,1,11),(10,2,2,11),(10,3,3,11);")?;
+            .execute_batch("DELETE FROM _TQ_DRAFTS; CREATE INDEX delivery ON EVENTS(_batch_id)")?;
+        f.source()?.execute_batch(
+            r#"CREATE TABLE LINKS(_batch_id INTEGER NOT NULL, id INTEGER NOT NULL,
+                revision INTEGER NOT NULL, version INTEGER NOT NULL, params JSON);
+             INSERT INTO LINKS VALUES(1,11,1,1,'{"event":10}'),(2,11,2,1,'{"event":10}'),
+                (3,11,3,1,'{"event":10}');"#,
+        )?;
         // A live link can precede its target. It does not prevent deletion.
         link(1)?;
-        let first = send(1, 1, 1)?;
+        let first = send(1, 1)?;
         assert!(matches!(first, PublishReply::Published { .. }), "{first:?}");
         let db = connection()?;
         db.execute("ATTACH ? AS dwh", [f.0.path.to_str().unwrap()])?;
@@ -153,16 +147,16 @@ shop.LINKS=b
         db.execute_batch(&format!("CREATE TEMP TABLE numbers AS WITH RECURSIVE seq(i) AS (SELECT 1 UNION ALL SELECT i+1 FROM seq WHERE i<{n}) SELECT i FROM seq;
 INSERT INTO dwh.T (id,revision,FIRST_ID,GEN,VER,V,updated_at)
  SELECT CASE WHEN i<={n}/2 THEN 10 ELSE 100+i END,i+2,i,'earlier',1,100+i,0 FROM numbers;
-INSERT INTO raw.LIVE SELECT i+100,i+5,i+1,100+i FROM numbers;
+INSERT INTO raw.EVENTS SELECT i+5,100+i,i+1,1,json_object('v',i+100) FROM numbers;
 INSERT INTO dwh._tq_batches SELECT 'old','earlier',i,'archived' FROM numbers;
-INSERT INTO raw.GONE VALUES(2,{n}+3,10);
-INSERT INTO raw.LIVE VALUES(70,3,2,10),(70,4,{n}+4,10);"))?;
+INSERT INTO raw.EVENTS VALUES(2,10,{n}+3,-1,NULL),
+ (3,10,2,1,json_object('v',70)),(4,10,{n}+4,1,json_object('v',70));"))?;
         // A tombstone, late arrival and resurrection touch the same hot ID.
-        for (id, version) in [(2, 0), (3, 1), (4, 1)] {
+        for id in [2, 3, 4] {
             let work = Arc::new(AtomicUsize::new(0));
             super::super::super::super::publication::VM_STEPS
                 .with(|m| m.replace(Some(work.clone())));
-            let result = send(id, version, 1);
+            let result = send(id, 1);
             super::super::super::super::publication::VM_STEPS.with(|m| m.take());
             let reply = result?;
             assert!(
@@ -197,8 +191,8 @@ INSERT INTO raw.LIVE VALUES(70,3,2,10),(70,4,{n}+4,10);"))?;
         )?;
         assert_eq!(late, 70);
         // Conflicting ownership must roll back the append.
-        db.execute_batch(&format!("INSERT INTO raw.LIVE VALUES(70,5,{n}+5,100+{n});"))?;
-        let reject = send(5, 1, 1)?;
+        db.execute_batch(&format!("INSERT INTO raw.EVENTS VALUES(5,100+{n},{n}+5,1,json_object('v',70));"))?;
+        let reject = send(5, 1)?;
         assert!(
             matches!(reject, PublishReply::Rejected { .. }),
             "{reject:?}"
@@ -212,8 +206,8 @@ INSERT INTO raw.LIVE VALUES(70,3,2,10),(70,4,{n}+4,10);"))?;
             n + 100
         );
         // The same change is legal when both owners exchange values in this batch.
-        db.execute_batch(&format!("INSERT INTO raw.LIVE VALUES(100+{n},5,{n}+5,10);"))?;
-        let swap = send(5, 1, 2)?;
+        db.execute_batch(&format!("INSERT INTO raw.EVENTS VALUES(5,10,{n}+5,1,json_object('v',100+{n}));"))?;
+        let swap = send(5, 2)?;
         assert!(
             matches!(swap, PublishReply::Published { rows: 2, .. }),
             "{swap:?}"

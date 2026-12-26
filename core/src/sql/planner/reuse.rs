@@ -5,7 +5,7 @@
 //! remain shared across profiles.
 //! Parameter declarations (including descriptions) are formula inputs.
 //! No entry or node identity is persisted or shared between model owners.
-use super::{CompiledQuery, DisplayFormulas, QueryContext, Result, Store, View};
+use super::{CompiledQuery, QueryContext, Result, Store, View};
 use crate::interrupt::{count_work, planning_charge, WorkKind};
 use crate::statistics::{ObservedInputs, QueryStatistics};
 use crate::semantic_plan::TypeId;
@@ -21,26 +21,17 @@ struct Projection {
     root: CellId,
     dialect: relation::Dialect,
     columns: Vec<(String, Option<CellId>)>,
-    row: Option<(CellId, bool)>,
-    display: Vec<(TypeId, CellId, bool)>,
     choice: (Option<usize>, bool),
     max_lag: Option<u64>,
     cost_search: bool,
 }
 
 impl Projection {
-    fn new(view: &View<'_>, formulas: &DisplayFormulas, query: QueryContext<'_>) -> Self {
-        let mut display = formulas
-            .bindings()
-            .map(|(dtype, f)| (dtype.identity(), f.cell, f.explicit))
-            .collect::<Vec<_>>();
-        display.sort_unstable();
+    fn new(view: &View<'_>, query: QueryContext<'_>) -> Self {
         Self {
             root: *view.root,
             dialect: query.dialect,
             columns: view.columns.to_vec(),
-            row: formulas.row.as_ref().map(|f| (f.cell, f.explicit)),
-            display,
             choice: (query.mode.forced, query.mode.every),
             max_lag: query.max_lag,
             cost_search: query.statistics.is_some(),
@@ -58,9 +49,11 @@ pub(super) struct Plan {
 
 impl Plan {
     fn print(&self) -> Result<CompiledQuery> {
+        let (sql, reads) = self.relation.print_with_reads()?;
         Ok(CompiledQuery {
             dialect: self.relation.dialect().as_str().into(),
-            sql: self.relation.print()?,
+            sql,
+            reads,
             parameters: self.parameters.clone(),
             result_columns: self.result_columns.clone(),
             materializations: self.materializations.clone(),
@@ -101,7 +94,7 @@ struct Pool {
 pub(crate) struct PlanCache(Mutex<Pool>);
 
 impl PlanCache {
-    /// Retain only the resolved application and display receivers in the
+    /// Retain only the resolved applications in the
     /// projection key. Ordinary evaluation never consults this pool.
     pub(crate) fn projection_cell(
         &self,
@@ -248,8 +241,7 @@ fn root_weight(cell: &GraphCell) -> usize {
         + 2 * size_of::<((TypeId, CellId), Root)>()
         + 2 * size_of::<usize>()
         + size_of::<GraphCell>()
-        + cell.formula.inputs.capacity() * size_of::<crate::storage::CellInput>()
-        + cell.result.type_hash.capacity();
+        + cell.formula.inputs.capacity() * size_of::<crate::storage::CellInput>();
     // A guarded application may allocate two single-branch cases, each
     // with its check, default null and branch. Direct Apply is inline.
     let guards = match &cell.result.value {
@@ -273,19 +265,12 @@ pub(super) fn compile(
     request: QueryContext<'_>,
     plans: &PlanCache,
     view: &View<'_>,
-    formulas: std::result::Result<DisplayFormulas, crate::CoreError>,
     mut temporary: LocalCells,
 ) -> Result<CompiledQuery> {
     let store = request.store;
     planning_charge(0)?;
-    // Resolution failures must follow the ordinary planner's diagnostic
-    // ordering. Never consult a previous plan on an incomplete request.
-    let key = match &formulas {
-        Ok(formulas) if request.release.is_none() && store.can_reuse_plan() => {
-            Some(Projection::new(view, formulas, request))
-        }
-        _ => None,
-    };
+    let key = (request.release.is_none() && store.can_reuse_plan())
+        .then(|| Projection::new(view, request));
     if let Some(key) = &key {
         let lookup = || plans.lookup(request, key);
         let entry = match request.statistics {
@@ -311,14 +296,13 @@ pub(super) fn compile(
         }
     }
     // Snapshot IDs only, before the planner synthesizes local conditions.
-    // The incoming overlay contains only resolved applications and structural
-    // receivers that this request actually needed for the default display.
+    // The incoming overlay contains only resolved applications.
     let roots = key
         .as_ref()
         .map(|_| temporary.keys().copied().collect::<Box<[_]>>());
-    let build = || {
+    let mut build = || {
         relation::with_interning(|| {
-            super::compile_view(request, view, formulas, &mut temporary)
+            super::compile_view(request, view, &mut temporary)
         })
     };
     let (plan, manifest) = if key.is_some() {
@@ -355,7 +339,7 @@ impl Plan {
             array(v) + v.iter().map(String::capacity).sum::<usize>()
         }
         let mut bytes =
-            size_of::<Entry>() - size_of::<Manifest>() + array(&key.columns) + array(&key.display);
+            size_of::<Entry>() - size_of::<Manifest>() + array(&key.columns);
         bytes = bytes.saturating_add(self.search.as_ref().map_or(0, |report| report.weight()));
         for (name, _) in &key.columns {
             bytes += name.capacity();
@@ -632,7 +616,6 @@ mod tests {
                         request,
                         &model.plans,
                         &view,
-                        Ok(Default::default()),
                         temporary,
                     )
                     .map_err(super::super::Failure::into_error)?;
@@ -808,13 +791,12 @@ mod tests {
             diagnostic_path: None,
         };
         let request = QueryContext::projection(&reader, None, None);
-        let mut key = Projection::new(&view, &DisplayFormulas::default(), request);
+        let mut key = Projection::new(&view, request);
         let (plan, manifest) = Manifest::capture(&reader, || {
             relation::with_interning(|| {
                 super::super::compile_view(
                     request,
                     &view,
-                    Ok(Default::default()),
                     &mut temporary,
                 )
             })

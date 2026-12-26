@@ -8,9 +8,10 @@ use super::{
 use crate::{
     contract_fingerprint::refresh_v1 as digest,
     history::{self, Domain, Kind},
+    model::DocumentFormat,
     refresh::{Fill, HistoryContract},
     semantic_plan::{
-        evaluation::{when_fields, Evaluator},
+        evaluation::when_fields,
         identity::BuiltinKind,
         values::StaticType,
         Type,
@@ -18,6 +19,12 @@ use crate::{
     storage::{CellId, ReadCells, Store},
 };
 use std::collections::{BTreeMap, BTreeSet};
+use typeql_protocol::refresh::{
+    BATCH_COLUMN, DELETED, PARAMS_COLUMN, REVISION_COLUMN, VERSION_COLUMN,
+};
+
+mod input;
+pub(crate) use input::{InputBranch, InputField, KeyLeaf, Wire};
 
 type Result<T> = std::result::Result<T, crate::CoreError>;
 type Path = Vec<String>;
@@ -40,8 +47,18 @@ fn leaves(dtype: &Type, path: &mut Path, result: &mut Vec<Path>) -> Result<()> {
     Ok(())
 }
 
+/// The same ordered projections define intake, lookup and change journals.
+/// Unit is the empty product. It never needs a dummy physical column.
+fn id_paths(domain: &Domain) -> Result<Vec<Path>> {
+    let mut keys = Vec::new();
+    if !domain.id.is_unit_carrier() {
+        leaves(&domain.id, &mut vec!["id".into()], &mut keys)?;
+    }
+    Ok(keys)
+}
+
 pub(crate) fn key_paths(domain: &Domain) -> Result<Vec<Vec<String>>> {
-    let mut keys = vec![vec!["id".into()]];
+    let mut keys = id_paths(domain)?;
     if matches!(
         domain.kind,
         Kind::History | Kind::Filtered | Kind::Branch(_)
@@ -51,28 +68,14 @@ pub(crate) fn key_paths(domain: &Domain) -> Result<Vec<Vec<String>>> {
     Ok(keys)
 }
 
-/// When the tuple itself is optional, a present tuple whose leaves all
-/// encode as NULL would have the same slots as an absent tuple. Compute
-/// that possibility in the original type, preserving correlated alternatives.
-fn empty_encoding(dtype: &Type, null: &Type, name: &str) -> Result<Type> {
-    let Some(fields) = dtype.product_layout(null)? else {
-        return Ok(dtype.intersection(null)?);
-    };
-    let mut fields = fields.into_owned();
-    for field in &mut fields {
-        field.dtype = empty_encoding(&field.dtype, null, name)?;
-    }
-    let present = dtype.intersection(&Type::product_from_roles(fields))?;
-    if dtype.disjoint(null)? {
-        return Ok(present);
-    }
-    if !present.is_empty()? {
+fn check_presence(dtype: &Type, null: &Type, name: &str) -> Result<()> {
+    if !crate::semantic_plan::product::leaves_preserve_presence(dtype, null)? {
         return Err(format!(
             "changes field {name} cannot distinguish an absent tuple from a tuple of NULLs"
         )
         .into());
     }
-    Ok(null.clone())
+    Ok(())
 }
 
 /// A restriction preserves row identity even if the result can no longer
@@ -84,7 +87,7 @@ pub(crate) fn materialized_domain(
     let mut source = cell;
     loop {
         let formula = fetch.cell(&source)?.formula.clone();
-        let Some((parent, _)) = Evaluator::filter_inputs(formula, fetch)? else {
+        let Some((parent, _)) = crate::semantic_plan::subject::filter_inputs(formula, fetch)? else {
             break;
         };
         source = parent;
@@ -106,8 +109,8 @@ pub(super) fn same_carrier(left: &Domain, right: &Domain) -> bool {
         && matches!(
             (&left.kind, &right.kind),
             (
-                Kind::Identity | Kind::Current,
-                Kind::Identity | Kind::Current
+                Kind::Identity | Kind::Current | Kind::Known,
+                Kind::Identity | Kind::Current | Kind::Known
             ) | (
                 Kind::History | Kind::Filtered | Kind::Branch(_),
                 Kind::History | Kind::Filtered | Kind::Branch(_)
@@ -152,9 +155,17 @@ pub(super) fn projections(
     // independent of aliases or declaration order. Derived slices, known
     // keys and current() retain their ordinary choice of columns.
     if matches!(domain.kind, Kind::History | Kind::Branch(_)) {
-        for name in ["id", "revision"] {
-            let copies = found.entry(vec![name.to_owned()]).or_default();
-            let index = copies.iter().position(|&i| members[i].0 == name).ok_or_else(|| {
+        for path in keys {
+            let copies = found.entry(path.clone()).or_default();
+            if copies.is_empty() {
+                return Err(
+                    format!("history requires a direct binding of {}", path.join(".")).into(),
+                );
+            }
+            // Scalar id and revision use reserved physical column names.
+            // Product components take their physical names from the bindings.
+            let [name] = path.as_slice() else { continue };
+            let index = copies.iter().position(|&i| members[i].0 == *name).ok_or_else(|| {
                 format!("history requires a direct binding of {name} to the exact NOT NULL column {name}")
             })?;
             copies.swap(0, index);
@@ -195,24 +206,85 @@ fn reference_target(target: &Domain) -> Result<String> {
         Kind::History => "state".into(),
         // Known and current facts share the same family ID encoding.
         // Each branch formula still fingerprints its exact declaration.
-        Kind::Identity | Kind::Current => "identity".into(),
+        Kind::Identity | Kind::Current | Kind::Known => "identity".into(),
         Kind::Branch(tag) => digest(&("state branch", tag))?,
         Kind::Filtered => digest(&("state slice", target.cell))?,
     })
 }
 
-fn check(
+// A read alias adds a declaration to an existing physical key. It
+// never supplies a structural role or another input/writer column.
+fn input_aliases(
     domain: &Domain,
     members: &Members,
-    explicit: Option<&[String]>,
+    expressions: &Members,
     fetch: &mut dyn ReadCells,
-) -> Result<Checked> {
+) -> Result<BTreeMap<String, String>> {
+    let mut aliases = BTreeMap::new();
+    for (label, expr) in expressions {
+        let Operation::RowColumn(column) = fetch.read(expr)?.0.operation else {
+            return Err("changes does not support computed row expressions".into());
+        };
+        if &column == label {
+            continue;
+        }
+        let projection = |slot: &str, fetch: &mut dyn ReadCells| -> Result<Path> {
+            let (_, metric) = members.iter().find(|(k, _)| k == slot)
+                .ok_or_else(|| format!("changes requires a direct binding of {column}"))?;
+            let (_, path) = history::projection(*metric, fetch)?
+                .filter(|(owner, _)| owner.cell == domain.cell)
+                .ok_or("changes requires a direct history projection")?;
+            Ok(path)
+        };
+        let known = |path: &[String], fetch: &mut dyn ReadCells| -> Result<bool> {
+            let [role, id, ..] = path else { return Ok(false) };
+            let Some(field) = domain.fields.get(role) else { return Ok(false) };
+            Ok(id == "id" && history::reference(*field, fetch)?.is_some_and(|d| d.kind == Kind::Known))
+        };
+        let source = projection(&column, fetch)?;
+        let target = projection(label, fetch)?;
+        if !expressions.iter().any(|(name, id)| name == &column && id == expr)
+            || source == target || !known(&target, fetch)?
+            || !(id_paths(domain)?.contains(&source) || known(&source, fetch)?)
+        {
+            return Err(format!("changes: {column} can only share an existing key with a direct known reference").into());
+        }
+        aliases.insert(label.clone(), column);
+    }
+    Ok(aliases)
+}
+
+/// The names that the graph gives to the columns of an input table. A
+/// physical key name is a plain identifier without a dot.
+pub(crate) fn input_slot(name: &str) -> bool {
+    matches!(name, "revision" | "version") || name.contains('.')
+}
+
+/// The parts of a table declaration that decode and store its history.
+struct Declared<'a> {
+    direct_input: bool,
+    members: &'a Members,
+    expressions: &'a Members,
+    explicit: Option<&'a [String]>,
+    keys: Option<&'a DocumentFormat>,
+    /// Branches in the order of `with_inverse`, or none.
+    order: &'a [CellId],
+}
+
+fn check(domain: &Domain, declared: &Declared<'_>, fetch: &mut dyn ReadCells) -> Result<Checked> {
+    let Declared {
+        members,
+        expressions,
+        explicit,
+        ..
+    } = *declared;
     if !matches!(domain.kind, Kind::History) {
         return Err(
             "changes requires a complete history with all live branches and Deleted".into(),
         );
     }
     let slots = projections(domain, members, true, fetch)?;
+    let aliases = input_aliases(domain, members, expressions, fetch)?;
     let copies = |path: &[String]| -> Result<&Vec<usize>> {
         slots.get(path).ok_or_else(|| {
             format!("changes requires a direct binding of {}", path.join(".")).into()
@@ -228,19 +300,35 @@ fn check(
         let index = selected_copy(indices, members, explicit).unwrap_or(indices[0]);
         Ok(members[index].0.clone())
     };
-    let key = structure(vec!["id".into()])?;
+    let key = id_paths(domain)?
+        .into_iter()
+        .map(&mut structure)
+        .collect::<Result<Vec<_>>>()?;
     let revision = structure(vec!["revision".into()])?;
     let version = structure(vec!["version".into()])?;
     let generation = structure(vec!["batch".into(), "generation".into()])?;
     let batch_id = structure(vec!["batch".into(), "id".into()])?;
-    let mut branches = BTreeMap::from([(0, BTreeMap::new())]);
-    let mut branch_formulas = BTreeMap::from([(0, BTreeMap::new())]);
+    for name in &key {
+        if [BATCH_COLUMN, REVISION_COLUMN, VERSION_COLUMN, PARAMS_COLUMN].contains(&name.as_str()) {
+            return Err(format!("changes key column {name} is bound by the input protocol").into());
+        }
+    }
+    if declared.direct_input {
+        // Any other column would be one more the loader has to supply.
+        let extra = members.iter().map(|(column, _)| column).find(|column| {
+            !key.contains(column) && !input_slot(column) && !column.starts_with(super::ROW_SLOT)
+        });
+        if let Some(column) = extra {
+            return Err(format!(
+                "H:changes binds each key column once and nothing else, {column} is extra"
+            )
+            .into());
+        }
+    }
+    let mut branches = BTreeMap::from([(DELETED, BTreeMap::new())]);
+    let mut branch_formulas = BTreeMap::from([(DELETED, BTreeMap::new())]);
     let null = Type::builtin(BuiltinKind::Null);
     for (&tag, fields) in &domain.branches {
-        let tag = u64::try_from(tag)
-            .ok()
-            .filter(|t| *t > 0)
-            .ok_or("invalid live history tag")?;
         let mut branch = BTreeMap::new();
         let mut formulas = BTreeMap::new();
         let declared = fields.values().copied().collect::<BTreeSet<_>>();
@@ -262,7 +350,13 @@ fn check(
             }
             let mut paths = Vec::new();
             let target = if let Some(target) = history::reference(field, fetch)? {
-                for mut path in key_paths(&target)? {
+                let roles = key_paths(&target)?;
+                if roles.is_empty()
+                    && (!dtype.result.disjoint(&null)? || source.formula.source_when().is_some())
+                {
+                    return Err(format!("changes field {name}: an optional reference with an empty key needs an explicit presence discriminator").into());
+                }
+                for mut path in roles {
                     path.insert(0, name.clone());
                     paths.push(path);
                 }
@@ -274,7 +368,7 @@ fn check(
                 paths.push(vec![name.clone()]);
                 None
             } else {
-                empty_encoding(&dtype.result, &null, name)?;
+                check_presence(&dtype.result, &null, name)?;
                 leaves(
                     &dtype.result.without_null(&null)?,
                     &mut vec![name.clone()],
@@ -308,6 +402,11 @@ fn check(
                     {
                         return Err(format!("changes column {column} refers to incompatible fields across history branches").into());
                     }
+                    if aliases.contains_key(column) {
+                        // The declaration participates in validation, but
+                        // only the primary slot is written or cleared.
+                        continue;
+                    }
                     formulas.insert(column.clone(), formula.clone());
                     branch.insert(column.clone(), nullable);
                 }
@@ -328,6 +427,10 @@ fn check(
         domain.id.identity(),
         domain.revision.identity(),
     ))?;
+    let decoding = input::fingerprint(
+        &input::branches(domain, declared.order, fetch)?,
+        declared.keys,
+    )?;
     Ok(Checked {
         contract: HistoryContract {
             identity,
@@ -338,6 +441,7 @@ fn check(
             batch_id,
             branches,
             branch_formulas,
+            decoding,
         },
         fingerprints,
     })
@@ -351,16 +455,38 @@ fn published(store: &Store, rep: &Representation) -> Result<Option<Checked>> {
     let Some(domain) = history::domain(rep.domain.cell(store)?, &mut fetch)? else {
         return Ok(None);
     };
-    check(
-        &domain,
-        &columns(store, &rep.selection.cell(store)?)?,
-        match &rep.storage {
+    let declared = Declared {
+        direct_input: rep.storage.direct_input(),
+        members: &columns(store, &rep.selection.cell(store)?)?,
+        expressions: &super::row_slots(store, rep)?,
+        explicit: match &rep.storage {
             Storage::Table(table) => table.key.as_deref(),
             Storage::Finite { .. } => None,
         },
-        &mut fetch,
-    )
-    .map(Some)
+        keys: input::keys(rep),
+        order: &decode_order(store, rep)?,
+    };
+    check(&domain, &declared, &mut fetch).map(Some)
+}
+
+fn decode_order(store: &Store, rep: &Representation) -> Result<Vec<CellId>> {
+    rep.decode_order()
+        .iter()
+        .map(|branch| branch.cell(store))
+        .collect()
+}
+
+/// The decoder of the input table: its branches in the order in which a row
+/// tries them, and the names of their fields in the document.
+pub(crate) fn decoder<'a>(
+    store: &Store,
+    rep: &'a Representation,
+) -> Result<(Vec<InputBranch>, Option<&'a DocumentFormat>)> {
+    let mut fetch = store.fetch();
+    let domain = history::domain(rep.domain.cell(store)?, &mut fetch)?
+        .ok_or("changes requires a complete history")?;
+    let branches = input::branches(&domain, &decode_order(store, rep)?, &mut fetch)?;
+    Ok((branches, input::keys(rep)))
 }
 
 pub(crate) fn contract(store: &Store, rep: &Representation) -> Result<Option<HistoryContract>> {
@@ -380,7 +506,11 @@ pub(crate) fn fingerprints(
 pub(crate) fn validate(
     cell: CellId,
     members: &Members,
+    expressions: &Members,
     fill: &Fill,
+    direct_input: bool,
+    json: &BTreeMap<String, DocumentFormat>,
+    order: &[CellId],
     fetch: &mut dyn ReadCells,
 ) -> Result<Option<Vec<Path>>> {
     if fill.unmanaged() {
@@ -392,8 +522,18 @@ pub(crate) fn validate(
         }
         return Ok(None);
     };
-    if let Fill::Changes(_) = fill {
-        check(&domain, members, None, fetch)?;
+    if matches!(fill, Fill::Changes(_)) {
+        let keys = json.get(PARAMS_COLUMN).filter(|_| direct_input);
+        let declared = Declared {
+            direct_input,
+            members,
+            expressions,
+            explicit: None,
+            keys,
+            order,
+        };
+        check(&domain, &declared, fetch)?;
+        input::validate_keys(&input::branches(&domain, order, fetch)?, keys)?;
     }
     key_paths(&domain).map(Some)
 }
@@ -404,7 +544,12 @@ pub(crate) fn validate_key(expected: &[Path], key: &RowKey) -> Result<()> {
     let mut parts = key.parts.iter();
     let fixed = key.fixed.as_ref().map_or(&[][..], |roles| roles.as_slice());
     let mut literals = fixed.iter().peekable();
-    let complete = key.rule == RowKeyRule::InjectiveMetric
+    let rule = if expected.is_empty() {
+        RowKeyRule::SingleRow
+    } else {
+        RowKeyRule::InjectiveMetric
+    };
+    let complete = key.rule == rule
         && expected.len() == key.parts.len() + fixed.len()
         && expected.iter().enumerate().all(|(index, path)| {
             if let Some(fixed) = literals.next_if(|fixed| fixed.index == index) {
@@ -522,11 +667,11 @@ mod tests {
             Type::named_product(&[("a".into(), first), ("b".into(), second)])
         };
         let nullable = tuple(optional.clone(), optional.clone())?;
-        assert!(empty_encoding(&nullable, &null, "payload").is_ok());
-        assert!(empty_encoding(&nullable.union(&null)?, &null, "payload").is_err());
+        assert!(check_presence(&nullable, &null, "payload").is_ok());
+        assert!(check_presence(&nullable.union(&null)?, &null, "payload").is_err());
         let left = tuple(text.clone(), optional.clone())?;
         let right = tuple(optional, text)?;
-        assert!(empty_encoding(&left.union(&right)?.union(&null)?, &null, "payload").is_ok());
+        assert!(check_presence(&left.union(&right)?.union(&null)?, &null, "payload").is_ok());
         Ok(())
     }
 
@@ -550,6 +695,7 @@ mod tests {
         };
         let mut key = RowKey {
             rule: RowKeyRule::InjectiveMetric,
+            null_excludes_row: false,
             parts: vec![part(1, "id")],
             fixed: None,
             premises: vec![],

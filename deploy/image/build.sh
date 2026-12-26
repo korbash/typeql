@@ -68,8 +68,9 @@ verify_entry() {
     present=$(cd "$entry" && find sdk -type f | wc -l)
     ((listed == present)) || die "$entry has files missing from SHA256SUMS"
     local sdk_platform
-    sdk_platform=$(jq -ser --arg rev "$revision" '
-        select(length==1) | .[0] | objects |
+    sdk_platform=$(jq --stream -ser --arg rev "$revision" '
+        . as $events | [fromstream(.[])] | select(length==1) | .[0] | objects |
+        select([tostream] == $events) |
         select(.revision==$rev and .development==false) | .platform | strings |
         select(.=="linux-x86_64" or .=="linux-aarch64")
     ' "$entry/sdk/sdk.json") || die "invalid revision, development flag or platform in $entry/sdk/sdk.json"

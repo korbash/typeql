@@ -11,9 +11,9 @@ local O = tq.file_namespace("output")
 
 local v = t:case{{t.big:lt(1000), t.big * 1000000000000}}
 local out = T:with_namespace(O)
-out.id = t.id
+out.identifier = t.id.key[1]
 out.a = v
 out.b = v + 1
-out.c = tq.tuple(v, t.id)
+out.c = tq.tuple(v, t.id.key[1])
 out.d = v:to_string()
 return out

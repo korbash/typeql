@@ -161,7 +161,7 @@ fn difference(
     let both = stage(
         ctes,
         "both",
-        Query::union(vec![tagged(old, -1), tagged(new, 1)], true),
+        Query::union(vec![tagged(old, -1), tagged(new, 1)]),
     );
     let group = group_fields(fields);
     let mut items = projected(&group[..key_len]);
@@ -185,7 +185,7 @@ fn difference(
 }
 
 fn candidate_keys(ctes: &mut Ctes, deltas: Vec<Query>, keys: &[Field]) -> RelationRef {
-    let all = stage(ctes, "changes", Query::union(deltas, true));
+    let all = stage(ctes, "changes", Query::union(deltas));
     let key = group_fields(keys);
     let mut candidates = select(all, projected(&key));
     candidates.clauses.push(Clause::Group(key));
@@ -443,8 +443,7 @@ impl Groups {
                 return None;
             }
             let select = selects.pop()?;
-            if select.distinct
-                || select
+            if select
                     .expressions()
                     .any(|e| e.contains_window() || e.reads_lookup())
                 || select

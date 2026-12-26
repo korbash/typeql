@@ -1,5 +1,5 @@
 //! Revision deliveries for measure_refresh --history. Only AMOUNT changes.
-//! The input registry, hashes and schema are shared with the CLI acceptance test.
+//! The input registry and its producer are shared with the CLI acceptance test.
 use super::{
     history, journal, replay, summary, verify_aggregates, Case, Project, Result, DEALS, GROUPS,
 };
@@ -29,13 +29,13 @@ fn batch(db: &mut Connection, case: Case, batch: i64) -> Result<()> {
             ])?;
         }
     }
-    // Freeze all raw rows before publishing each complete manifest in its
+    // Freeze all raw rows before announcing each complete delivery in its
     // own transaction. The registry is the visibility boundary.
     tx.commit()?;
     if batch == 1 {
-        history::manifest(db, "USERS", 1, false, &[1]);
+        history::manifest(db, "USERS", 1, false);
     }
-    history::manifest(db, "DEALS", batch, false, &[1]);
+    history::manifest(db, "DEALS", batch, false);
     Ok(())
 }
 
@@ -209,15 +209,13 @@ fn deliveries_contain_only_new_revisions() -> Result<()> {
         history::schema(&db);
         batch(&mut db, case, 1)?;
         batch(&mut db, case, 2)?;
-        let (parts, rows, hashed): (i64, i64, bool) = db.query_row(
-            "SELECT count(*),sum(rows), min(length(content_hash)=64)
-               FROM BATCHES WHERE source='raw.DEALS' AND batch_id=2",
+        let rows: i64 = db.query_row(
+            "SELECT rows FROM _TQ_DRAFTS WHERE source='raw.DEALS' AND batch_id=2",
             [],
-            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+            |r| r.get(0),
         )?;
-        assert!(hashed);
-        assert_eq!((parts, rows), (1, case.changed()));
-        // V1 is the only non-empty branch here. Use the actual raw rows to
+        assert_eq!(rows, case.changed());
+        // V1 is the only branch with rows here. Use the actual raw rows to
         // cross-check the Rust oracle, without running the SDK or its adapter.
         db.execute_batch(
             "CREATE TEMP TABLE DEAL_HISTORY AS

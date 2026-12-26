@@ -34,5 +34,5 @@ local J1, J2, J3, D0 = day("2026-01-01"), day("2026-01-02"), day("2026-01-03"), 
 local o = m.view(P:filter(p.c))
 local ex = p.x + 1
 o.v = ex
-o.l = ex:lag{order_by = p.id}
+o.l = ex:lag{order_by = p.id.key[1]}
 return o

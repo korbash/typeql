@@ -5,6 +5,8 @@
 -- the conditions of the returned chain; the table sends them with its other
 -- columns and Rust rewrites them over the stored columns. No logical set is
 -- built from them (architecture §3.10).
+-- On a table with `changes`, input:with_inverse{V1, V2, Bad} orders the
+-- branches of the history that a row of the input tries.
 local M={}
 local function declarations() return require('typeql.runtime.declarations') end
 function M.install(Table)
@@ -42,11 +44,21 @@ function M.install(Table)
     if state.published then
       return declarations().invalid('таблица '..Table.published_name(state)..' уже опубликована; with_inverse задаётся до публикации')
     end
-    if type(inverse)~='function' or select('#',...)>0 then
+    local ordered=state.storage and state.storage.changes~=nil
+    if select('#',...)>0 or not ordered and type(inverse)~='function' then
       return declarations().invalid('t:with_inverse ожидает одну функцию function(rows) return rows:filter(...) end')
+    end
+    if ordered and (not require('typeql.util').is_plain(inverse) or #inverse==0) then
+      return declarations().invalid('input:with_inverse ожидает список ветвей истории в порядке разбора')
     end
     if state.row_inverse~=nil then
       return declarations().invalid('t:with_inverse задаётся для таблицы один раз; несколько условий записываются цепочкой rows:filter(a):filter(b)')
+    end
+    if ordered then
+      local branches={}
+      for i,branch in ipairs(inverse) do branches[i]=branch end
+      state.row_inverse=branches
+      return table_value
     end
     local result=inverse(rows_of(table_value,{}))
     local conditions=chains[result]

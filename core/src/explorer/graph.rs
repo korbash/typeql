@@ -109,7 +109,7 @@ struct Merge<'a> {
     literals: HashMap<String, String>,
     snapshot: &'a str,
 }
-fn saved_url(link: &Link) -> Option<String> {
+pub(crate) fn saved_url(link: &Link) -> Option<String> {
     link.saved
         .as_ref()
         .map(|address| format!("{}?inspect=1", address.url()))

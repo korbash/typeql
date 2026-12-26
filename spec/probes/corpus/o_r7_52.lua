@@ -9,7 +9,7 @@ local O = tq.file_namespace("output")
 s.X = tq.one_of{User, Bot}
 local X = s.X
 X.d = X:case{{X:is(Bot), user.score}}
-X.e = X:case{{X:is(User), user.id * 0.5}, default = X.d}
+X.e = X:case{{X:is(User), user.id.key[1] * 0.5}, default = X.d}
 local out = X:with_namespace(O)
 out.e = X.e
 out.k = X:case{{X:is(User), user.name}, default = X.d}

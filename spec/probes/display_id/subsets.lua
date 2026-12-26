@@ -9,7 +9,7 @@ local active = fields.Active:with_namespace(fields:only{"uid"})
 local stored = fields.Active:materialized_as{
     database = "fixture", table = "DISPLAY_ID_USER", key = {"UID"},
 }
-stored.UID = user.uid
+stored.UID = user.id.key[1]
 stored:with_inverse(function(rows) return rows:filter(rows.UID:lte(12)) end)
 storage.Active = stored
 active:require_storage{from = {stored}}

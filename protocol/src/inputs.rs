@@ -154,92 +154,125 @@ pub fn sdk_path(relative: &Path) -> bool {
     relative.starts_with("typeql") || relative == Path::new("typeql.lua")
 }
 
+/// Tool state and build output, never model sources: version control,
+/// TypeQL runtime data, package and web build trees, and a Cargo build
+/// directory (`target` beside a `Cargo.toml`). Any other directory named
+/// `target` is an ordinary model directory.
+fn service_directory(path: &Path) -> bool {
+    match path.file_name().and_then(|name| name.to_str()) {
+        Some(".git" | ".jj" | ".typeql" | "node_modules" | ".angular") => true,
+        Some("target") => path
+            .parent()
+            .is_some_and(|parent| parent.join("Cargo.toml").is_file()),
+        _ => false,
+    }
+}
+
+/// Work done by one directory walk: directories read and entries seen.
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub struct WalkWork {
+    pub directories: u64,
+    pub entries: u64,
+}
+
+/// The one walker of saved Lua sources. It never enters a service
+/// directory or an entry that `keep` rejects; the result is in path order.
+fn walk(base: &Path, keep: &dyn Fn(&Path) -> bool, work: &mut WalkWork) -> Result<Vec<PathBuf>, String> {
+    let located = |path: &Path, error: io::Error| format!("{}: {error}", path.display());
+    let mut files = Vec::new();
+    let mut pending = vec![base.to_owned()];
+    while let Some(directory) = pending.pop() {
+        work.directories += 1;
+        for entry in fs::read_dir(&directory).map_err(|e| located(&directory, e))? {
+            work.entries += 1;
+            let entry = entry.map_err(|e| located(&directory, e))?;
+            let path = entry.path();
+            if service_directory(&path) || !keep(&path) {
+                continue;
+            }
+            let kind = entry.file_type().map_err(|e| located(&path, e))?;
+            if kind.is_dir() {
+                pending.push(path);
+            } else if kind.is_file() && path.extension().is_some_and(|ext| ext == "lua") {
+                files.push(path);
+            }
+        }
+    }
+    files.sort();
+    Ok(files)
+}
+
+/// Which saved files of one project are model modules: every Lua file under
+/// the root, excluding service directories and the selected SDK, whether it
+/// is installed inside the project or the project is the SDK checkout itself.
+#[derive(Clone, Copy, Debug)]
+pub struct Project<'a> {
+    pub root: &'a Path,
+    pub library: Option<&'a Path>,
+}
+
+impl Project<'_> {
+    /// The selected SDK, as an entry of a directory inside the project.
+    fn sdk_entry(&self, path: &Path) -> bool {
+        let Some(library) = self.library else {
+            return false;
+        };
+        if library == self.root {
+            path.strip_prefix(self.root.join("lua")).is_ok_and(sdk_path)
+        } else {
+            path == library
+        }
+    }
+
+    /// A file or directory under the root that belongs to the project.
+    pub fn contains(&self, path: &Path) -> bool {
+        path.starts_with(self.root)
+            && !path
+                .ancestors()
+                .take_while(|ancestor| *ancestor != self.root)
+                .any(|ancestor| service_directory(ancestor) || self.sdk_entry(ancestor))
+    }
+
+    pub fn is_module(&self, path: &Path) -> bool {
+        path.extension().is_some_and(|ext| ext == "lua") && self.contains(path)
+    }
+
+    /// Every module of the project, in path order.
+    pub fn modules(&self, work: &mut WalkWork) -> Result<Vec<PathBuf>, String> {
+        walk(self.root, &|path| !self.sdk_entry(path), work)
+    }
+}
+
 /// Only the SDK is precompiled and retained for the life of a Lua worker.
 /// Prune other directories before visiting their files.
 pub fn sdk_sources(library: &Path) -> Result<Vec<PathBuf>, String> {
     let lua = library.join("lua");
-    let mut files = Vec::new();
-    inventory(&lua, &lua, 1, &mut files, true)?;
-    Ok(files.into_iter().map(|(_, _, path)| path).collect())
+    let sdk = |path: &Path| path.strip_prefix(&lua).is_ok_and(sdk_path);
+    walk(&lua, &sdk, &mut WalkWork::default())
 }
 
-fn inventory(
-    path: &Path,
-    base: &Path,
-    group: u8,
-    entries: &mut Vec<(u8, PathBuf, PathBuf)>,
-    sdk_only: bool,
-) -> Result<(), String> {
-    if !sdk_only && !path.is_dir() {
-        return Ok(());
-    }
-    let mut children = fs::read_dir(path)
-        .map_err(|e| format!("{}: {e}", path.display()))?
-        .collect::<std::io::Result<Vec<_>>>()
-        .map_err(|e| e.to_string())?;
-    children.sort_by_key(|entry| entry.file_name());
-    for entry in children {
-        let name = entry.file_name();
-        if matches!(
-            name.to_str(),
-            Some(".git" | ".jj" | ".typeql" | "node_modules" | ".angular")
-        ) || name == "target" && path.join("Cargo.toml").is_file()
-        {
-            continue;
-        }
-        let child = entry.path();
-        if sdk_only && !sdk_path(child.strip_prefix(base).map_err(|e| e.to_string())?) {
-            continue;
-        }
-        let kind = entry.file_type().map_err(|e| e.to_string())?;
-        if kind.is_dir() {
-            inventory(&child, base, group, entries, sdk_only)?;
-        } else if kind.is_file() && child.extension().is_some_and(|ext| ext == "lua") {
-            entries.push((
-                group,
-                child
-                    .strip_prefix(base)
-                    .map_err(|e| e.to_string())?
-                    .to_owned(),
-                child,
-            ));
-        }
-    }
-    Ok(())
-}
-
+/// Project modules, then the library's Lua sources, each relative to its
+/// own tree. A missing tree has no inputs.
 fn paths(root: &Path, library: Option<&Path>) -> Result<Vec<(u8, PathBuf, PathBuf)>, String> {
+    let mut work = WalkWork::default();
+    let mut trees = Vec::new();
+    if root.is_dir() {
+        trees.push((0, root.to_owned(), Project { root, library }.modules(&mut work)?));
+    }
+    if let Some(lua) = library.map(|library| library.join("lua")).filter(|lua| lua.is_dir()) {
+        let files = walk(&lua, &|_| true, &mut work)?;
+        trees.push((1, lua, files));
+    }
     let mut result = Vec::new();
-    inventory(root, root, 0, &mut result, false)?;
-    if let Some(library) = library {
-        let lua = library.join("lua");
-        inventory(&lua, &lua, 1, &mut result, false)?;
+    for (group, base, files) in trees {
+        for path in files {
+            let relative = path.strip_prefix(&base).map_err(|e| e.to_string())?.to_owned();
+            result.push((group, relative, path));
+        }
     }
     Ok(result)
 }
 
-/// Cheap owner-generation checks. These are never proof of model freshness;
-/// the native owner performs a content scan before using/committing its model.
-#[allow(dead_code)] // Used by the application build of this shared module.
-pub fn stamps(
-    root: &Path,
-    library: Option<&Path>,
-    extra: &[PathBuf],
-) -> Result<BTreeMap<PathBuf, Option<Stamp>>, String> {
-    let mut result: BTreeMap<_, _> = paths(root, library)?
-        .into_iter()
-        .map(|(_, _, path)| {
-            let stamp = Stamp::at(&path);
-            (path, stamp)
-        })
-        .collect();
-    for path in extra {
-        result
-            .entry(path.clone())
-            .or_insert_with(|| Stamp::at(path));
-    }
-    Ok(result)
-}
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct Snapshot {
@@ -658,6 +691,47 @@ mod tests {
             changed.tree_hash
         );
     }
+    #[test]
+    fn project_inventory_and_membership_share_the_service_directory_rule() {
+        let fixture = Fixture::new();
+        let root = fixture.0.join("project");
+        let library = root.join("vendor/sdk");
+        let modules = ["lua/model.lua", "reports/target/daily.lua", "target/report.lua"];
+        let excluded = [
+            "crate/target/debug/build.lua",
+            ".git/hooks.lua",
+            ".jj/repo.lua",
+            ".typeql/view.lua",
+            "node_modules/pkg/init.lua",
+            "web/.angular/cache.lua",
+            "vendor/sdk/lua/typeql/init.lua",
+            "vendor/sdk/spec/sdk_spec.lua",
+        ];
+        for path in modules.iter().chain(&excluded) {
+            fs::create_dir_all(root.join(path).parent().unwrap()).unwrap();
+            fs::write(root.join(path), "return true").unwrap();
+        }
+        fs::write(root.join("crate/Cargo.toml"), "[package]").unwrap();
+        let expected: Vec<_> = modules.iter().map(|path| root.join(path)).collect();
+        let project = Project { root: &root, library: Some(&library) };
+        let mut work = WalkWork::default();
+        let walked = project.modules(&mut work).unwrap();
+        assert_eq!(walked, expected);
+        for path in modules.iter().chain(&excluded) {
+            assert_eq!(project.is_module(&root.join(path)), modules.contains(path), "{path}");
+        }
+        assert!(project.contains(&root.join("target")));
+        assert!(!project.contains(&root.join("crate/target")));
+        // The content inventory hashes exactly these modules plus the SDK.
+        let snapshot = Snapshot::scan(&root, Some(&library), &[], None, &[]).unwrap();
+        let mut inputs: Vec<_> = snapshot.files.into_keys().collect();
+        inputs.sort();
+        let mut expected_inputs = expected.clone();
+        expected_inputs.push(root.join("vendor/sdk/lua/typeql/init.lua"));
+        expected_inputs.sort();
+        assert_eq!(inputs, expected_inputs);
+    }
+
     #[test]
     fn overlapping_sdk_and_project_inventory_reads_each_file_once() {
         let fixture = Fixture::new();

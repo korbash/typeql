@@ -21,7 +21,6 @@ pub fn provision(
     config: &Config,
     commit: &str,
     root: &Path,
-    schemas: Option<&Path>,
 ) -> Result<Value> {
     let first = authority::admit(config, |k| std::env::var(k).ok())?;
     if std::env::var("TYPEQL_SERVER_LOADERS").as_deref() != Ok("trusted") || first.slot().is_none()
@@ -38,11 +37,7 @@ pub fn provision(
             config: config.clone(),
         },
     );
-    let bytes = schemas
-        .map(std::fs::read)
-        .transpose()
-        .map_err(|_| "server: cannot read --schemas")?;
-    let result = server.owner_plan(&model, &build, bytes.as_deref())?;
+    let result = server.owner_plan(&model, &build)?;
     if release::tree_digest(root)? != build.tree || release::tree_digest(&copy)? != build.tree {
         return Err("stale: export changed while planning".into());
     }
@@ -50,19 +45,14 @@ pub fn provision(
 }
 
 impl<B: super::Bridge> Server<B> {
-    pub(super) fn owner_plan(
-        &self,
-        model: &B::Model,
-        build: &Build,
-        schemas: Option<&[u8]>,
-    ) -> Result<Value> {
+    pub(super) fn owner_plan(&self, model: &B::Model, build: &Build) -> Result<Value> {
         let layouts = self.config.snowflake.as_deref().unwrap_or_default();
         Layout::validate_all(layouts)?;
         let first = layouts
             .first()
             .and_then(Layout::slot)
             .ok_or("server: expected production slots")?;
-        let mut catalog = sql::Catalog::parse(schemas.unwrap_or(b"[]"), &layouts[0].source)?;
+        let mut catalog = sql::Catalog::default();
         let spec = self.compile_spec(model, build, first, |plan| catalog.observe(plan))?;
         let mut plan = render(
             build,
@@ -126,6 +116,7 @@ pub(super) fn render<'a>(
 
     let mut targets = Vec::new();
     let mut inputs = BTreeSet::new();
+    let mut registries = vec![sql::registry(&first.source)?];
     let mut logical_views = Vec::new();
     for d in catalog.ordered(definitions)? {
         if d.history.is_some() {
@@ -136,6 +127,7 @@ pub(super) fn render<'a>(
             if !inputs.insert(input.scan()) {
                 return Err("server: ambiguous source owner".into());
             }
+            registries.push(sql::input(d)?);
         }
         let mut relations = sql::relations(d)?;
         if d.view {
@@ -171,7 +163,6 @@ pub(super) fn render<'a>(
                         view: d.view.then(|| authority::ViewProof {
                             recipe: crate::connectors::snowflake::inline::Recipe {
                                 definition: d.clone(),
-                                formats: catalog.formats(d).cloned().unwrap_or_default(),
                                 query: catalog.query(d).cloned(),
                                 check: catalog.check(d).cloned(),
                             },
@@ -179,12 +170,6 @@ pub(super) fn render<'a>(
                             reads: catalog.reads(d).to_vec(),
                             check: catalog.check(d).map(fingerprint),
                             query: catalog.query(d).map(fingerprint),
-                            formats: catalog
-                                .formats(d)
-                                .into_iter()
-                                .flatten()
-                                .map(|(id, f)| (*id, fingerprint(f)))
-                                .collect(),
                         }),
                     });
                 }
@@ -200,7 +185,7 @@ pub(super) fn render<'a>(
     }
     if !logical_views.is_empty() || !targets.is_empty() {
         for slot in &mut slots {
-            slot.tables.push(sql::parts(&tech, &slot.slot)?);
+            slot.tables.push(sql::accepted(&tech, &slot.slot)?);
         }
     }
     if targets.is_empty() && logical_views.is_empty() {
@@ -208,7 +193,7 @@ pub(super) fn render<'a>(
     }
     Ok(
         json!({"version":2,"build":build,"ordinary":ordinary,"targets":targets,"logical_views":logical_views,
-        "input_registries":sql::registries(&first.source)?,"control":sql::control(&tech,queue)?,
+        "input_registries":registries,"control":sql::control(&tech,queue)?,
         "slots":slots,"owner":owner}),
     )
 }

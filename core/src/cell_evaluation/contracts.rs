@@ -186,16 +186,45 @@ pub(super) fn writer(formula: &CellFormula, fetch: &mut dyn ReadCells) -> Result
     Ok(checked)
 }
 
+/// The table's own error names its physical address. The error of an input
+/// (the domain, a column formula, a row expression or a condition) keeps its
+/// cause unchanged: it is reported where that input is declared.
 pub(super) fn representation(
+    formula: &CellFormula,
+    evidence: TypeEvidence<'_>,
+    fetch: &mut dyn ReadCells,
+) -> Result<Completed> {
+    let Operation::ImplementationRepresentation { storage, fill, .. } = &formula.operation else {
+        unreachable!("only a representation carries table equations")
+    };
+    let message = match checked_representation(formula, evidence, fetch) {
+        Err(crate::CoreError::Invalid(message)) => message,
+        result => return result,
+    };
+    let failed = |cell: &CellId, fetch: &mut dyn ReadCells| -> Result<bool> {
+        Ok(matches!(fetch.read(cell)?.1.value, Value::Error(cause) if cause.message == message))
+    };
+    let mut inherited = false;
+    for input in &formula.inputs {
+        let CellInput::Cell(cell) = input else { continue };
+        inherited |= failed(cell, fetch)?;
+        if let Value::Composition { members, .. } = fetch.read(cell)?.1.value {
+            for (_, member) in &members {
+                inherited |= failed(member, fetch)?;
+            }
+        }
+    }
+    let error = crate::CoreError::Invalid(message);
+    Err(if inherited { error } else { storage.located(fill, error) })
+}
+
+fn checked_representation(
     formula: &CellFormula,
     mut evidence: TypeEvidence<'_>,
     fetch: &mut dyn ReadCells,
 ) -> Result<Completed> {
     let Operation::ImplementationRepresentation {
-        table,
-        key,
-        catalog_rows,
-        json,
+        storage,
         unused,
         optional,
         fill,
@@ -204,11 +233,24 @@ pub(super) fn representation(
     else {
         unreachable!("only a representation carries table equations")
     };
-    // The trailing inputs are the explicit row conditions. Their
-    // errors belong to the condition, including while its names
+    let table = storage.table().map(|(_, table)| table);
+    let key = storage.explicit_key();
+    let catalog_rows = storage.catalog_rows();
+    let empty = BTreeMap::new();
+    let json = storage.json().unwrap_or(&empty);
+    use crate::storage::bindings::row_key;
+    let (inputs, local_key) = row_key::representation_inputs(&formula.inputs);
+    let singleton = row_key::singleton_key(local_key, fetch)?;
+    let mut singleton_scope =
+        (singleton && catalog_rows.as_ref().is_some_and(|rows| rows.len() > 1)).then(Vec::new);
+    // Condition errors belong to the condition, including while its names
     // are still being resolved. Recovery checks the rule itself.
-    for index in 4..formula.inputs.len() {
-        if let Value::Error(cause) = input(formula, index, fetch)?.1.value {
+    for index in 4..inputs.len() {
+        let (condition, result) = input(formula, index, fetch)?;
+        if let Some(predicates) = &mut singleton_scope {
+            predicates.push(condition);
+        }
+        if let Value::Error(cause) = result.value {
             return Err(cause.into());
         }
     }
@@ -286,13 +328,18 @@ pub(super) fn representation(
         crate::storage::bindings::validate_direct_column_type(name, &dtype.result)?;
         types.insert(name.clone(), dtype.result);
     }
-    if !json.is_empty() && !fill.unmanaged() {
-        return Err("materialized_as json is for read-only bindings, writers determine the format".into());
+    if !fill.unmanaged() && json.values().any(|format| format.storage().is_some()) {
+        return Err("materialized_as json storage is for read-only bindings, writers determine the format".into());
     }
-    for column in json.keys() {
+    // The document of an input table has no column of its own here. Its keys
+    // are checked together with the branches of the history.
+    let document = |column: &str| {
+        storage.direct_input() && column == typeql_protocol::refresh::PARAMS_COLUMN
+    };
+    for (column, format) in json.iter().filter(|(column, _)| !document(column)) {
         let dtype = types.get(column)
             .ok_or_else(|| format!("materialized_as json: missing product column {column}"))?;
-        crate::scalar::validate_document_layout(dtype)
+        crate::scalar::validate_document_keys(dtype, Some(format))
             .map_err(|why| format!("materialized_as json.{column}: {why}"))?;
     }
     // One rule for every slot (semantics §5.3): its expression reads
@@ -387,7 +434,11 @@ pub(super) fn representation(
             }
             .into());
         }
-        if !fill.unmanaged() && !result.subtype(&computed)? {
+        // A second reading of the same input slot is not a second
+        // writer. The primary projection still checks both directions.
+        let secondary = matches!(fill, crate::refresh::Fill::Changes(_))
+            && matches!(&expression_formula.operation, Operation::RowColumn(name) if name != label);
+        if !fill.unmanaged() && !secondary && !result.subtype(&computed)? {
             return Err(format!(
                 "cannot write {label}: formula type {} does not fit physical column type {}",
                 result.presentation()?,
@@ -401,27 +452,36 @@ pub(super) fn representation(
             &mut evidence,
             domain_cell,
             rows,
+            singleton_scope,
             members,
             &slots,
             &types,
             fetch,
         )?;
     }
+    let order = inputs[4.min(inputs.len())..]
+        .iter()
+        .map(|branch| match branch {
+            crate::storage::CellInput::Cell(cell) => Ok(*cell),
+            _ => Err(crate::CoreError::Internal("unresolved table condition".into())),
+        })
+        .collect::<Result<Vec<_>>>()?;
+    let history_key =
+        crate::storage::bindings::history::validate(domain_cell, members, &slots, fill, storage.direct_input(), json, &order, fetch)?;
     // The row key is inferred from the slots that are one column; an
     // explicit key may name any column of `t:row` (semantics §5.4).
     let members =
         &crate::storage::bindings::key_columns(members, &row_cells, &slots, &mut |cell| {
             Ok(fetch.read(cell)?.0)
         })?;
-    let history_key =
-        crate::storage::bindings::history::validate(domain_cell, members, fill, fetch)?;
     // Every table representation has a row key (semantics §5.4).
     let row_key = crate::storage::bindings::infer_row_key(
-        table.as_deref(),
+        table,
         &domain_cell,
         &domain,
+        singleton,
         members,
-        key.as_deref(),
+        key,
         fetch,
     )?;
     if !fill.unmanaged() {
@@ -453,6 +513,7 @@ pub(super) fn representation(
                 table.as_deref(),
                 &domain_cell,
                 &domain,
+                singleton,
                 members,
                 None,
                 fetch,
@@ -467,10 +528,7 @@ pub(super) fn representation(
         }
     }
     Completed::new(
-        Value::Composition {
-            members: vec![],
-            constraints: vec![],
-        },
+        Value::Table(Box::new(crate::table_key::KeyProof::of(&row_key))),
         StaticType::Composition(vec![]),
     )
 }

@@ -11,6 +11,7 @@ struct Waiting {
     call: DeferredCall,
 }
 
+#[derive(Default)]
 pub(in crate::storage) struct Wave {
     ready: BTreeMap<String, ModulePath>,
     order: VecDeque<String>,
@@ -19,19 +20,25 @@ pub(in crate::storage) struct Wave {
     before: BTreeMap<String, BTreeSet<Address>>,
     published: BTreeSet<String>,
     restorations: BTreeMap<String, String>,
+    // The providers each scheduled module called in its saved execution.
+    providers: BTreeMap<String, BTreeSet<String>>,
+    // Ready modules parked until the provider they are filed under ends its attempt.
+    held: BTreeMap<String, Vec<String>>,
+    // Modules whose attempt in this wave has ended.
+    finished: BTreeSet<String>,
+    // Modules that already waited for a restored closure in this wave.
+    restored_for: BTreeSet<String>,
+    // Scheduled modules whose saved execution is that of another source.
+    edited: BTreeSet<String>,
+    // Pending providers whose parked readers were started without them.
+    released: BTreeSet<String>,
+    // Modules whose closures the Lua process held at the last missing one.
+    loaded: BTreeSet<String>,
 }
 
 impl Wave {
     pub(super) fn prepare(db: &Store, candidates: Vec<ModulePath>) -> Result<Self> {
-        let mut wave = Self {
-            ready: BTreeMap::new(),
-            order: VecDeque::new(),
-            waiting: BTreeMap::new(),
-            by_address: BTreeMap::new(),
-            before: BTreeMap::new(),
-            published: BTreeSet::new(),
-            restorations: BTreeMap::new(),
-        };
+        let mut wave = Self::default();
         let mut dirty = Vec::new();
         for module in candidates {
             crate::interrupt::check()?;
@@ -49,6 +56,7 @@ impl Wave {
                         || saved.source_hash != source.and_then(|file| file.semantic_hash)
                 })
             {
+                wave.edited.insert(module.name.clone());
                 dirty.push(module);
             }
         }
@@ -66,6 +74,7 @@ impl Wave {
             crate::interrupt::count_work(crate::interrupt::WorkKind::ModuleSchedule);
             let name = module.name.clone();
             added.insert(name.clone());
+            self.finished.remove(&name);
             self.ready.insert(name.clone(), module);
             self.before
                 .entry(name.clone())
@@ -92,14 +101,16 @@ impl Wave {
                     } else if seen.insert(name.clone()) {
                         stack.push((name.clone(), true));
                         if let Some(row) = db.module_definition(&name)? {
+                            let providers = row.inputs.callables.into_keys();
+                            let providers = providers.collect::<BTreeSet<_>>();
                             stack.extend(
-                                row.inputs
-                                    .callables
-                                    .into_keys()
+                                providers
+                                    .iter()
                                     .rev()
-                                    .filter(|provider| added.contains(provider))
-                                    .map(|provider| (provider, false)),
+                                    .filter(|provider| added.contains(*provider))
+                                    .map(|provider| (provider.clone(), false)),
                             );
+                            self.providers.insert(name, providers);
                         }
                     }
                 }
@@ -123,32 +134,81 @@ impl Wave {
             .entry(address.clone())
             .or_default()
             .insert(module.name.clone());
-        self.published.insert(module.name.clone());
+        let name = module.name.clone();
         self.waiting.insert(
-            module.name.clone(),
+            name.clone(),
             Waiting {
                 module,
-                address,
+                address: address.clone(),
                 call: call.clone(),
             },
         );
         if let Some(provider) = call.restore {
-            if !self.pending(&provider) && !self.restorations.contains_key(&provider) {
-                if let Some(row) = db.module_definition(&provider)? {
-                    // The stored version is still valid. Recreate this
-                    // closure for its requesting call without dirtying readers.
-                    self.before
-                        .insert(provider.clone(), db.module_callable_addresses(&provider)?);
-                    self.restorations.insert(provider.clone(), row.code);
-                    self.order.push_back(provider.clone());
-                    self.ready.insert(
-                        provider.clone(),
-                        ModulePath {
-                            name: provider,
-                            path: row.path,
-                        },
-                    );
-                }
+            self.loaded = call.loaded.into_iter().collect();
+            self.restore(db, provider)?;
+            // An edited module called its providers from another source: its
+            // new calls ask for their closures one at a time. An unchanged
+            // module starts once more with the closures its saved execution
+            // ran. A function whose memo is lost needs one more: after a
+            // second missing closure every provider it called is restored.
+            if !self.edited.contains(&name) {
+                let saved = if self.restored_for.insert(name.clone()) {
+                    db.module_definition(&name)?
+                        .map(|row| row.closures)
+                        .unwrap_or_default()
+                } else {
+                    self.providers.get(&name).cloned().unwrap_or_default()
+                };
+                self.restore_missing(db, saved)?;
+            }
+        }
+        // The function can be published at this address by another module
+        // than the pending one that defines it. That module compares only its
+        // own exports when it completes, so it is given this address as well.
+        if let Some(key) = db.callable_selected(&address.0, &address.1)? {
+            if self.pending(&key.module) {
+                self.before.entry(key.module).or_default().insert(address);
+            }
+        }
+        Ok(())
+    }
+
+    /// Execute an unchanged provider again to recreate its Lua closures.
+    fn restore(&mut self, db: &Store, provider: String) -> Result<()> {
+        if self.pending(&provider)
+            || self.finished.contains(&provider)
+            || self.restorations.contains_key(&provider)
+        {
+            return Ok(());
+        }
+        let Some(row) = db.module_definition(&provider)? else {
+            return Ok(());
+        };
+        // The stored version is still valid. Recreate this
+        // closure for its requesting call without dirtying readers.
+        self.before
+            .insert(provider.clone(), db.module_callable_addresses(&provider)?);
+        self.restorations.insert(provider.clone(), row.code);
+        self.providers
+            .insert(provider.clone(), row.inputs.callables.into_keys().collect());
+        self.ready.insert(
+            provider.clone(),
+            ModulePath {
+                name: provider.clone(),
+                path: row.path,
+            },
+        );
+        // Its saved execution ran the functions of these modules. They are
+        // executed first, so the provider itself starts only once.
+        self.restore_missing(db, row.closures)?;
+        self.order.push_back(provider);
+        Ok(())
+    }
+
+    fn restore_missing(&mut self, db: &Store, providers: BTreeSet<String>) -> Result<()> {
+        for provider in providers {
+            if !self.loaded.contains(&provider) {
+                self.restore(db, provider)?;
             }
         }
         Ok(())
@@ -160,12 +220,23 @@ impl Wave {
 
     pub(super) fn refresh_publications(&mut self, db: &Store) -> Result<()> {
         for module in std::mem::take(&mut self.published) {
-            self.finish(db, &module)?;
+            // A deferred attempt withdrew its exports only for the wait.
+            // Compare them when the module completes or stays unresolved.
+            if !self.waiting.contains_key(&module) {
+                self.finish(db, &module)?;
+            }
         }
         Ok(())
     }
 
     fn finish(&mut self, db: &Store, module: &str) -> Result<()> {
+        self.finished.insert(module.into());
+        // The saved row is now the one of this attempt.
+        self.edited.remove(module);
+        self.released.remove(module);
+        for name in self.held.remove(module).unwrap_or_default().into_iter().rev() {
+            self.order.push_front(name);
+        }
         let before = self.before.remove(module).unwrap_or_default();
         let after = db.module_callable_addresses(module)?;
         let addresses = before.union(&after).cloned().collect::<BTreeSet<_>>();
@@ -221,9 +292,9 @@ impl Wave {
                     continue;
                 }
                 if let Some(row) = db.module_definition(&caller)? {
-                    if row.unavailable_export.as_ref() == Some(&address)
-                        || row.inputs.calls.get(&address) != Some(&selected)
-                    {
+                    // A caller that failed at this address recorded no function
+                    // there: it starts again only when one is published.
+                    if row.inputs.calls.get(&address) != Some(&selected) {
                         dirty.push(ModulePath {
                             name: caller,
                             path: row.path,
@@ -236,10 +307,36 @@ impl Wave {
     }
 
     pub(super) fn next(&mut self) -> Option<ModuleStep> {
-        while let Some(name) = self.order.pop_front() {
-            if let Some(module) = self.ready.remove(&name) {
-                return Some(ModuleStep::Execute(module));
+        loop {
+            while let Some(name) = self.order.pop_front() {
+                if !self.ready.contains_key(&name) {
+                    continue;
+                }
+                // A provider this module called before has not finished its
+                // attempt. Starting now would only stop at that call.
+                let provider = self.providers.get(&name).and_then(|providers| {
+                    providers.iter().find(|provider| {
+                        **provider != name
+                            && self.pending(provider)
+                            && !self.released.contains(*provider)
+                    })
+                });
+                if let Some(provider) = provider {
+                    crate::interrupt::count_work(crate::interrupt::WorkKind::ModuleHolds);
+                    self.held.entry(provider.clone()).or_default().push(name);
+                    continue;
+                }
+                return self.ready.remove(&name).map(ModuleStep::Execute);
             }
+            // The remaining ready modules wait for each other, or for a
+            // provider that cannot start. Their own attempts decide what is
+            // unavailable: no reader is parked behind that provider again
+            // until its attempt ends.
+            let Some((provider, names)) = self.held.pop_first() else {
+                break;
+            };
+            self.released.insert(provider);
+            self.order.extend(names);
         }
         let (name, wait) = self.waiting.pop_first()?;
         let readers = self.by_address.get_mut(&wait.address).unwrap();

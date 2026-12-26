@@ -53,7 +53,7 @@ n[18] = n[17]:choose(n[3], n[2])
 n[19] = n[14]:gt(2)
 n[20] = P:case{{n[11], n[17]}, {n[19], n[19]}, default = n[19]}
 n[21] = n[19]:and_(n[20])
-n[22] = n[15]:lag{order_by = p.id}
+n[22] = n[15]:lag{order_by = p.id.key[1]}
 n[23] = n[16]:or_(n[21])
 n[24] = P:case{{n[23], n[23]}, {n[17], n[23]}, default = n[23]}
 n[25] = n[20]:coalesce(n[16])

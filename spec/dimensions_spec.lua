@@ -7,9 +7,9 @@ tq.use('ActorNavigationDetails', { only = { 'title', 'comment' } })
 describe('Dimension and independent metric core', function()
   it('keeps named filtered branches separately addressable in their union',function()
     local ns=tq.file_namespace('named_subsets')
-    ns.Deal=tq.dimension()
+    ns.Deal=tq.dimension{key = tq.Number}
     local Deal=ns.Deal:with_namespace(ns)
-    Deal:declare('id',tq.Number,{inverse=true})
+    Deal.identifier = Deal.id.key[1]
     Deal:declare('amount',tq.Number)
     require('spec.saved_support').bind(ns.Deal,Deal,{'id','amount'},'named_subsets',{{id=1,amount=5},{id=2,amount=15}})
     ns.Cheap=Deal:filter(Deal.amount:lt(10))
@@ -39,7 +39,7 @@ describe('Dimension and independent metric core', function()
     local User=catalog('User',{email=tq.String},{{id='shared',email='shared@example.test'}})
     local Service=catalog('Service',{},{{id='service'}})
     local metrics=tq.file_namespace('actor_kind')
-    Bot:with_namespace(metrics).bot_type=kind.id:inverse(bot.kind_key)
+    Bot:with_namespace(metrics).bot_type=kind.id.key[1]:inverse(bot.kind_key)
     local Actor=tq.one_of{User,Bot}
     local AnyActor=tq.one_of{Actor,Service}
     local nested=AnyActor:with_namespace(metrics).bot_type
@@ -54,7 +54,7 @@ describe('Dimension and independent metric core', function()
 
   it('keeps independent declarations and prevents null inverse keys',function()
     local ns=tq.file_namespace('independent_declarations')
-    ns.User=tq.dimension()
+    ns.User=tq.dimension{key = tq.Integer}
     local User=ns.User:with_namespace(ns)
     User:declare('email',tq.String|nil)
     User:declare('phone',tq.String|nil)
@@ -76,16 +76,16 @@ describe('Dimension and independent metric core', function()
 
   it('uses an explicit inverse for a stored normalization',function()
     local ns=tq.file_namespace('normalized_user')
-    ns.User=tq.dimension()
+    ns.User=tq.dimension{key = tq.Number}
     local User=ns.User:with_namespace(ns)
-    User:declare('id',tq.Number,{inverse=true})
+    User.identifier = User.id.key[1]
     User:declare('email',tq.String)
     -- Without the inverse the rebuild reports
     -- "User.email: колонка NORMALIZED хранит lower(email); у lower нет обратной,
     -- задайте :with_inverse"; recovery diagnostics are not raised in Lua.
     local tables=tq.file_namespace('normalized_tables')
     local stored=ns.User:materialized_as{database='fixture',table='normalized_users'}
-    stored.USER_ID=User.id
+    stored.USER_ID=User.id.key[1]
     stored.NORMALIZED=User.email:lower():with_inverse(function(v) return v end)
     tables.STORED=stored
     User:require_storage{from = {tables.STORED}}
@@ -93,7 +93,7 @@ describe('Dimension and independent metric core', function()
 
   it('inverts a complete tuple of image projections',function()
     local names=tq.file_namespace('image_projection_inverse')
-    names.Event=tq.dimension()
+    names.Event=tq.dimension{key = tq.Integer}
     local Event=names.Event:with_namespace(names)
     Event:declare('project_id',tq.String)
     Event:declare('token',tq.String|nil)
@@ -101,14 +101,14 @@ describe('Dimension and independent metric core', function()
     local key=tq.tuple(Event.project_id,Event.token)
     names:with_fields_in(names).Result=key:image{'project','token'}
     local Result=names.Result:with_namespace(names)
-    Result.id=tq.tuple{project=Result.project,token=Result.token}
+    Result.identifier=tq.tuple{project=Result.project,token=Result.token}
     local target=tq.tuple{project=Event.project_id,token=Event.token}
     local out=Event:with_namespace(tq.file_namespace('image_projection_outputs'))
-    out.exists=Result.id:inverse(target):is_not()
-    Event.device=Result.id:inverse(target)
+    out.exists=Result.identifier:inverse(target):is_not()
+    Event.device=Result.identifier:inverse(target)
     out.project=Event.device:with_namespace(names).project
     assert.raises_exact('inverse receiver is incompatible with the lookup key',function()
-      return Result.id:inverse(Event.project_id)
+      return Result.identifier:inverse(Event.project_id)
     end)
     Result.incomplete=tq.tuple{a=Result.project,b=Result.project}
     assert.raises_exact('metric is not invertible',function()
@@ -123,12 +123,12 @@ describe('Dimension and independent metric core', function()
 
   it('recovers a nullable reference through a separately declared inverse key',function()
     local ns=tq.file_namespace('buyer_emails')
-    ns.User=tq.dimension()
-    ns.Deal=tq.dimension()
+    ns.User=tq.dimension{key = tq.Number}
+    ns.Deal=tq.dimension{key = tq.Number}
     local User,Deal=ns.User:with_namespace(ns),ns.Deal:with_namespace(ns)
-    User:declare('id',tq.Number,{inverse=true})
+    User.identifier = User.id.key[1]
     User:declare('email',tq.String,{inverse=true})
-    Deal:declare('deal_id',tq.Number,{inverse=true})
+    Deal.deal_id = Deal.id.key[1]
     Deal:declare('buyer_email',tq.String|nil)
     require('spec.saved_support').bind(ns.User,User,{'id','email'},'users_by_email')
     require('spec.saved_support').bind(ns.Deal,Deal,{'deal_id','buyer_email'},'deals_by_email')

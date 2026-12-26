@@ -3,39 +3,19 @@ use super::*;
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(in super::super) struct Confirmation {
-    pub(super) input: Input,
-    pub(in super::super) batch: HistoryBatch,
-    pub(in super::super) formats: BTreeMap<u64, HistorySchema>,
+    pub(in super::super) input: Input,
+    pub(in super::super) batch: Batch,
 }
 
 impl Confirmation {
-    pub(in super::super) fn verify(
-        &self,
-        db: &Db,
-        source: &str,
-        generation: &str,
-        manifest: &HistoryBatch,
-    ) -> Result<()> {
+    pub(in super::super) fn verify(&self, db: &Db, source: &str, generation: &str) -> Result<()> {
         if !self.input.valid(db)
             || self.input.generation != generation
             || self.input.address.scan() != source
-            || self.batch != *manifest
-            || self.formats.len() != manifest.parts.len()
+            || !self.batch.belongs_to(&self.input.address)
         {
             return Err(PublishError::Conflict.into());
         }
-        let registry = HistoryRegistry {
-            batches: vec![manifest.clone()],
-            formats: self.formats.clone(),
-            ..Default::default()
-        };
-        validate_batches(
-            manifest
-                .batch_id
-                .checked_sub(1)
-                .ok_or("zero published batch")?,
-            &registry.summaries(&self.input.address)?,
-        )?;
         Ok(())
     }
 }

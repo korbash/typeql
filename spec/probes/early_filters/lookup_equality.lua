@@ -17,7 +17,7 @@ local Context, c = base("Context", tq.Integer, {instance = tq.Integer | nil}, {
   {ID = 1, INSTANCE = 10}, {ID = 2, INSTANCE = 20}, {ID = 3, INSTANCE = 10},
   {ID = 4, INSTANCE = 10}, {ID = 5, INSTANCE = 10}, {ID = 6, INSTANCE = 20},
   {ID = 7, INSTANCE = 30}, {ID = 8}, {ID = 9}})
-m.instance = c.id:inverse(m.id):with_namespace(s).instance
+m.instance = c.id.key[1]:inverse(m.id.key[1]):with_namespace(s).instance
 s.Buy = Move:filter(m.kind:eq("buy"):and_(m.instance:is_not()))
 s.Sale = Move:filter(m.kind:eq("sale"):and_(m.instance:is_not()))
 local pairs = tq.product{buy = s.Buy, sale = s.Sale}
@@ -28,6 +28,6 @@ local latest = candidates.buy:with_namespace(s).at:max{by = candidates.sale}
 local Sale = s.Sale:with_namespace(s)
 Sale.latest_buy_at = latest:at(s.Sale)
 local out = s.Sale:with_namespace(O)
-out.id = Sale.id
+out.identifier = Sale.id.key[1]
 out.latest_buy_at = Sale.latest_buy_at
 return out

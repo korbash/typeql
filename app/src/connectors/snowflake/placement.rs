@@ -75,6 +75,15 @@ pub(super) fn route<'a>(
     })
 }
 
+pub(super) fn append(out: &mut String, text: &str) -> Result<()> {
+    let limit = typeql_protocol::protocol::MAX_MESSAGE_BYTES;
+    if out.len().saturating_add(text.len()) > limit {
+        return Err(format!("TypeQL SQL output exceeds the {limit} byte message limit").into());
+    }
+    out.push_str(text);
+    Ok(())
+}
+
 pub(super) fn substitute<'a>(
     sql: &'a str,
     mut physical: impl FnMut(&Address) -> Result<Option<String>>,
@@ -110,8 +119,8 @@ pub(super) fn substitute<'a>(
                             table: name,
                         };
                         if let Some(mapped) = physical(&address)? {
-                            out.push_str(&sql[last..start]);
-                            out.push_str(&mapped);
+                            append(&mut out, &sql[last..start])?;
+                            append(&mut out, &mapped)?;
                             last = i;
                         }
                     }
@@ -156,7 +165,7 @@ pub(super) fn substitute<'a>(
     if last == 0 {
         return Ok(Cow::Borrowed(sql));
     }
-    out.push_str(&sql[last..]);
+    append(&mut out, &sql[last..])?;
     Ok(Cow::Owned(out))
 }
 

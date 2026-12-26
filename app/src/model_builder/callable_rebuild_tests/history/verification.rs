@@ -1,14 +1,13 @@
 //! Exercise the real history manifest, query translator and admission checks.
 //! Each job sees the immutable raw branches and the candidate on one cut.
 use super::{accepted, interrupt, Project};
-use crate::connectors::sqlite::{data_tests, history_hash};
+use crate::connectors::sqlite::data_tests;
 use rusqlite::Connection;
-use serde_json::json;
 use typeql_core::statistics::{
     AcceptanceContext, AccessScope, CheckKind, CheckResult, Evidence, HistoryInput,
     StatisticsManifest,
 };
-use typeql_protocol::refresh::SchemaProfile;
+use typeql_protocol::refresh::{Address, Batch, Position, SchemaProfile};
 
 #[test]
 fn current_case_is_checked_against_independent_readings_in_priority_order() {
@@ -30,18 +29,18 @@ n.Log = tq.one_of{V, family("deleted")}
 local H = n.Log
 local t = H:materialized_as{database="dwh", table="LOG",
     changes={input={database="raw",table="READINGS"}}}
-t.id=H.id
+t.id=H.key.id.key[1]
 t.revision=H.revision
 t.V=H.version
 t.G=H.batch.generation
-t.B=H.batch.id
+t.B=H.batch.batch_id
 t.P=H.primary
 t.Q=H.backup
 db.Log=t
 n.Live=H:current()
 local D=n.Live
 local s=D:materialized_as{database="dwh",table="LIVE",refresh={mode="incremental"}}
-s.K=D.id
+s.K=D.id.key[1]
 s.P=D.primary
 s.Q=D.backup
 db.Live=s
@@ -49,7 +48,7 @@ local out=D:materialized_as{database="dwh",table="PICK",refresh={mode="full"}}
 local p,q=D.primary,D.backup
 local first=p:is_not():and_(p:ne(0))
 local second=q:is_not():and_(q:ne(0))
-out.K=D.id
+out.K=D.id.key[1]
 out.READING=D:case{{first,p},{second,q}}
 out.SENSOR=D:case{{first,"main"},{second,"aux"}}
 db.Pick=out
@@ -65,44 +64,16 @@ db.Pick=out
     let raw = project.root.join("readings.db");
     let managed = project.root.join("lab.db");
     let supplier = Connection::open(&raw).unwrap();
-    supplier.execute_batch("CREATE TABLE DELETED(_batch_id INTEGER NOT NULL,id INTEGER NOT NULL,revision INTEGER NOT NULL);
-        CREATE TABLE V1(_batch_id INTEGER NOT NULL,id INTEGER NOT NULL,revision INTEGER NOT NULL,P INTEGER,Q INTEGER);
-        INSERT INTO V1 VALUES(1,1,1,7,9),(1,2,1,0,4),(1,3,1,NULL,-5),(1,4,1,NULL,NULL),(1,5,1,0,0);").unwrap();
-    let mut part = history_hash::Part::default();
-    let mut stmt = supplier
-        .prepare("SELECT P,Q,_batch_id,id,revision FROM V1")
+    supplier
+        .execute_batch(&format!(
+            r#"{}
+        INSERT INTO READINGS VALUES
+            (1,1,1,1,'{{"primary":7,"backup":9}}'),(1,2,1,1,'{{"primary":0,"backup":4}}'),
+            (1,3,1,1,'{{"backup":-5}}'),(1,4,1,1,'{{}}'),(1,5,1,1,'{{"primary":0,"backup":0}}');"#,
+            input_table("READINGS")
+        ))
         .unwrap();
-    let mut rows = stmt.query([]).unwrap();
-    while let Some(row) = rows.next().unwrap() {
-        part.push(&history_hash::row(
-            "IIIII",
-            (0..5).map(|i| row.get_ref_unwrap(i)),
-        ));
-    }
-    let empty = history_hash::Part::default().digest();
-    let digest = part.digest();
-    let layout = |v| {
-        let mut format = json!({"version":v,"address":{"database":"raw","table":if v == 0 {"DELETED"} else {"V1"}},
-            "columns":{"id":"id"},"layout":{
-                "_batch_id":{"ty":"INTEGER","nullable":false},
-                "id":{"ty":"INTEGER","nullable":false},
-                "revision":{"ty":"INTEGER","nullable":false}}});
-        if v == 1 {
-            for key in ["P", "Q"] {
-                format["columns"][key] = json!(key);
-                format["layout"][key] = json!({"ty":"INTEGER","nullable":true});
-            }
-        }
-        format
-    };
-    let input: HistoryInput = serde_json::from_value(json!({
-        "profile":"sqlite","source":{"address":{"database":"raw","table":"READINGS"},"generation":"g","version":1},
-        "registry":{"formats":{"10":layout(0),"11":layout(1)},"previous":{},"confirmations":[],
-            "batches":[{"batch_id":1,"breaking":false,"published_at":1,"published_at_nanos":1,
-                "parts":[{"version":0,"schema_version":10,"rows":0,"content_hash":empty},
-                         {"version":1,"schema_version":11,"rows":5,"content_hash":digest}]}]},
-        "observed":{"1":{"0":empty,"1":digest}}
-    })).unwrap();
+    let input = input("READINGS", 5);
     let db = Connection::open(&managed).unwrap();
     db.execute_batch("CREATE TABLE _tq_heads(address,plan_id);
         CREATE TABLE _tq_runs(plan_id,receipt);
@@ -193,64 +164,29 @@ db.Pick=out
     }
 }
 
-fn input(raw: &Connection, source: &str) -> HistoryInput {
-    // The supplier's recorded digest is fixed independently of the read.
-    let (column, ty, published) = match source {
-        "USERS" => (
-            "NAME",
-            "TEXT",
-            "a8656d0cbde185db431e7b4ab8d2262ebca2e4ee47137299dfd35f0cb10629f4",
-        ),
-        "ORDERS" => (
-            "BUYER_ID",
-            "INTEGER",
-            "71df1091ab3bc538b0d0d93e4c6691c93e03039ed97f92784a4ca3255a3e87c8",
-        ),
-        _ => unreachable!(),
+fn input_table(name: &str) -> String {
+    format!(
+        "CREATE TABLE {name}(_batch_id INTEGER NOT NULL,id INTEGER NOT NULL,
+            revision INTEGER NOT NULL,version INTEGER NOT NULL,params JSON);"
+    )
+}
+
+/// The accepted registry of a source with one delivery.
+fn input(table: &str, rows: u64) -> HistoryInput {
+    let address = Address {
+        database: "raw".into(),
+        table: table.into(),
     };
-    let empty = history_hash::Part::default().digest();
-    let mut part = history_hash::Part::default();
-    let row = raw
-        .query_row(
-            &format!("SELECT {column},_batch_id,id,revision FROM {source}_V1"),
-            [],
-            |row| {
-                let tags = [ty, "INTEGER", "INTEGER", "INTEGER"].map(history_hash::affinity_tag);
-                let fields = (0..4).map(|i| row.get_ref_unwrap(i));
-                Ok(history_hash::row(
-                    &tags.into_iter().collect::<String>(),
-                    fields,
-                ))
-            },
-        )
-        .unwrap();
-    part.push(&row);
-    let digest = part.digest();
-    let format = |version: u64, name: &str| {
-        let mut layout = json!({
-            "_batch_id":{"ty":"INTEGER","nullable":false},
-            "id":{"ty":"INTEGER","nullable":false},
-            "revision":{"ty":"INTEGER","nullable":false}
-        });
-        let mut columns = json!({"id":"id"});
-        if version == 1 {
-            layout[column] = json!({"ty":ty,"nullable":false});
-            columns[column] = json!(column);
-        }
-        json!({"version":version,"address":{"database":"raw","table":name},"layout":layout,"columns":columns})
-    };
-    serde_json::from_value(json!({
-        "profile":"sqlite",
-        "source":{"address":{"database":"raw","table":source},"generation":"g","version":1},
-        "registry":{
-            "formats":{"10":format(0,&format!("{source}_DELETED")),"11":format(1,&format!("{source}_V1"))},
-            "previous":{},"confirmations":[],
-            "batches":[{"batch_id":1,"breaking":false,"published_at":1,"published_at_nanos":1,
-            "parts":[{"version":0,"schema_version":10,"rows":0,"content_hash":empty},
-                     {"version":1,"schema_version":11,"rows":1,"content_hash":published}]}]
+    HistoryInput {
+        family: None,
+        profile: SchemaProfile::Sqlite,
+        batches: vec![Batch::registered(&address, 1, false, 1, 1, rows)],
+        source: Position {
+            address,
+            generation: "g".into(),
+            version: 1,
         },
-        "observed":{"1":{"0":empty,"1":digest}}
-    })).unwrap()
+    }
 }
 
 #[test]
@@ -268,7 +204,7 @@ fn sqlite_server_compares_candidate_against_supplier_even_for_one_empty_branch()
 local current = shop.User:materialized_as {{
     database = "dwh", table = "USERS", refresh = {{mode = "incremental"}},
 }}
-current.ID = shop.User.id
+current.ID = shop.User.id.key[1]
 current.NAME = shop.User.name
 dwh.USERS = current
 
@@ -292,12 +228,12 @@ local orders = H:materialized_as {{
     database = "dwh", table = "ORDER_HISTORY",
     changes = {{input = {{database = "raw", table = "ORDERS"}}}},
 }}
-orders.id = H.id
+orders.id = H.key.id.key[1]
 orders.revision = H.revision
 orders.VERSION = H.version
 orders.GENERATION = H.batch.generation
-orders.BATCH_ID = H.batch.id
-orders.BUYER_ID = H.buyer.id
+orders.BATCH_ID = H.batch.batch_id
+orders.BUYER_ID = H.buyer.id.key[1]
 dwh.ORDER_HISTORY = orders
 "#
     );
@@ -311,12 +247,15 @@ dwh.ORDER_HISTORY = orders
     let raw = project.root.join("supplier#%.db");
     let managed = project.root.join("managed.db");
     let supplier = Connection::open(&raw).unwrap();
-    supplier.execute_batch("CREATE TABLE USERS_DELETED(_batch_id INTEGER NOT NULL,id INTEGER NOT NULL,revision INTEGER NOT NULL);
-        CREATE TABLE USERS_V1(_batch_id INTEGER NOT NULL,id INTEGER NOT NULL,revision INTEGER NOT NULL,NAME TEXT NOT NULL);
-        INSERT INTO USERS_V1 VALUES(1,17,5,'Ann');
-        CREATE TABLE ORDERS_DELETED(_batch_id INTEGER NOT NULL,id INTEGER NOT NULL,revision INTEGER NOT NULL);
-        CREATE TABLE ORDERS_V1(_batch_id INTEGER NOT NULL,id INTEGER NOT NULL,revision INTEGER NOT NULL,BUYER_ID INTEGER NOT NULL);
-        INSERT INTO ORDERS_V1 VALUES(1,32,1,17);").unwrap();
+    supplier
+        .execute_batch(&format!(
+            r#"{}{}
+        INSERT INTO USERS VALUES(1,17,5,1,'{{"name":"Ann"}}');
+        INSERT INTO ORDERS VALUES(1,32,1,1,'{{"buyer":17}}');"#,
+            input_table("USERS"),
+            input_table("ORDERS")
+        ))
+        .unwrap();
     let candidate = Connection::open(&managed).unwrap();
     candidate.execute_batch("CREATE TABLE _tq_heads(address,plan_id);
         CREATE TABLE _tq_runs(plan_id,receipt);
@@ -358,9 +297,27 @@ dwh.ORDER_HISTORY = orders
         assert!(report.rejection.is_none(), "{:?}", report.rejection);
         report
     };
-    let registry = input(&supplier, "USERS");
-    let orders = input(&supplier, "ORDERS");
+    let registry = input("USERS", 1);
+    let orders = input("ORDERS", 1);
     let both = [registry.clone(), orders.clone()];
+    // Every independent history check must have a query in either dialect.
+    let mut warehouse = both.clone();
+    for input in &mut warehouse {
+        input.profile = SchemaProfile::Snowflake;
+    }
+    let checks = build(&warehouse, "warehouse").checks;
+    for kind in [
+        CheckKind::HistoryDelivery,
+        CheckKind::HistoryBatch,
+        CheckKind::HistoryConflict,
+        CheckKind::Current,
+    ] {
+        let matching = checks.iter().filter(|c| c.kind == kind).collect::<Vec<_>>();
+        assert!(!matching.is_empty(), "{kind:?}: {checks:?}");
+        for check in matching {
+            assert!(matches!(check.evidence, Evidence::Sql { .. }), "{check:?}");
+        }
+    }
     let manifest = build(&both, "clean");
     assert!(data_tests::server(manifest.clone(), &managed, None, &scope, "clean").is_err());
     let report = execute(&manifest);
@@ -415,9 +372,10 @@ dwh.ORDER_HISTORY = orders
     reader.role = "reader".into();
     assert!(data_tests::server(manifest.clone(), &managed, Some(&raw), &reader, "clean").is_err());
     let mut alias = registry.clone();
-    let address = &mut alias.registry.formats.get_mut(&11).unwrap().address;
-    address.database = "DWH".into();
-    address.table = "user_history".into();
+    alias.source.address = Address {
+        database: "DWH".into(),
+        table: "user_history".into(),
+    };
     assert!(
         interrupt::with_engine_work(|| model.history_statistics_manifest(
             scope.clone(),
@@ -427,27 +385,12 @@ dwh.ORDER_HISTORY = orders
         .is_err()
     );
 
-    let mut missing = registry.clone();
-    missing.observed.get_mut(&1).unwrap().remove(&0);
-    let manifest = build(&[missing, orders], "clean");
-    let report = execute(&manifest);
-    assert!(manifest
-        .checks
-        .iter()
-        .any(|c| c.kind == CheckKind::Reference
-            && matches!(report.checks[&c.id], CheckResult::NoEvidence { .. })));
-    assert!(manifest.checks.iter().any(|c| c.kind == CheckKind::Equation
-        && matches!(report.checks[&c.id], CheckResult::NoEvidence { .. })));
-    assert!(manifest
-        .checks
-        .iter()
-        .any(|c| c.kind == CheckKind::HistoryConflict
-            && matches!(report.checks[&c.id], CheckResult::NoEvidence { .. })));
-
     let mut wrong_profile = registry.clone();
     wrong_profile.profile = SchemaProfile::Snowflake;
     let manifest = build(&[wrong_profile], "clean");
-    assert!(data_tests::server(manifest.clone(), &managed, None, &scope, "clean").is_ok());
+    assert!(
+        data_tests::server(manifest.clone(), &managed, Some(&raw), &scope, "clean").is_ok()
+    );
     let report = execute(&manifest);
     assert!(manifest.checks.iter().any(|c| c.kind == CheckKind::Coverage
         && matches!(report.checks[&c.id], CheckResult::NoEvidence { .. })));
@@ -463,21 +406,20 @@ dwh.ORDER_HISTORY = orders
         .any(|c| c.kind == CheckKind::StoredFormula
             && matches!(report.checks[&c.id], CheckResult::Fail { violations: 1 })));
 
-    // Equality of two modified copies is not evidence that the supplier
-    // still has the same physical rows it originally published.
+    // The registry states how many rows the supplier published.
     supplier
-        .execute("UPDATE USERS_V1 SET NAME='corrupt'", [])
+        .execute("INSERT INTO USERS SELECT 1,18,1,1,params FROM USERS", [])
         .unwrap();
-    let manifest = build(&[input(&supplier, "USERS")], "both_changed");
+    let manifest = build(&[input("USERS", 1)], "extra_row");
     let report = execute(&manifest);
     assert!(manifest
         .checks
         .iter()
-        .any(|c| c.kind == CheckKind::HistoryPart
-            && matches!(report.checks[&c.id], CheckResult::NoEvidence { .. })));
+        .any(|c| c.kind == CheckKind::HistoryDelivery
+            && matches!(report.checks[&c.id], CheckResult::Fail { .. })));
 
     candidate.execute("DROP TABLE USER_HISTORY", []).unwrap();
-    let manifest = build(&[input(&supplier, "USERS")], "lost");
+    let manifest = build(&[input("USERS", 1)], "lost");
     let report = execute(&manifest);
     assert!(report
         .checks
@@ -490,7 +432,7 @@ dwh.ORDER_HISTORY = orders
     let duplicate = r#"
 local duplicate = shop.User:materialized_as {database="dwh", table="DUPLICATE"}
 local row = duplicate:row{ID=tq.Integer,X=tq.String}
-duplicate[row.ID] = shop.User.id
+duplicate[row.ID] = shop.User.id.key[1]
 duplicate[row.X] = shop.User.name
 duplicate[row.X] = shop.User.name:lower()
 dwh.DUPLICATE = duplicate

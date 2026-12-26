@@ -161,3 +161,54 @@ fn panicking_owner_handler_does_not_stop_later_requests_or_rebuilds() {
     connection.unwrap().unwrap();
     assert!(rebuilt.unwrap()["result"]["revision"].as_u64() > baseline["revision"].as_u64());
 }
+
+#[test]
+fn a_client_waits_for_a_live_owner_that_is_still_opening_the_model() {
+    let (client, mut owner) = Stream::pair().unwrap();
+    let answer = std::thread::spawn(move || {
+        std::thread::sleep(Duration::from_millis(300));
+        write(&owner, &json!({"result":"context"})).unwrap();
+        // Keep the peer open until the client has read the answer.
+        let _ = owner.read(&mut [0]);
+    });
+    let mut notices = Vec::new();
+    await_owner(
+        &client,
+        7,
+        Duration::from_secs(30),
+        Duration::from_millis(50),
+        |waited| notices.push(waited),
+    )
+    .unwrap();
+    // The wait reported its progress and left the stream blocking again.
+    assert!(notices.len() >= 2, "{notices:?}");
+    assert!(notices.windows(2).all(|pair| pair[0] < pair[1]));
+    assert_eq!(result(read(&client).unwrap()).unwrap(), json!("context"));
+    drop(client);
+    answer.join().unwrap();
+}
+
+#[test]
+fn a_client_reports_an_owner_that_exits_or_never_opens_the_model() {
+    let (client, owner) = Stream::pair().unwrap();
+    let limit = await_owner(
+        &client,
+        7,
+        Duration::from_millis(80),
+        Duration::from_secs(1),
+        |_| panic!("no notice before the limit"),
+    )
+    .unwrap_err();
+    assert!(limit.contains("owner 7 did not open the model"), "{limit}");
+    assert!(limit.contains("workspace-owner.log"), "{limit}");
+    drop(owner);
+    let exited = await_owner(
+        &client,
+        7,
+        Duration::from_secs(30),
+        Duration::from_secs(1),
+        |_| {},
+    )
+    .unwrap_err();
+    assert!(exited.contains("exited during startup"), "{exited}");
+}

@@ -47,7 +47,7 @@ impl Evaluator {
         };
         let window_type = metric(window)?.1.result.clone();
         let candidate = if let Some(index) = candidate.input() {
-            self.check_operand(inputs.get(index).ok_or("missing window candidate")?, fetch)?
+            self.check_operand(inputs.get(index).ok_or_else(broken("missing window candidate"))?, fetch)?
         } else {
             self.basic_literal(candidate, Some(&window_type))?.value
         };
@@ -155,7 +155,7 @@ impl Evaluator {
             Some(id) => match &inputs
                 .iter()
                 .find(|i| &i.cell == id)
-                .ok_or("check source is not an input")?
+                .ok_or_else(broken("check source is not an input"))?
                 .value
                 .r#type
             {
@@ -194,24 +194,21 @@ impl Evaluator {
             (Value::Set { plan, source }, StaticType::Set(dtype)) => {
                 let key = dtype.clone();
                 let kind = key.storage_kind()?;
-                let mut whole = false;
-                let dynamic = if source.is_some() {
+                let population = if source.is_some() {
                     let resolved = source::for_cell(&target.cell, fetch)?;
-                    whole = !matches!(plan, SetPlan::Defined(_))
-                        && matches!(resolved.kind(), Kind::Nominal(domain) if *domain == key);
-                    matches!(plan, SetPlan::Defined(_)) || resolved.dynamic(true)
+                    let dynamic = matches!(plan, SetPlan::Defined(_)) || resolved.dynamic(true);
+                    Some(kernel::Population {
+                        target: key.clone(),
+                        kind,
+                        candidate: Expr::Input(target.cell.clone()),
+                        source: Source::Input(target.cell.clone()),
+                        dynamic,
+                        parameter: false,
+                        static_source: (!dynamic).then_some(resolved),
+                    })
                 } else {
-                    false
+                    None
                 };
-                let population = source.as_ref().map(|_| kernel::Population {
-                    target: key.clone(),
-                    kind,
-                    candidate: Expr::Input(target.cell.clone()),
-                    source: Source::Input(target.cell.clone()),
-                    dynamic,
-                    parameter: false,
-                    whole,
-                });
                 (key, population)
             }
             (Value::Literal { .. }, StaticType::Literal(dtype)) => (dtype.clone(), None),
@@ -229,7 +226,7 @@ impl Evaluator {
                             source: Source::Unit,
                             dynamic: true,
                             parameter: true,
-                            whole: false,
+                            static_source: None,
                         }),
                     ));
                 }
@@ -268,7 +265,7 @@ impl Evaluator {
                         },
                         dynamic: true,
                         parameter: false,
-                        whole: false,
+                        static_source: None,
                     }),
                 )
             }
@@ -321,7 +318,7 @@ impl Evaluator {
         for argument in flat {
             targets.push(match argument {
                 Syntax::Input(index) | Syntax::Dimension(index) => self.membership_target(
-                    inputs.get(*index).ok_or("is lost a target input")?,
+                    inputs.get(*index).ok_or_else(broken("is lost a target input"))?,
                     fetch,
                 )?,
                 _ => (self.basic_literal(argument, None)?.value.value_type, None),
@@ -365,10 +362,10 @@ impl Evaluator {
         let carrier = match named {
             Some(name) => ParameterCarrier::Sdk(name),
             None => match &scalar.dtype {
-                Type::Base(super::super::identity::BaseIdentity::Declared(declaration))
-                | Type::OpaqueSubset { declaration, .. } => {
+                Type::Base(super::super::identity::BaseIdentity::Declared(declaration)) => {
                     ParameterCarrier::Declared(declaration.clone())
                 }
+                Type::OpaqueSubset(subset) => ParameterCarrier::Declared(subset.declaration.clone()),
                 _ => match scalar.dtype.storage_kind()? {
                     kind @ (StorageKind::Number
                     | StorageKind::Boolean

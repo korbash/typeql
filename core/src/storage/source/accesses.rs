@@ -40,7 +40,7 @@ impl Store {
         field: usize,
         present: bool,
     ) -> Result<()> {
-        let owner = RegionOwner::Name {
+        let owner = RegionOwner {
             key: key.clone(),
             declared_by: module.into(),
         };
@@ -131,7 +131,7 @@ impl Store {
                 {
                     return Ok(false);
                 }
-                let RegionOwner::Name { key, declared_by } = decode(owner)?;
+                let RegionOwner { key, declared_by } = decode(owner)?;
                 let Some(name) = self
                     .cell_get_name(&key)?
                     .filter(|n| n.metadata.owner() == declared_by)
@@ -192,7 +192,7 @@ impl Store {
         // any Names, including other exports of the same file.
         for (owner, _) in self.regions_for_file(path)? {
             crate::interrupt::check()?;
-            let RegionOwner::Name { key, declared_by } = decode(&owner)?;
+            let RegionOwner { key, declared_by } = decode(&owner)?;
             if !key.public_export() || !key.member().is_some_and(|(_, field)| field == name) {
                 continue;
             }

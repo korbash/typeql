@@ -15,7 +15,7 @@
     "type": "String"
    },
    {
-    "name": "id",
+    "name": "identifier",
     "nullable": false,
     "type": "Integer"
    },
@@ -80,7 +80,7 @@
     "type": "Integer"
    },
    {
-    "name": "id",
+    "name": "identifier",
     "nullable": false,
     "type": "Integer"
    },
@@ -136,7 +136,7 @@
     "type": "Number"
    },
    {
-    "name": "id",
+    "name": "identifier",
     "nullable": false,
     "type": "Integer"
    },
@@ -210,7 +210,7 @@
     "type": "Number"
    },
    {
-    "name": "id",
+    "name": "identifier",
     "nullable": false,
     "type": "Integer"
    },
@@ -271,7 +271,7 @@
     "type": "Number"
    },
    {
-    "name": "id",
+    "name": "identifier",
     "nullable": false,
     "type": "Integer"
    },
@@ -332,7 +332,7 @@
     "type": "Number"
    },
    {
-    "name": "id",
+    "name": "identifier",
     "nullable": false,
     "type": "Integer"
    },
@@ -393,7 +393,7 @@
     "type": "Number"
    },
    {
-    "name": "id",
+    "name": "identifier",
     "nullable": false,
     "type": "Integer"
    },
@@ -453,7 +453,7 @@
     "type": "Number"
    },
    {
-    "name": "id",
+    "name": "identifier",
     "nullable": false,
     "type": "Integer"
    },
@@ -513,7 +513,7 @@
     "type": "Number"
    },
    {
-    "name": "id",
+    "name": "identifier",
     "nullable": false,
     "type": "Integer"
    },
@@ -574,7 +574,7 @@
     "type": "Number"
    },
    {
-    "name": "id",
+    "name": "identifier",
     "nullable": false,
     "type": "Integer"
    },
@@ -635,7 +635,7 @@
     "type": "Number"
    },
    {
-    "name": "id",
+    "name": "identifier",
     "nullable": false,
     "type": "Integer"
    },
@@ -696,7 +696,7 @@
     "type": "Number"
    },
    {
-    "name": "id",
+    "name": "identifier",
     "nullable": false,
     "type": "Integer"
    },
@@ -757,7 +757,7 @@
     "type": "Number"
    },
    {
-    "name": "id",
+    "name": "identifier",
     "nullable": false,
     "type": "Integer"
    },
@@ -823,7 +823,7 @@
     "type": "String"
    },
    {
-    "name": "id",
+    "name": "identifier",
     "nullable": false,
     "type": "Integer"
    },
@@ -889,7 +889,7 @@
     "type": "Number"
    },
    {
-    "name": "id",
+    "name": "identifier",
     "nullable": false,
     "type": "Integer"
    },
@@ -949,7 +949,7 @@
     "type": "Number"
    },
    {
-    "name": "id",
+    "name": "identifier",
     "nullable": false,
     "type": "Integer"
    },
@@ -1026,7 +1026,7 @@
     "type": "String"
    },
    {
-    "name": "id",
+    "name": "identifier",
     "nullable": false,
     "type": "Integer"
    },
@@ -1129,7 +1129,7 @@
   "tables": "materializations_review",
   "columns": [
    {
-    "name": "id",
+    "name": "identifier",
     "nullable": false,
     "type": "Integer"
    },
@@ -1223,7 +1223,7 @@
     "type": "Number"
    },
    {
-    "name": "id",
+    "name": "identifier",
     "nullable": false,
     "type": "Integer"
    },
@@ -1307,7 +1307,7 @@
     "type": "String"
    },
    {
-    "name": "id",
+    "name": "identifier",
     "nullable": false,
     "type": "Integer"
    },
@@ -1416,7 +1416,7 @@
   "tables": "materializations_review",
   "columns": [
    {
-    "name": "id",
+    "name": "identifier",
     "nullable": false,
     "type": "Integer"
    },
@@ -1534,7 +1534,7 @@
   "tables": "materializations_review",
   "columns": [
    {
-    "name": "id",
+    "name": "identifier",
     "nullable": false,
     "type": "Integer"
    },
@@ -1642,7 +1642,7 @@
   "tables": "materializations_review",
   "columns": [
    {
-    "name": "id",
+    "name": "identifier",
     "nullable": false,
     "type": "Integer"
    },
@@ -1709,7 +1709,7 @@
     "type": "Number"
    },
    {
-    "name": "id",
+    "name": "identifier",
     "nullable": false,
     "type": "Integer"
    },
@@ -1759,7 +1759,7 @@
     "type": "String"
    },
    {
-    "name": "id",
+    "name": "identifier",
     "nullable": false,
     "type": "Integer"
    },
@@ -1866,7 +1866,7 @@
     "type": "String"
    },
    {
-    "name": "id",
+    "name": "identifier",
     "nullable": false,
     "type": "Integer"
    },
@@ -1902,7 +1902,7 @@
    "joins": 1,
    "reads": {
     "\"fixture\".\"MR_USERS\"": 1,
-    "inline:71ad3191bf42": 1
+    "inline:54544fdb720a": 1
    },
    "grouping_sets": 0,
    "read_count": 2,
@@ -1917,7 +1917,7 @@
   "tables": "materializations_review",
   "columns": [
    {
-    "name": "id",
+    "name": "identifier",
     "nullable": false,
     "type": "Integer"
    },
@@ -1978,7 +1978,7 @@
   "tables": "materializations_review",
   "columns": [
    {
-    "name": "id",
+    "name": "identifier",
     "nullable": false,
     "type": "Integer"
    },
@@ -2044,7 +2044,7 @@
     "type": "String"
    },
    {
-    "name": "id",
+    "name": "identifier",
     "nullable": false,
     "type": "Integer"
    },
@@ -2105,7 +2105,7 @@
     "type": "String"
    },
    {
-    "name": "id",
+    "name": "identifier",
     "nullable": false,
     "type": "Integer"
    },
@@ -2243,7 +2243,7 @@
     "type": "String"
    },
    {
-    "name": "id",
+    "name": "identifier",
     "nullable": false,
     "type": "Integer"
    },
@@ -2310,7 +2310,7 @@
     "type": "Integer"
    },
    {
-    "name": "id",
+    "name": "identifier",
     "nullable": false,
     "type": "Integer"
    },
@@ -2366,7 +2366,7 @@
     "type": "String"
    },
    {
-    "name": "id",
+    "name": "identifier",
     "nullable": false,
     "type": "Integer"
    },
@@ -2422,7 +2422,7 @@
     "type": "String"
    },
    {
-    "name": "id",
+    "name": "identifier",
     "nullable": false,
     "type": "Integer"
    },
@@ -2550,7 +2550,7 @@
     "type": "Integer"
    },
    {
-    "name": "id",
+    "name": "identifier",
     "nullable": false,
     "type": "Integer"
    },
@@ -2616,7 +2616,7 @@
     "type": "Integer"
    },
    {
-    "name": "id",
+    "name": "identifier",
     "nullable": false,
     "type": "Integer"
    }

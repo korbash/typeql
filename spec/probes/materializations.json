@@ -11,7 +11,7 @@
     "type": "Number"
    },
    {
-    "name": "id",
+    "name": "identifier",
     "nullable": false,
     "type": "Integer"
    }
@@ -61,7 +61,7 @@
     "type": "Number"
    },
    {
-    "name": "id",
+    "name": "identifier",
     "nullable": false,
     "type": "Integer"
    },
@@ -121,7 +121,7 @@
     "type": "Number"
    },
    {
-    "name": "id",
+    "name": "identifier",
     "nullable": false,
     "type": "Integer"
    },
@@ -187,7 +187,7 @@
   "reason": "note is stored in the table of the whole set and in the table of its non-null part: the enumerating DEALS stores it, NOTES is not read.",
   "columns": [
    {
-    "name": "id",
+    "name": "identifier",
     "nullable": false,
     "type": "Integer"
    },
@@ -237,7 +237,7 @@
   "reason": "note is stored in DEALS and in an optional table first by name: the optional table lists no facts, DEALS enumerates and stores note, nothing is joined.",
   "columns": [
    {
-    "name": "id",
+    "name": "identifier",
     "nullable": false,
     "type": "Integer"
    },
@@ -292,7 +292,7 @@
     "type": "String"
    },
    {
-    "name": "id",
+    "name": "identifier",
     "nullable": false,
     "type": "Integer"
    }
@@ -343,7 +343,7 @@
     "type": "String"
    },
    {
-    "name": "id",
+    "name": "identifier",
     "nullable": false,
     "type": "Integer"
    },
@@ -399,7 +399,7 @@
     "type": "String"
    },
    {
-    "name": "id",
+    "name": "identifier",
     "nullable": false,
     "type": "Integer"
    },
@@ -461,7 +461,7 @@
     "type": "Number"
    },
    {
-    "name": "id",
+    "name": "identifier",
     "nullable": false,
     "type": "Integer"
    },
@@ -530,7 +530,7 @@
     "type": "Number"
    },
    {
-    "name": "id",
+    "name": "identifier",
     "nullable": false,
     "type": "Integer"
    },
@@ -595,7 +595,7 @@
     "type": "Integer"
    },
    {
-    "name": "id",
+    "name": "identifier",
     "nullable": false,
     "type": "Integer"
    }
@@ -651,7 +651,7 @@
     "type": "Integer"
    },
    {
-    "name": "id",
+    "name": "identifier",
     "nullable": false,
     "type": "Integer"
    },
@@ -708,7 +708,7 @@
   "reason": "Same as l_aggregate_one_table with A_EXTRA first by name among published tables: the same reads and joins.",
   "columns": [
    {
-    "name": "id",
+    "name": "identifier",
     "nullable": false,
     "type": "Integer"
    },
@@ -755,7 +755,7 @@
   "reason": "Sum of amount by buyer at each user: 1 -> 10+40, 2 -> 20, 3 -> 50, 4 has no deals (null).",
   "columns": [
    {
-    "name": "id",
+    "name": "identifier",
     "nullable": false,
     "type": "Integer"
    },
@@ -807,7 +807,7 @@
     "type": "Number"
    },
    {
-    "name": "id",
+    "name": "identifier",
     "nullable": false,
     "type": "Integer"
    }
@@ -849,7 +849,7 @@
     "type": "Number"
    },
    {
-    "name": "id",
+    "name": "identifier",
     "nullable": false,
     "type": "Integer"
    }
@@ -891,7 +891,7 @@
     "type": "Number"
    },
    {
-    "name": "id",
+    "name": "identifier",
     "nullable": false,
     "type": "Integer"
    }
@@ -941,7 +941,7 @@
     "type": "Number"
    },
    {
-    "name": "id",
+    "name": "identifier",
     "nullable": false,
     "type": "Integer"
    }
@@ -1118,7 +1118,7 @@
   "reason": "Same as l_reference_one_table with USERS first by name among User tables: the demand on User comes through the reference (name only), USERS is not read.",
   "columns": [
    {
-    "name": "id",
+    "name": "identifier",
     "nullable": false,
     "type": "Integer"
    },
@@ -1169,7 +1169,7 @@
   "reason": "The buyer's name through Deal.buyer, User stored in USER_NAMES only; deals 3 (no buyer) and 5 (buyer 3 without a name) give null.",
   "columns": [
    {
-    "name": "id",
+    "name": "identifier",
     "nullable": false,
     "type": "Integer"
    },
@@ -1220,7 +1220,7 @@
   "reason": "Same as l_window_one_table with A_EXTRA first by name among published tables: the same reads and joins.",
   "columns": [
    {
-    "name": "id",
+    "name": "identifier",
     "nullable": false,
     "type": "Integer"
    },
@@ -1271,7 +1271,7 @@
   "reason": "lag of amount by buyer ordered by id: only deal 4 has a previous deal of buyer 1 (10); deal 3 has no buyer.",
   "columns": [
    {
-    "name": "id",
+    "name": "identifier",
     "nullable": false,
     "type": "Integer"
    },
@@ -1322,7 +1322,7 @@
   "reason": "paid is read in the filter predicate and note in a column: C_BOTH stores both and enumerates alone (one read) while A_PAID + B_NOTES would cost two; paid deals 1 (a) and 4 (null).",
   "columns": [
    {
-    "name": "id",
+    "name": "identifier",
     "nullable": false,
     "type": "Integer"
    },
@@ -1360,7 +1360,7 @@
   "reason": "A_OPT (optional, first by name) stores note, all the query reads, but lists no facts: DEALS enumerates, A_OPT joins on the left.",
   "columns": [
    {
-    "name": "id",
+    "name": "identifier",
     "nullable": false,
     "type": "Integer"
    },
@@ -1411,7 +1411,7 @@
   "reason": "The part A_NOTES (note is not nil, first by name) stores note but enumerates only its part: DEALS enumerates, A_NOTES joins on the left; deals 2 and 4 have a null note.",
   "columns": [
    {
-    "name": "id",
+    "name": "identifier",
     "nullable": false,
     "type": "Integer"
    },
@@ -1462,7 +1462,7 @@
   "reason": "note only in the optional OPT, which has no row for deals 2 and 4: DEALS enumerates, OPT joins on the left and every deal stays.",
   "columns": [
    {
-    "name": "id",
+    "name": "identifier",
     "nullable": false,
     "type": "Integer"
    },
@@ -1513,7 +1513,7 @@
   "reason": "Big is stored in BIG_A (amount) and BIG_B (amount, note) over tables with rows outside Big, dropped by the condition derived from the stored amount: BIG_B alone covers note; deals 3, 4, 5.",
   "columns": [
    {
-    "name": "id",
+    "name": "identifier",
     "nullable": false,
     "type": "Integer"
    },
@@ -1555,7 +1555,7 @@
   "reason": "Big (amount > 25) has no table. Its facts come from Deal, whose demand is amount (the filter) and note; DEALS_WIDE covers both alone.",
   "columns": [
    {
-    "name": "id",
+    "name": "identifier",
     "nullable": false,
     "type": "Integer"
    },
@@ -1594,7 +1594,7 @@
   "status": "ok",
   "oracle": "manual",
   "tables": "materializations",
-  "reason": "The buyer is shown by User._value = name, stored only in USER_NAMES: the display formula is demand on User, USERS is not read; deal 3 has no buyer, buyer 3 of deal 5 has no name.",
+  "reason": "The report requests buyer.name from USER_NAMES only. Deal 3 has no buyer and buyer 3 of deal 5 has no name.",
   "columns": [
    {
     "name": "buyer",
@@ -1602,7 +1602,7 @@
     "type": "String"
    },
    {
-    "name": "id",
+    "name": "identifier",
     "nullable": false,
     "type": "Integer"
    }
@@ -1648,7 +1648,7 @@
   "reason": "B_NOTES and C_NOTES each cover note alone at equal cost: the tie goes to the first by name, B_NOTES (MZ_DEALS_X).",
   "columns": [
    {
-    "name": "id",
+    "name": "identifier",
     "nullable": false,
     "type": "Integer"
    },
@@ -1703,7 +1703,7 @@
     "type": "String"
    },
    {
-    "name": "id",
+    "name": "identifier",
     "nullable": false,
     "type": "Integer"
    }
@@ -1752,7 +1752,7 @@
   "reason": "The previous amount of the buyer (lag by buyer, by id) is stored in DEALS_WIDE: one read, no window. Buyer 1 has deals 1, 4, 6 (10, 40, 60): 4 -> 10, 6 -> 40; the others have no previous deal.",
   "columns": [
    {
-    "name": "id",
+    "name": "identifier",
     "nullable": false,
     "type": "Integer"
    },
@@ -1806,7 +1806,7 @@
   "reason": "The previous amount among paid deals is another cell: its window is built over DEALS (paid deals 1, 3, 5, 6; buyer 1: 1, 6 -> 6 reads 10; unpaid deals are outside it), the stored previous amount is read from DEALS_WIDE. The window partitioned by a reference reads users for its carrier, as every window by buyer does (l_window_one_table).",
   "columns": [
    {
-    "name": "id",
+    "name": "identifier",
     "nullable": false,
     "type": "Integer"
    },
@@ -1873,7 +1873,7 @@
   "reason": "total = amount * qty is a pure scalar formula stored in DEALS_WIDE; DEALS stores its inputs. Both sets cost one read and DEALS is first by name: total is computed from DEALS.",
   "columns": [
    {
-    "name": "id",
+    "name": "identifier",
     "nullable": false,
     "type": "Integer"
    },
@@ -1927,7 +1927,7 @@
   "reason": "paid is stored only in DEALS: DEALS alone, total computed from amount and qty.",
   "columns": [
    {
-    "name": "id",
+    "name": "identifier",
     "nullable": false,
     "type": "Integer"
    },
@@ -1997,7 +1997,7 @@
     "type": "String"
    },
    {
-    "name": "id",
+    "name": "identifier",
     "nullable": false,
     "type": "Integer"
    },
@@ -2057,7 +2057,7 @@
   "reason": "amount and qty are stored nowhere and the view promises only id: total is read from DEALS_WIDE.",
   "columns": [
    {
-    "name": "id",
+    "name": "identifier",
     "nullable": false,
     "type": "Integer"
    },
@@ -2116,7 +2116,7 @@
     "type": "String"
    },
    {
-    "name": "id",
+    "name": "identifier",
     "nullable": false,
     "type": "Integer"
    }
@@ -2166,7 +2166,7 @@
   "reason": "User.lifetime (sum of amounts by buyer) is stored in USERS: read on the buyer the reference finds, no grouping. Buyer 1: 10 + 40 + 60; deal 3 has no buyer.",
   "columns": [
    {
-    "name": "id",
+    "name": "identifier",
     "nullable": false,
     "type": "Integer"
    },
@@ -2221,7 +2221,7 @@
   "reason": "The stored aggregate on the users' own rows: one read of USERS, no grouping; user 4 has no deals.",
   "columns": [
    {
-    "name": "id",
+    "name": "identifier",
     "nullable": false,
     "type": "Integer"
    },
@@ -2267,7 +2267,7 @@
   "reason": "A stored window inside a measure: the stage reads PREV and the buyer from DEALS_WIDE, no window. User 1: previous amounts null, 10, 40 -> 50; users 2 and 3 have only nulls, user 4 no deals.",
   "columns": [
    {
-    "name": "id",
+    "name": "identifier",
     "nullable": false,
     "type": "Integer"
    },
@@ -2320,7 +2320,7 @@
    },
    {
     "name": "total",
-    "nullable": true,
+    "nullable": false,
     "type": "Number"
    }
   ],
@@ -2352,7 +2352,7 @@
   "reason": "The stored country in a filter: deals 1, 4, 6 of buyer 1 from ru; DEALS_WIDE alone.",
   "columns": [
    {
-    "name": "id",
+    "name": "identifier",
     "nullable": false,
     "type": "Integer"
    }
@@ -2386,7 +2386,7 @@
   "reason": "The stored previous amount as the operand of another lag: one window over DEALS_WIDE. Buyer 1: deals 1, 4, 6 with previous amounts null, 10, 40 -> deal 6 reads 10. The window partitioned by the buyer reads users for its carrier (l_window_one_table).",
   "columns": [
    {
-    "name": "id",
+    "name": "identifier",
     "nullable": false,
     "type": "Integer"
    },
@@ -2438,7 +2438,7 @@
   "status": "ok",
   "oracle": "manual",
   "tables": "materializations",
-  "reason": "User._value is the manager's country, stored in USERS: the buyer is shown with one read of users and no second one for the manager. Buyers 1 and 2 have manager 3 (us), buyer 3 none, deal 3 no buyer.",
+  "reason": "The report reads buyer.manager.country from USERS in a single scan. Buyers 1 and 2 have manager 3 (us), buyer 3 none, deal 3 no buyer.",
   "columns": [
    {
     "name": "buyer",
@@ -2446,7 +2446,7 @@
     "type": "String"
    },
    {
-    "name": "id",
+    "name": "identifier",
     "nullable": false,
     "type": "Integer"
    }
@@ -2501,7 +2501,7 @@
     "type": "String"
    },
    {
-    "name": "id",
+    "name": "identifier",
     "nullable": false,
     "type": "Integer"
    },
@@ -2567,7 +2567,7 @@
     "type": "String"
    },
    {
-    "name": "id",
+    "name": "identifier",
     "nullable": false,
     "type": "Integer"
    }
@@ -2617,7 +2617,7 @@
   "reason": "Deal.buyer.manager is stored by its key in DEALS_WIDE (rule 4): decoded there, its country read through the users' record; DEALS is not read. Buyers 1 and 2 have manager 3 (us), buyer 3 none.",
   "columns": [
    {
-    "name": "id",
+    "name": "identifier",
     "nullable": false,
     "type": "Integer"
    },
@@ -2677,7 +2677,7 @@
     "type": "String"
    },
    {
-    "name": "id",
+    "name": "identifier",
     "nullable": false,
     "type": "Integer"
    }
@@ -2731,7 +2731,7 @@
     "type": "String"
    },
    {
-    "name": "id",
+    "name": "identifier",
     "nullable": false,
     "type": "Integer"
    },
@@ -2791,7 +2791,7 @@
   "reason": "USERS stores lifetime and score10 = id * 10 for every user. total and score publish the same bodies on Bot (users 2 and 4): other cells, null outside Bot. total is grouped (user 4 has no deals); score reads SCORE10 where the user is a bot.",
   "columns": [
    {
-    "name": "id",
+    "name": "identifier",
     "nullable": false,
     "type": "Integer"
    },
@@ -2865,7 +2865,7 @@
   "reason": "BOT_TOTAL stores the publication on Bot (null for users 1 and 3): it serves total, never lifetime, which is grouped.",
   "columns": [
    {
-    "name": "id",
+    "name": "identifier",
     "nullable": false,
     "type": "Integer"
    },
@@ -2921,7 +2921,7 @@
   "reason": "The stored lifetime is read from USERS; the same aggregate read directly on users 1 and 2 restricts its stage to them and is computed: both give 110 and 20.",
   "columns": [
    {
-    "name": "id",
+    "name": "identifier",
     "nullable": false,
     "type": "Integer"
    },
@@ -2967,7 +2967,7 @@
   "reason": "The stored lifetime on the users' own rows and on their managers found by the reference: no grouping. Users 1 and 2 have manager 3 (50), user 4 manager 1 (110).",
   "columns": [
    {
-    "name": "id",
+    "name": "identifier",
     "nullable": false,
     "type": "Integer"
    },
@@ -3284,7 +3284,7 @@
     "type": "Integer"
    },
    {
-    "name": "id",
+    "name": "identifier",
     "nullable": false,
     "type": "Integer"
    }
@@ -3915,7 +3915,7 @@
     "type": "Integer"
    },
    {
-    "name": "id",
+    "name": "identifier",
     "nullable": false,
     "type": "Integer"
    }
@@ -5146,7 +5146,7 @@
     "type": "Integer"
    },
    {
-    "name": "id",
+    "name": "identifier",
     "nullable": false,
     "type": "Integer"
    }
@@ -5582,7 +5582,7 @@
     "type": "Integer"
    },
    {
-    "name": "id",
+    "name": "identifier",
     "nullable": false,
     "type": "Integer"
    }
@@ -5620,7 +5620,7 @@
     "type": "Integer"
    },
    {
-    "name": "id",
+    "name": "identifier",
     "nullable": false,
     "type": "Integer"
    }
@@ -5658,7 +5658,7 @@
     "type": "Integer"
    },
    {
-    "name": "id",
+    "name": "identifier",
     "nullable": false,
     "type": "Integer"
    }
@@ -5696,7 +5696,7 @@
     "type": "String"
    },
    {
-    "name": "id",
+    "name": "identifier",
     "nullable": false,
     "type": "Integer"
    },
@@ -5766,7 +5766,7 @@
     "type": "Number"
    },
    {
-    "name": "id",
+    "name": "identifier",
     "nullable": false,
     "type": "Integer"
    }
@@ -5831,7 +5831,7 @@
     "type": "Number"
    },
    {
-    "name": "id",
+    "name": "identifier",
     "nullable": false,
     "type": "Integer"
    }
@@ -5891,7 +5891,7 @@
     "type": "Integer"
    },
    {
-    "name": "id",
+    "name": "identifier",
     "nullable": false,
     "type": "Integer"
    },
@@ -5903,27 +5903,27 @@
   ],
   "rows": [
    {
-    "id": 1,
+    "identifier": 1,
     "revenue": 30,
     "deals": 2
    },
    {
-    "id": 2,
+    "identifier": 2,
     "revenue": 30,
     "deals": 1
    },
    {
-    "id": 3,
+    "identifier": 3,
     "revenue": 50,
     "deals": 1
    },
    {
-    "id": 4,
+    "identifier": 4,
     "revenue": null,
     "deals": null
    },
    {
-    "id": 5,
+    "identifier": 5,
     "revenue": null,
     "deals": 1
    }
@@ -5945,7 +5945,7 @@
   "reason": "max is stored nowhere: the stage (sum and max) is grouped over deals, DAILY not read. Max: (d1,ru) 20, (d1,us) 30, (d2,null) 50, (d9,ru) null, (d2,us) null.",
   "columns": [
    {
-    "name": "id",
+    "name": "identifier",
     "nullable": false,
     "type": "Integer"
    },
@@ -5962,27 +5962,27 @@
   ],
   "rows": [
    {
-    "id": 1,
+    "identifier": 1,
     "revenue": 30,
     "top": 20
    },
    {
-    "id": 2,
+    "identifier": 2,
     "revenue": 30,
     "top": 30
    },
    {
-    "id": 3,
+    "identifier": 3,
     "revenue": 50,
     "top": 50
    },
    {
-    "id": 4,
+    "identifier": 4,
     "revenue": null,
     "top": null
    },
    {
-    "id": 5,
+    "identifier": 5,
     "revenue": null,
     "top": null
    }
@@ -6004,7 +6004,7 @@
   "reason": "The sum over paid deals is another stage: grouped over deals. Paid: 1 (d1,ru,10), 3 (d1,us,30), 4 (d2,ru,40), 6 (d2,us,null).",
   "columns": [
    {
-    "name": "id",
+    "name": "identifier",
     "nullable": false,
     "type": "Integer"
    },
@@ -6016,23 +6016,23 @@
   ],
   "rows": [
    {
-    "id": 1,
+    "identifier": 1,
     "paid": 10
    },
    {
-    "id": 2,
+    "identifier": 2,
     "paid": 30
    },
    {
-    "id": 3,
+    "identifier": 3,
     "paid": null
    },
    {
-    "id": 4,
+    "identifier": 4,
     "paid": null
    },
    {
-    "id": 5,
+    "identifier": 5,
     "paid": null
    }
   ],
@@ -6063,34 +6063,34 @@
     "type": "Number"
    },
    {
-    "name": "id",
+    "name": "identifier",
     "nullable": false,
     "type": "Integer"
    }
   ],
   "rows": [
    {
-    "id": 1,
+    "identifier": 1,
     "by_country": 70,
     "by_day": 60
    },
    {
-    "id": 2,
+    "identifier": 2,
     "by_country": 100,
     "by_day": 60
    },
    {
-    "id": 3,
+    "identifier": 3,
     "by_country": null,
     "by_day": 90
    },
    {
-    "id": 4,
+    "identifier": 4,
     "by_country": 70,
     "by_day": null
    },
    {
-    "id": 5,
+    "identifier": 5,
     "by_country": 100,
     "by_day": 90
    }
@@ -6112,7 +6112,7 @@
   "reason": "User.revenue (sum by buyer) read on users from BUYERS, the table of the buyers' image; no grouping. User 1: 10+20+70; user 2: 30+40; user 3's only amount is null; user 4 has no deals and no row: null, and stays a row.",
   "columns": [
    {
-    "name": "id",
+    "name": "identifier",
     "nullable": false,
     "type": "Integer"
    },
@@ -6124,19 +6124,19 @@
   ],
   "rows": [
    {
-    "id": 1,
+    "identifier": 1,
     "revenue": 100
    },
    {
-    "id": 2,
+    "identifier": 2,
     "revenue": 70
    },
    {
-    "id": 3,
+    "identifier": 3,
     "revenue": null
    },
    {
-    "id": 4,
+    "identifier": 4,
     "revenue": null
    }
   ],
@@ -6167,7 +6167,7 @@
     "type": "Integer"
    },
    {
-    "name": "id",
+    "name": "identifier",
     "nullable": false,
     "type": "Integer"
    },
@@ -6184,35 +6184,35 @@
   ],
   "rows": [
    {
-    "id": 1,
+    "identifier": 1,
     "n_amount": 2,
     "avg_amount": 15,
     "min_amount": 10,
     "buyers": 1
    },
    {
-    "id": 2,
+    "identifier": 2,
     "n_amount": 1,
     "avg_amount": 30,
     "min_amount": 30,
     "buyers": 1
    },
    {
-    "id": 3,
+    "identifier": 3,
     "n_amount": 1,
     "avg_amount": 50,
     "min_amount": 50,
     "buyers": null
    },
    {
-    "id": 4,
+    "identifier": 4,
     "n_amount": null,
     "avg_amount": null,
     "min_amount": null,
     "buyers": null
    },
    {
-    "id": 5,
+    "identifier": 5,
     "n_amount": null,
     "avg_amount": null,
     "min_amount": null,
@@ -6241,7 +6241,7 @@
     "type": "Integer"
    },
    {
-    "name": "id",
+    "name": "identifier",
     "nullable": false,
     "type": "Integer"
    },
@@ -6253,27 +6253,27 @@
   ],
   "rows": [
    {
-    "id": 1,
+    "identifier": 1,
     "deals": 2,
     "n_amount": 2
    },
    {
-    "id": 2,
+    "identifier": 2,
     "deals": 1,
     "n_amount": 1
    },
    {
-    "id": 3,
+    "identifier": 3,
     "deals": 1,
     "n_amount": 1
    },
    {
-    "id": 4,
+    "identifier": 4,
     "deals": null,
     "n_amount": null
    },
    {
-    "id": 5,
+    "identifier": 5,
     "deals": 1,
     "n_amount": null
    }
@@ -6295,7 +6295,7 @@
   "reason": "DAILY stores the count of deals, not the count of amounts: grouped.",
   "columns": [
    {
-    "name": "id",
+    "name": "identifier",
     "nullable": false,
     "type": "Integer"
    },
@@ -6307,23 +6307,23 @@
   ],
   "rows": [
    {
-    "id": 1,
+    "identifier": 1,
     "n_amount": 2
    },
    {
-    "id": 2,
+    "identifier": 2,
     "n_amount": 1
    },
    {
-    "id": 3,
+    "identifier": 3,
     "n_amount": 1
    },
    {
-    "id": 4,
+    "identifier": 4,
     "n_amount": null
    },
    {
-    "id": 5,
+    "identifier": 5,
     "n_amount": null
    }
   ],
@@ -6349,42 +6349,42 @@
     "type": "Number"
    },
    {
-    "name": "id",
+    "name": "identifier",
     "nullable": false,
     "type": "Integer"
    }
   ],
   "rows": [
    {
-    "id": 1,
+    "identifier": 1,
     "daily": 30
    },
    {
-    "id": 2,
+    "identifier": 2,
     "daily": 30
    },
    {
-    "id": 3,
+    "identifier": 3,
     "daily": 30
    },
    {
-    "id": 4,
+    "identifier": 4,
     "daily": 40
    },
    {
-    "id": 5,
+    "identifier": 5,
     "daily": 50
    },
    {
-    "id": 6,
+    "identifier": 6,
     "daily": null
    },
    {
-    "id": 7,
+    "identifier": 7,
     "daily": 70
    },
    {
-    "id": 8,
+    "identifier": 8,
     "daily": null
    }
   ],
@@ -6410,26 +6410,26 @@
     "type": "Number"
    },
    {
-    "name": "id",
+    "name": "identifier",
     "nullable": false,
     "type": "Integer"
    }
   ],
   "rows": [
    {
-    "id": 1,
+    "identifier": 1,
     "best": 70
    },
    {
-    "id": 2,
+    "identifier": 2,
     "best": 40
    },
    {
-    "id": 3,
+    "identifier": 3,
     "best": null
    },
    {
-    "id": 4,
+    "identifier": 4,
     "best": null
    }
   ],
@@ -6451,20 +6451,20 @@
   "reason": "Deals whose daily sum exceeds 35, read from DAILY: 4 (40), 5 (50), 7 (70).",
   "columns": [
    {
-    "name": "id",
+    "name": "identifier",
     "nullable": false,
     "type": "Integer"
    }
   ],
   "rows": [
    {
-    "id": 4
+    "identifier": 4
    },
    {
-    "id": 5
+    "identifier": 5
    },
    {
-    "id": 7
+    "identifier": 7
    }
   ],
   "metrics": {
@@ -6484,7 +6484,7 @@
   "reason": "The daily sum read from DAILY as the operand of lag by buyer ordered by id. Buyer 1: 1 (30), 2 (30), 7 (70); buyer 2: 3 (30), 4 (40); buyer 3: 6; deals 5 and 8 have no buyer. The window partitioned by a reference reads users for its carrier (M6, as s_g4).",
   "columns": [
    {
-    "name": "id",
+    "name": "identifier",
     "nullable": false,
     "type": "Integer"
    },
@@ -6496,35 +6496,35 @@
   ],
   "rows": [
    {
-    "id": 1,
+    "identifier": 1,
     "previous": null
    },
    {
-    "id": 2,
+    "identifier": 2,
     "previous": 30
    },
    {
-    "id": 3,
+    "identifier": 3,
     "previous": null
    },
    {
-    "id": 4,
+    "identifier": 4,
     "previous": 30
    },
    {
-    "id": 5,
+    "identifier": 5,
     "previous": null
    },
    {
-    "id": 6,
+    "identifier": 6,
     "previous": null
    },
    {
-    "id": 7,
+    "identifier": 7,
     "previous": 30
    },
    {
-    "id": 8,
+    "identifier": 8,
     "previous": null
    }
   ],
@@ -6544,7 +6544,7 @@
   "status": "ok",
   "oracle": "manual",
   "tables": "materializations_m3",
-  "reason": "A buyer is shown by _value, the sum of their deals, read from BUYERS by the buyer: no grouping. Buyer 1: 100, buyer 2: 70, buyer 3 null (no amount); deals 5 and 8 have no buyer. Users are read to find the buyer by its key (rule 4), as in s_g5.",
+  "reason": "The report requests the sum of deals stored in BUYERS, without grouping. The sums are 100, 70 and null for buyers 1, 2 and 3. Deals 5 and 8 have no buyer. Users are read to find the buyer by its key (rule 4), as in s_g5.",
   "columns": [
    {
     "name": "buyer",
@@ -6552,42 +6552,42 @@
     "type": "Number"
    },
    {
-    "name": "id",
+    "name": "identifier",
     "nullable": false,
     "type": "Integer"
    }
   ],
   "rows": [
    {
-    "id": 1,
+    "identifier": 1,
     "buyer": 100
    },
    {
-    "id": 2,
+    "identifier": 2,
     "buyer": 100
    },
    {
-    "id": 3,
+    "identifier": 3,
     "buyer": 70
    },
    {
-    "id": 4,
+    "identifier": 4,
     "buyer": 70
    },
    {
-    "id": 5,
+    "identifier": 5,
     "buyer": null
    },
    {
-    "id": 6,
+    "identifier": 6,
     "buyer": null
    },
    {
-    "id": 7,
+    "identifier": 7,
     "buyer": 100
    },
    {
-    "id": 8,
+    "identifier": 8,
     "buyer": null
    }
   ],
@@ -6614,30 +6614,30 @@
     "type": "Number"
    },
    {
-    "name": "id",
+    "name": "identifier",
     "nullable": false,
     "type": "Integer"
    }
   ],
   "rows": [
    {
-    "id": 1,
+    "identifier": 1,
     "by_day": 60
    },
    {
-    "id": 2,
+    "identifier": 2,
     "by_day": 60
    },
    {
-    "id": 3,
+    "identifier": 3,
     "by_day": 90
    },
    {
-    "id": 4,
+    "identifier": 4,
     "by_day": null
    },
    {
-    "id": 5,
+    "identifier": 5,
     "by_day": 90
    }
   ],
@@ -6663,7 +6663,7 @@
     "type": "Integer"
    },
    {
-    "name": "id",
+    "name": "identifier",
     "nullable": false,
     "type": "Integer"
    },
@@ -6675,42 +6675,42 @@
   ],
   "rows": [
    {
-    "id": 1,
+    "identifier": 1,
     "same_revenue": null,
     "by_revenue": null
    },
    {
-    "id": 2,
+    "identifier": 2,
     "same_revenue": 1,
     "by_revenue": 1
    },
    {
-    "id": 3,
+    "identifier": 3,
     "same_revenue": 2,
     "by_revenue": null
    },
    {
-    "id": 4,
+    "identifier": 4,
     "same_revenue": null,
     "by_revenue": 3
    },
    {
-    "id": 5,
+    "identifier": 5,
     "same_revenue": null,
     "by_revenue": null
    },
    {
-    "id": 6,
+    "identifier": 6,
     "same_revenue": null,
     "by_revenue": null
    },
    {
-    "id": 7,
+    "identifier": 7,
     "same_revenue": null,
     "by_revenue": 2
    },
    {
-    "id": 8,
+    "identifier": 8,
     "same_revenue": null,
     "by_revenue": null
    }
@@ -6739,7 +6739,7 @@
     "type": "String"
    },
    {
-    "name": "id",
+    "name": "identifier",
     "nullable": false,
     "type": "Integer"
    },
@@ -6751,22 +6751,22 @@
   ],
   "rows": [
    {
-    "id": 10,
+    "identifier": 10,
     "buyer_name": null,
     "seller_name": "Bob"
    },
    {
-    "id": 11,
+    "identifier": 11,
     "buyer_name": "Bob",
     "seller_name": "Eve"
    },
    {
-    "id": 12,
+    "identifier": 12,
     "buyer_name": "Eve",
     "seller_name": null
    },
    {
-    "id": 13,
+    "identifier": 13,
     "buyer_name": null,
     "seller_name": "Bob"
    }
@@ -6793,7 +6793,7 @@
     "type": "Integer"
    },
    {
-    "name": "id",
+    "name": "identifier",
     "nullable": false,
     "type": "Integer"
    },
@@ -6805,12 +6805,12 @@
   ],
   "rows": [
    {
-    "id": 3,
+    "identifier": 3,
     "revenue": 50,
     "deals": 1
    },
    {
-    "id": 5,
+    "identifier": 5,
     "revenue": null,
     "deals": 1
    }
@@ -6832,7 +6832,7 @@
   "reason": "Sum in DAILY, count of amounts in STATS: both tables of the image joined by its identity, (d2,null) included.",
   "columns": [
    {
-    "name": "id",
+    "name": "identifier",
     "nullable": false,
     "type": "Integer"
    },
@@ -6849,27 +6849,27 @@
   ],
   "rows": [
    {
-    "id": 1,
+    "identifier": 1,
     "revenue": 30,
     "n_amount": 2
    },
    {
-    "id": 2,
+    "identifier": 2,
     "revenue": 30,
     "n_amount": 1
    },
    {
-    "id": 3,
+    "identifier": 3,
     "revenue": 50,
     "n_amount": 1
    },
    {
-    "id": 4,
+    "identifier": 4,
     "revenue": null,
     "n_amount": null
    },
    {
-    "id": 5,
+    "identifier": 5,
     "revenue": null,
     "n_amount": null
    }
@@ -6892,7 +6892,7 @@
   "reason": "The sum is stored in DAILY and DAILY_B (and STATS stores other measures): one read, DAILY first by name.",
   "columns": [
    {
-    "name": "id",
+    "name": "identifier",
     "nullable": false,
     "type": "Integer"
    },
@@ -6904,23 +6904,23 @@
   ],
   "rows": [
    {
-    "id": 1,
+    "identifier": 1,
     "revenue": 30
    },
    {
-    "id": 2,
+    "identifier": 2,
     "revenue": 30
    },
    {
-    "id": 3,
+    "identifier": 3,
     "revenue": 50
    },
    {
-    "id": 4,
+    "identifier": 4,
     "revenue": null
    },
    {
-    "id": 5,
+    "identifier": 5,
     "revenue": null
    }
   ],
@@ -6951,49 +6951,49 @@
     "type": "Number"
    },
    {
-    "name": "id",
+    "name": "identifier",
     "nullable": false,
     "type": "Integer"
    }
   ],
   "rows": [
    {
-    "id": 1,
+    "identifier": 1,
     "country_revenue": 70,
     "country_top": 40
    },
    {
-    "id": 2,
+    "identifier": 2,
     "country_revenue": 70,
     "country_top": 40
    },
    {
-    "id": 3,
+    "identifier": 3,
     "country_revenue": 100,
     "country_top": 70
    },
    {
-    "id": 4,
+    "identifier": 4,
     "country_revenue": 70,
     "country_top": 40
    },
    {
-    "id": 5,
+    "identifier": 5,
     "country_revenue": null,
     "country_top": null
    },
    {
-    "id": 6,
+    "identifier": 6,
     "country_revenue": 100,
     "country_top": 70
    },
    {
-    "id": 7,
+    "identifier": 7,
     "country_revenue": 100,
     "country_top": 70
    },
    {
-    "id": 8,
+    "identifier": 8,
     "country_revenue": null,
     "country_top": null
    }
@@ -7021,42 +7021,42 @@
     "type": "Number"
    },
    {
-    "name": "id",
+    "name": "identifier",
     "nullable": false,
     "type": "Integer"
    }
   ],
   "rows": [
    {
-    "id": 1,
+    "identifier": 1,
     "country_revenue": 70
    },
    {
-    "id": 2,
+    "identifier": 2,
     "country_revenue": 70
    },
    {
-    "id": 3,
+    "identifier": 3,
     "country_revenue": 100
    },
    {
-    "id": 4,
+    "identifier": 4,
     "country_revenue": 70
    },
    {
-    "id": 5,
+    "identifier": 5,
     "country_revenue": null
    },
    {
-    "id": 6,
+    "identifier": 6,
     "country_revenue": 100
    },
    {
-    "id": 7,
+    "identifier": 7,
     "country_revenue": 100
    },
    {
-    "id": 8,
+    "identifier": 8,
     "country_revenue": null
    }
   ],
@@ -7082,26 +7082,26 @@
     "type": "Number"
    },
    {
-    "name": "id",
+    "name": "identifier",
     "nullable": false,
     "type": "Integer"
    }
   ],
   "rows": [
    {
-    "id": 1,
+    "identifier": 1,
     "all": 220
    },
    {
-    "id": 2,
+    "identifier": 2,
     "all": 220
    },
    {
-    "id": 3,
+    "identifier": 3,
     "all": 220
    },
    {
-    "id": 4,
+    "identifier": 4,
     "all": 220
    }
   ],
@@ -7127,26 +7127,26 @@
     "type": "Number"
    },
    {
-    "name": "id",
+    "name": "identifier",
     "nullable": false,
     "type": "Integer"
    }
   ],
   "rows": [
    {
-    "id": 1,
+    "identifier": 1,
     "all": null
    },
    {
-    "id": 2,
+    "identifier": 2,
     "all": null
    },
    {
-    "id": 3,
+    "identifier": 3,
     "all": null
    },
    {
-    "id": 4,
+    "identifier": 4,
     "all": null
    }
   ],
@@ -7240,7 +7240,7 @@
     "type": "Integer"
    },
    {
-    "name": "id",
+    "name": "identifier",
     "nullable": false,
     "type": "Integer"
    },
@@ -7252,27 +7252,27 @@
   ],
   "rows": [
    {
-    "id": 1,
+    "identifier": 1,
     "revenue": 30,
     "days": 7
    },
    {
-    "id": 2,
+    "identifier": 2,
     "revenue": 30,
     "days": 7
    },
    {
-    "id": 3,
+    "identifier": 3,
     "revenue": 50,
     "days": 7
    },
    {
-    "id": 4,
+    "identifier": 4,
     "revenue": null,
     "days": 7
    },
    {
-    "id": 5,
+    "identifier": 5,
     "revenue": null,
     "days": 7
    }
@@ -7299,42 +7299,42 @@
     "type": "Number"
    },
    {
-    "name": "id",
+    "name": "identifier",
     "nullable": false,
     "type": "Integer"
    }
   ],
   "rows": [
    {
-    "id": 1,
+    "identifier": 1,
     "daily": 30
    },
    {
-    "id": 2,
+    "identifier": 2,
     "daily": 30
    },
    {
-    "id": 3,
+    "identifier": 3,
     "daily": 30
    },
    {
-    "id": 4,
+    "identifier": 4,
     "daily": 40
    },
    {
-    "id": 5,
+    "identifier": 5,
     "daily": 50
    },
    {
-    "id": 6,
+    "identifier": 6,
     "daily": null
    },
    {
-    "id": 7,
+    "identifier": 7,
     "daily": 70
    },
    {
-    "id": 8,
+    "identifier": 8,
     "daily": null
    }
   ],
@@ -7360,7 +7360,7 @@
     "type": "Number"
    },
    {
-    "name": "id",
+    "name": "identifier",
     "nullable": false,
     "type": "Integer"
    },
@@ -7372,42 +7372,42 @@
   ],
   "rows": [
    {
-    "id": 1,
+    "identifier": 1,
     "a_sum": 30,
     "z_max": 20
    },
    {
-    "id": 2,
+    "identifier": 2,
     "a_sum": 30,
     "z_max": 20
    },
    {
-    "id": 3,
+    "identifier": 3,
     "a_sum": 30,
     "z_max": 30
    },
    {
-    "id": 4,
+    "identifier": 4,
     "a_sum": 40,
     "z_max": 40
    },
    {
-    "id": 5,
+    "identifier": 5,
     "a_sum": 50,
     "z_max": 50
    },
    {
-    "id": 6,
+    "identifier": 6,
     "a_sum": null,
     "z_max": null
    },
    {
-    "id": 7,
+    "identifier": 7,
     "a_sum": 70,
     "z_max": 70
    },
    {
-    "id": 8,
+    "identifier": 8,
     "a_sum": null,
     "z_max": null
    }
@@ -7476,7 +7476,7 @@
   "reason": "Person.name read on the Member an order's buyer finds (Person has no table): MEMBERS, the record of the stored subset, promises it. Buyer a is no member; order 13 has no buyer.",
   "columns": [
    {
-    "name": "id",
+    "name": "identifier",
     "nullable": false,
     "type": "Integer"
    },
@@ -7488,19 +7488,19 @@
   ],
   "rows": [
    {
-    "id": 10,
+    "identifier": 10,
     "name": null
    },
    {
-    "id": 11,
+    "identifier": 11,
     "name": "Bob"
    },
    {
-    "id": 12,
+    "identifier": 12,
     "name": "Eve"
    },
    {
-    "id": 13,
+    "identifier": 13,
     "name": null
    }
   ],
@@ -7646,7 +7646,7 @@
     "type": "Integer"
    },
    {
-    "name": "id",
+    "name": "identifier",
     "nullable": false,
     "type": "Integer"
    }
@@ -7662,7 +7662,7 @@
   },
   "rows": [
    {
-    "id": 1,
+    "identifier": 1,
     "c001": 2,
     "c002": 2,
     "c003": 2,
@@ -7690,7 +7690,7 @@
     "c025": 2
    },
    {
-    "id": 2,
+    "identifier": 2,
     "c001": 2,
     "c002": 2,
     "c003": 2,
@@ -7718,7 +7718,7 @@
     "c025": 2
    },
    {
-    "id": 3,
+    "identifier": 3,
     "c001": 1,
     "c002": 1,
     "c003": 1,
@@ -7746,7 +7746,7 @@
     "c025": 1
    },
    {
-    "id": 4,
+    "identifier": 4,
     "c001": 1,
     "c002": 1,
     "c003": 1,
@@ -8032,7 +8032,7 @@
     "type": "Integer"
    },
    {
-    "name": "id",
+    "name": "identifier",
     "nullable": false,
     "type": "Integer"
    }
@@ -8048,7 +8048,7 @@
   },
   "rows": [
    {
-    "id": 1,
+    "identifier": 1,
     "c001": 2,
     "c002": 2,
     "c003": 2,
@@ -8101,7 +8101,7 @@
     "c050": 2
    },
    {
-    "id": 2,
+    "identifier": 2,
     "c001": 2,
     "c002": 2,
     "c003": 2,
@@ -8154,7 +8154,7 @@
     "c050": 2
    },
    {
-    "id": 3,
+    "identifier": 3,
     "c001": 1,
     "c002": 1,
     "c003": 1,
@@ -8207,7 +8207,7 @@
     "c050": 1
    },
    {
-    "id": 4,
+    "identifier": 4,
     "c001": 1,
     "c002": 1,
     "c003": 1,
@@ -8768,7 +8768,7 @@
     "type": "Integer"
    },
    {
-    "name": "id",
+    "name": "identifier",
     "nullable": false,
     "type": "Integer"
    }

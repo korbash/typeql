@@ -7,6 +7,6 @@ local buy, sale = combinations.buy, combinations.sale
 local candidates = combinations:filter(buy.source:eq(sale.source)
   :and_(buy.instance:eq(sale.instance))
   :and_(buy.at:lt(sale.at)))
-candidates.buy_id = candidates.buy.id
-candidates.sale_id = candidates.sale.id
+candidates.buy_id = candidates.buy.id.key[1]
+candidates.sale_id = candidates.sale.id.key[1]
 return candidates

@@ -65,7 +65,7 @@ describe('Namespaces',function()
   end)
   it('publishes compound-domain metrics independently of a row owner',function()
     local ns=tq.namespace('NamespaceCompound')
-    ns.Items=tq.dimension();ns.Archive=tq.dimension();ns.Other=tq.dimension()
+    ns.Items=tq.dimension{key = tq.Integer};ns.Archive=tq.dimension{key = tq.Integer};ns.Other=tq.dimension{key = tq.Integer}
     ns.Domain=ns.Items | ns.Archive
     ns.Domain:with_namespace(ns).amount=7
     expect.truthy(symbolic.is_expr(ns.Items.compound_amount))
@@ -93,7 +93,7 @@ describe('Namespaces',function()
     expect.raises_exact('duplicate export NamespaceReplacement.Action',function() ns.Action=function() return false end end)
     expect.truthy(rawequal(ns.Action,action))
     -- A named base declaration admits one exact publication.
-    ns.Row=tq.dimension()
+    ns.Row=tq.dimension{key = tq.Integer}
     local Row=ns.Row:with_namespace(ns)
     Row:declare('amount',tq.Number)
     local amount=Row.amount
@@ -102,7 +102,7 @@ describe('Namespaces',function()
   end)
   it('refreshes file imports and receiver lookup after direct registration',function()
     local ns=tq.namespace('NamespaceLate')
-    ns.Row=tq.dimension()
+    ns.Row=tq.dimension{key = tq.Integer}
     local Row=tq.namespace('NamespaceLate').Row
     expect.raises_exact('no metric double',function() return Row:with_namespace(ns).double end)
     expect.raises_exact('no metric late_double',function() return Row.late_double end)
@@ -114,7 +114,7 @@ describe('Namespaces',function()
     local raw=tq.namespace('NamespaceResolutionRaw')
     local core=tq.namespace('NamespaceResolutionCore')
     local report=tq.namespace('NamespaceResolutionReport')
-    raw.Row=tq.dimension()
+    raw.Row=tq.dimension{key = tq.Integer}
     local Row=raw.Row
     Row:with_namespace(raw):declare('value',tq.Number)
     Row:with_namespace(core):declare('value',tq.String)

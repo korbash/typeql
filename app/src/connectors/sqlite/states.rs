@@ -33,6 +33,7 @@ fn canonical(ty: &str, value: &str) -> bool {
     }
 }
 
+/// Keys keep the spelling of the supplier, the decoder checks only documents.
 fn validate_times(db: &Connection, d: &Definition, delivery: &str) -> Result<()> {
     use rusqlite::functions::FunctionFlags;
     let fields = d
@@ -75,7 +76,7 @@ fn validate_times(db: &Connection, d: &Definition, delivery: &str) -> Result<()>
     )
 }
 
-// Use the history's (id, revision) index for the correlated maximum.
+// Use the history's (key..., revision) index for the correlated maximum.
 // Value indexes accelerate equality probes without storing a second
 // population. A tombstone still wins over a late live row.
 fn prepare_inverse(db: &Connection, plan: &RefreshPlan, h: &HistoryContract) -> Result<()> {
@@ -98,11 +99,25 @@ fn prepare_inverse(db: &Connection, plan: &RefreshPlan, h: &HistoryContract) -> 
     }
     let latest = quote(&Stage::Latest(a).name());
     let history = table(a);
-    let id = quote(&h.key);
+    let same_key = h
+        .key
+        .iter()
+        .map(|name| {
+            let column = quote(name);
+            format!("p.{column} = r.{column}")
+        })
+        .collect::<Vec<_>>()
+        .join(" AND ");
+    // Unit has a single global maximum, including tombstones.
+    let predicate = if same_key.is_empty() {
+        String::new()
+    } else {
+        format!(" WHERE {same_key}")
+    };
     let rev = quote(&h.revision);
     db.execute_batch(&format!(
         "CREATE TEMP VIEW {latest} AS SELECT r.* FROM {history} r
-         WHERE r.{rev} = (SELECT MAX(p.{rev}) FROM {history} p WHERE p.{id} = r.{id})"
+         WHERE r.{rev} = (SELECT MAX(p.{rev}) FROM {history} p{predicate})"
     ))?;
     Ok(())
 }
@@ -114,16 +129,9 @@ pub(super) fn prepare(
     bound: &Discovery,
 ) -> Result<()> {
     let d = &plan.definition;
-    let registry = bound
-        .history
-        .as_ref()
-        .ok_or("refresh: missing state manifests")?;
     let [input] = bound.intervals.as_slice() else {
-        return Err("refresh: expected one multipart state input".into());
+        return Err("refresh: expected one state input".into());
     };
-    if input.batches.len() != registry.batches.len() {
-        return Err("refresh: missing batch summaries".into());
-    }
     prepare_inverse(db, plan, contract)?;
     let catalogue = table(&d.address.batches());
     if bound.previous.is_none() {
@@ -131,89 +139,38 @@ pub(super) fn prepare(
             "CREATE TABLE {catalogue}(
                  GENERATION TEXT NOT NULL, BATCH_ID INTEGER NOT NULL,
                  PUBLISHED_AT TEXT NOT NULL, BREAKING INTEGER NOT NULL,
-                 ROWS INTEGER NOT NULL, CONTENT_HASH TEXT NOT NULL,
+                 ROWS INTEGER NOT NULL,
                  PRIMARY KEY(GENERATION,BATCH_ID)
              ) STRICT;"
         ))?;
     }
-    for (batch, summary) in registry.batches.iter().zip(&input.batches) {
+    for batch in &input.batches {
         db.execute(
-            &format!("INSERT INTO {catalogue} VALUES(?,?,?,?,?,?)"),
+            &format!("INSERT INTO {catalogue} VALUES(?,?,?,?,?)"),
             params![
                 input.to.generation,
                 batch.batch_id,
-                instant(summary)?,
+                instant(batch)?,
                 batch.breaking,
-                summary.rows,
-                batch.content_hash()
+                batch.rows
             ],
         )?;
     }
-    stage(db, d, contract, registry, &input.to.generation)
+    Ok(())
 }
 
-pub(super) fn projection(
-    d: &Definition,
-    contract: &HistoryContract,
-    schema: &HistorySchema,
-    generation: &str,
-    batch: &str,
-    version: &str,
-    read: impl Fn(&str) -> String,
-) -> Result<String> {
-    Ok(contract.project(&d.slots, schema, generation, batch, version, read)?)
-}
-
-pub(super) fn stage(
-    db: &Connection,
-    d: &Definition,
-    contract: &HistoryContract,
-    registry: &HistoryRegistry,
-    generation: &str,
-) -> Result<()> {
-    let columns = slots(d, quote);
-    for batch in &registry.batches {
-        // Use an untyped staging table. UNION views can borrow affinity
-        // from an arbitrary arm and turn an exact integer into a REAL.
-        // Keep duplicates and every revision until the compiler checks them.
-        let delivery = quote(&Stage::Delivery(batch.batch_id).name());
-        db.execute(
-            &format!("CREATE TEMP TABLE {delivery} (_batch_id, {columns})"),
-            [],
-        )?;
-        for part in &batch.parts {
-            let schema = registry
-                .formats
-                .get(&part.schema_version)
-                .ok_or("registry: missing branch format")?;
-            d.validate_history_schema(schema, SchemaProfile::Sqlite)
-                .map_err(|why| format!("registry: {why}"))?;
-            let fields = projection(d, contract, schema, "?2", "?1", "?3", |name| {
-                format!("r.{}", quote(name))
-            })?;
-            let version = (part.version != 0).then_some(part.version);
-            let inserted = db.execute(
-                &format!(
-                    "INSERT INTO temp.{delivery}
-                     SELECT r._batch_id, {fields} FROM {} r WHERE r._batch_id=?1",
-                    table(&schema.address)
-                ),
-                params![batch.batch_id, generation, version],
-            )?;
-            if inserted as u64 != part.rows {
-                return Err("stale: state delivery size changed".into());
-            }
-        }
-        validate_times(db, d, &delivery)?;
-        let index = quote(&format!("_tq_states_{}", batch.batch_id));
-        db.execute(
-            &format!(
-                "CREATE INDEX temp.{index} ON {delivery} ({})",
-                keys(d, quote, ", ")
-            ),
-            [],
-        )?;
-    }
+/// Finish a decoded delivery before the compiler's checks read it. It keeps
+/// duplicates and every revision until those checks have passed.
+pub(super) fn delivered(db: &Connection, d: &Definition, batch: u64, delivery: &str) -> Result<()> {
+    validate_times(db, d, delivery)?;
+    let index = quote(&format!("_tq_states_{batch}"));
+    db.execute(
+        &format!(
+            "CREATE INDEX temp.{index} ON {delivery} ({})",
+            keys(d, quote, ", ")
+        ),
+        [],
+    )?;
     Ok(())
 }
 
@@ -241,14 +198,13 @@ pub(super) fn verify(db: &Connection, receipt: &RefreshReceipt) -> Result<()> {
         )?;
         let plan: RefreshPlan = serde_json::from_str(&run)?;
         let bound = plan.request.discovery.ok_or(lost)?;
-        let registry = bound.history.ok_or(lost)?;
         let [position] = r.positions.as_slice() else {
             return Err(lost.into());
         };
-        for (batch, summary) in registry.batches.iter().zip(&bound.intervals[0].batches) {
+        for batch in &bound.intervals[0].batches {
             let ok:bool=db.query_row(
-                &format!("SELECT EXISTS(SELECT 1 FROM {catalogue} WHERE GENERATION=? AND BATCH_ID=? AND PUBLISHED_AT=? AND BREAKING=? AND ROWS=? AND CONTENT_HASH=?)"),
-                params![position.generation,batch.batch_id, instant(summary)?,batch.breaking,summary.rows,batch.content_hash()],
+                &format!("SELECT EXISTS(SELECT 1 FROM {catalogue} WHERE GENERATION=? AND BATCH_ID=? AND PUBLISHED_AT=? AND BREAKING=? AND ROWS=?)"),
+                params![position.generation,batch.batch_id, instant(batch)?,batch.breaking,batch.rows],
                 |row|row.get(0))?;
             if !ok {
                 return Err(lost.into());
@@ -287,10 +243,17 @@ pub(super) fn verify(db: &Connection, receipt: &RefreshReceipt) -> Result<()> {
             })
             .collect::<Vec<_>>()
             .join(" AND ");
-        let (rows,missing):(u64,u64)=db.query_row(
-            &format!("SELECT count(*),count(*) FILTER(WHERE t.id IS NULL OR NOT ({equal}))
-            FROM {log} j LEFT JOIN {state} t ON t.id=j.key_id AND t.revision=j.key_revision AND t.{}=?",quote(&h.generation)),
-            [source], |r|Ok((r.get(0)?,r.get(1)?)))?;
+        let pair = key_match(&before, "t", "j");
+        let (rows, missing): (u64, u64) = db.query_row(
+            &format!(
+                "SELECT count(*),count(*) FILTER(WHERE t.{} IS NULL OR NOT ({equal}))
+                 FROM {log} j LEFT JOIN {state} t ON {pair} AND t.{}=?",
+                quote(&h.revision),
+                quote(&h.generation)
+            ),
+            [source],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )?;
         if missing != 0 {
             return Err(lost.into());
         }

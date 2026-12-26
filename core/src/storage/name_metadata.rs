@@ -118,7 +118,7 @@ impl DiagnosticSubject {
             Self::Site { scope, name } => Some((scope, name)),
             Self::Name(key) => key
                 .member()
-                .and_then(|(namespace, name)| Some((namespace.public()?, name))),
+                .map(|(namespace, name)| (namespace.as_str(), name)),
             Self::Unnamed | Self::ExportWait { .. } => None,
         }
     }
@@ -132,7 +132,7 @@ impl DiagnosticSubject {
             }
             _ => self.member().is_some_and(|(scope, name)| {
                 key.member().is_some_and(|(namespace, member)| {
-                    namespace.public() == Some(scope) && member == name
+                    namespace.as_str() == scope && member == name
                 })
             }),
         }
@@ -161,10 +161,6 @@ impl NameOwner {
 
     pub(crate) fn from_module(declared_by: impl Into<String>) -> Self {
         Self::new(declared_by.into(), false)
-    }
-
-    pub(crate) fn is_factory(&self) -> bool {
-        self.phase == DeclarationPhase::Factory
     }
 }
 
@@ -253,7 +249,7 @@ pub(crate) enum NameProvenance {
     MetricValidation(DeclarationLocation),
     ModuleReturn(DeclarationLocation),
     Composition,
-    DisplayValue(DeclarationLocation),
+    BaseKey(DeclarationLocation),
     PhysicalBinding {
         kind: super::bindings::BindingKind,
         definition: Option<DeclarationLocation>,
@@ -566,7 +562,7 @@ impl NameProvenance {
             | Self::Namespace(definition)
             | Self::DefaultNamespace(definition)
             | Self::Include(definition)
-            | Self::DisplayValue(definition)
+            | Self::BaseKey(definition)
             | Self::MetricValidation(definition)
             | Self::LocalValidation(definition)
             | Self::TableColumn(definition)
@@ -655,10 +651,10 @@ impl NameProvenance {
                     }
                 }
             }
-            Self::MetricValidation(location) => {
-                // A validation follows its declaration when all tokens on
+            Self::MetricValidation(location) | Self::BaseKey(location) => {
+                // Either follows its declaration when all tokens on
                 // this line moved together. Preserve the ordinary fallback
-                // if trivia split the line and no token identifies the check.
+                // if trivia split the line and no token identifies it.
                 let mut anchor = PublicationAnchor::Line;
                 publication_site(location, &mut anchor)?;
                 if anchor == PublicationAnchor::Unresolved {

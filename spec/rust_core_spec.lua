@@ -76,9 +76,9 @@ describe('Rust core boundary',function()
   end)
   it('keeps the row source and false and null in ordered symbolic cases',function()
     local ns=tq.file_namespace('case_rows')
-    ns.Row=tq.dimension()
+    ns.Row=tq.dimension{key = tq.Number}
     local Row=ns.Row:with_namespace(ns)
-    Row:declare('id',tq.Number,{inverse=true})
+    Row.identifier = Row.id.key[1]
     Row:declare('amount',tq.Number)
     require('spec.saved_support').bind(ns.Row,Row,{'id','amount'},'case_rows',{{id=1,amount=5}})
     native.construction_scope(function()
@@ -97,7 +97,7 @@ describe('Rust core boundary',function()
     local ns=tq.file_namespace('literal_union')
     local a,b,c=S.literal('a',S.String),S.literal('b',S.String),S.literal('c',S.String)
     ns.Pair=a|b
-    ns.Input=tq.dimension()
+    ns.Input=tq.dimension{key = tq.Integer}
     local Input=ns.Input:with_namespace(ns)
     Input:declare('expanded',ns.Pair|c)
     Input:declare('distinct',a|c)
@@ -106,11 +106,11 @@ describe('Rust core boundary',function()
   end)
   it('rejects removed and malformed storage declarations without aborting subsequent ones',function()
     local ns=tq.namespace('BuilderResultValidation')
-    ns.Row=tq.dimension()
+    ns.Row=tq.dimension{key = tq.Number}
     local row=ns.Row:with_namespace(ns)
-    row:declare('id',tq.Number,{inverse=true})
+    row.identifier = row.id.key[1]
     local source=tq.catalog{schema=ns.Row,rows={}}
-    source.ID=row.id
+    source.ID=row.id.key[1]
     expect.raises_exact('require_storage from expects a non-empty list of published tables',function()
       row:require_storage{from={source}}
     end)

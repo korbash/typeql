@@ -71,6 +71,11 @@ end
 function methods.current(receiver,site,_,...)
   return require('typeql.runtime.declarations').current(receiver,site,select('#',...))
 end
+---Return the keys known from this complete history and direct history references.
+---@return table
+function methods.known(receiver,site,_,...)
+  return require('typeql.runtime.declarations').known(receiver,site,select('#',...))
+end
 function methods.require_storage(receiver,site,_,...)
   return require('typeql.runtime.declarations').require_storage(receiver,site,...)
 end
@@ -90,8 +95,16 @@ end,'materialized_as')
 ---@field table string
 
 ---@class TypeQLChanges
----@field input TypeQLTableAddress One supplier of all state branches, including deletions.
----@field on_schema_change? 'compatible'|'stop' Check each branch for compatibility. 'stop' also requires confirmation of each change.
+---@field input TypeQLTableAddress One table with the documents of all state branches, including deletions.
+
+---@class TypeQLDocumentKeys
+---@field keys table<string, string> Logical role paths mapped to physical JSON key identifiers.
+
+---@class TypeQLDocumentFormat : TypeQLDocumentKeys
+---@field storage? 'text'|'variant' Only on unmanaged tables.
+
+---@class TypeQLHistoryInput : TypeQLChanges
+---@field json? {params: TypeQLDocumentKeys} Document keys that differ from the field names.
 
 ---@class TypeQLRefresh
 ---@field mode 'full'|'incremental'
@@ -100,7 +113,7 @@ end,'materialized_as')
 ---@class TypeQLMaterialization : TypeQLTableAddress
 ---@field key? string[] Physical row key.
 ---@field optional? boolean Only available for unmanaged tables.
----@field json? table<string, 'text'|'variant'> Physical format by column for stored products on unmanaged tables.
+---@field json? table<string, 'text'|'variant'|TypeQLDocumentFormat> Physical formats and object keys by column. Managed storage permits only keys.
 ---@field max_lag? table Non-negative end-to-end delay, independent of refresh.every.
 ---@field view? boolean Migration only. Resolve an existing logical binding inline.
 ---@field changes? TypeQLChanges Accept batches for a complete history. Excludes refresh.
@@ -110,8 +123,8 @@ end,'materialized_as')
 function methods.materialized_as(receiver,site,_,storage)
   return materialized_as(receiver,storage,site)
 end
----Bind one versioned input. No output table is requested.
----@param contract TypeQLChanges
+---Bind one input of the fixed format. Only its key columns need equations. No output table is requested.
+---@param contract TypeQLHistoryInput
 function methods.changes(receiver,site,_,contract)
   return materialized_as(receiver,{changes=contract,view=true},site)
 end
@@ -125,6 +138,7 @@ end,'publishing a metric')
 ---@class TypeQLDeclareOptions
 ---@field when? table|boolean Symbolic Bool or Bool | nil predicate on this fact. The property is null unless true.
 ---@field inverse? boolean Promise a total injective property. Cannot be true with when.
+---@field key? boolean Choose this total injective property as the local key of an independent root.
 ---@field doc? string Documentation for this property.
 
 ---@param name string

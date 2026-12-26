@@ -22,8 +22,8 @@ s.V3 = s.V2:filter(v2.ds:to_date():gt(tq.value(tq.Day, "2000-01-02")))
 local v3 = s.V3:with_namespace(s)
 s.V4 = s.V3:filter(v3.ds:to_date():gt(tq.value(tq.Day, "2000-01-03")))
 local v4 = s.V4:with_namespace(s)
-local r = cal.id:inverse(v4.at:to_timezone(v4.zone):to_day())
+local r = cal.id.key[1]:inverse(v4.at:to_timezone(v4.zone):to_day())
 local out = s.V4:with_namespace(O)
-out.id = v4.id
+out.identifier = v4.id.key[1]
 out.n = r:with_namespace(s).name
 return out

@@ -4,24 +4,24 @@
 local n = tq.namespace("n")
 local w = tq.namespace("w")
 tq.use(n)
-n.Event = tq.dimension()
+n.Event = tq.dimension{key = tq.Integer}
 local Event = n.Event:with_namespace(n)
-Event:declare("id", tq.Integer, {inverse = true})
+Event.identifier = Event.id.key[1]
 Event:declare("kind", tq.String)
 Event:declare("code", tq.String)
 Event:declare("amount", tq.Number | nil)
 local t = n.Event:materialized_as{database = "fixture", table = "DT_EVENTS", key = {"ID"}}
-t.ID = Event.id
+t.ID = Event.id.key[1]
 t.KIND = Event.kind
 t.CODE = Event.code
 t.AMOUNT = Event.amount
 t:with_inverse(function(r) return r:filter(r.KIND:ne("skip")) end)
 w.EVENTS = t
 Event:require_storage{from = {w.EVENTS}}
-n.Note = tq.dimension()
+n.Note = tq.dimension{key = tq.Integer}
 local Note = n.Note:with_namespace(n)
-Note:declare("id", tq.Integer, {inverse = true})
+Note.identifier = Note.id.key[1]
 local notes = tq.catalog{schema = n.Note, rows = {{ID = 1}}}
-notes.ID = Note.id
+notes.ID = Note.id.key[1]
 w.NOTES = notes
 return n.Note

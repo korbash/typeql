@@ -9,8 +9,8 @@ local D, d = base("D", tq.Integer, {g = tq.String | nil, v = tq.Integer | nil}, 
   {ID = 4, V = 5}, {ID = 5, V = 6},
   {ID = 6, G = "b", V = 9007199254740993}, {ID = 7, G = "b", V = 9007199254740992}})
 local out = D:with_namespace(O)
-out.id = d.id
+out.identifier = d.id.key[1]
 out.rn = d.v:row_number{partition_by = d.g, order_by = d.v}
 out.prev = d.v:lag{partition_by = d.g, order_by = d.v}
-out.prev_all = d.id:lag{order_by = d.v}
+out.prev_all = d.id.key[1]:lag{order_by = d.v}
 return out

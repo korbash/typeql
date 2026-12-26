@@ -11,7 +11,7 @@ local O = tq.file_namespace("output")
 
 local x = Deal:case{{deal.isu:is(true), deal.amt}, {deal.isu:is(false), deal.tag}}
 local out = Deal:with_namespace(O)
-out.id = deal.id
-out.j = tq.tuple(x, deal.id)
+out.identifier = deal.id.key[1]
+out.j = tq.tuple(x, deal.id.key[1])
 out.o = tq.tuple{v = x, w = tq.tuple(x, true)}
 return out

@@ -11,9 +11,9 @@ local O = tq.file_namespace("output")
 
 local m = tq.namespace("mg")
 local gv = m.Ghost:with_namespace(m)
-local r = gv.id:inverse(deal.aid)
+local r = gv.id.key[1]:inverse(deal.aid)
 local out = Deal:with_namespace(O)
-out.id = deal.id
+out.identifier = deal.id.key[1]
 out.l1 = r:with_namespace(m).label
-out.l2 = gv.id:inverse(deal.aid + 1):with_namespace(m).label
+out.l2 = gv.id.key[1]:inverse(deal.aid + 1):with_namespace(m).label
 return out

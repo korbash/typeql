@@ -55,9 +55,7 @@ impl Model {
         if let Value::Error(error) = &completed.value {
             panic!("{formula:?} failed: {error:?}")
         }
-        let id = self.store.cell_put(&formula)?;
-        self.store.cell_complete(&id, &completed)?;
-        Ok(id)
+        self.store.save_cell(formula, completed)
     }
 
     fn family(&mut self, name: &str, number: CellId) -> Result<(CellId, CellId, CellId)> {
@@ -181,7 +179,6 @@ impl Model {
                     table: name.into(),
                 },
 
-                on_schema_change: Default::default(),
             }),
         })
     }

@@ -9,10 +9,8 @@ fn literal(db: &Store, value: u64) -> CellId {
         ),
         inputs: vec![],
     };
-    let cell = db.cell_put(&formula).unwrap();
-    db.cell_complete(&cell, &super::test_result(json!(value)))
-        .unwrap();
-    cell
+    db.save_cell(formula, super::test_result(json!(value)))
+        .unwrap()
 }
 fn candidate(cell: &CellId) -> Name {
     Name {
@@ -79,8 +77,8 @@ fn name_keys_survive_the_compact_formula_codec_in_scopes_and_conflicts() {
     use crate::semantic_plan::evaluation::{NameConflict, SelectionCondition};
     use operation::{Member, Operation};
 
-    let namespace = NameNamespace::Public("sales".into());
-    let columns = NameNamespace::Public("decoder".into());
+    let namespace = NameNamespace("sales".into());
+    let columns = NameNamespace("decoder".into());
     let scope = CellId::fixture("scope");
     let keys = vec![
         NameKey::object(namespace.clone(), "orders"),
@@ -736,32 +734,31 @@ fn file_scope_is_one_canonical_row_and_keeps_name_subscriptions_on_reopen() {
         let db = Store::open(&path).unwrap();
         let value = crate::scope::FileScope::default();
         scope = db
-            .cell_put(&Formula {
-                operation: crate::storage::cell_operation::Operation::Scope(value.clone()),
-                inputs: vec![],
-            })
-            .unwrap();
-        db.cell_complete(
-            &scope,
-            &crate::semantic_plan::values::Completed::new(
-                crate::semantic_plan::values::Value::Scope(value),
-                crate::semantic_plan::values::StaticType::Scope,
+            .save_cell(
+                Formula {
+                    operation: crate::storage::cell_operation::Operation::Scope(value.clone()),
+                    inputs: vec![],
+                },
+                crate::semantic_plan::values::Completed::new(
+                    crate::semantic_plan::values::Value::Scope(value),
+                    crate::semantic_plan::values::StaticType::Scope,
+                )
+                .unwrap(),
             )
-            .unwrap(),
-        )
-        .unwrap();
+            .unwrap();
         db.cell_put_name(&NameKey::FileScope(file.into()), &candidate(&scope))
             .unwrap();
         let reader = db
-            .cell_put(&Formula {
-                operation: crate::storage::cell_operation::Operation::fixture(
-                    "test".into(),
-                    crate::storage::cell_operation::Datum::Integer(0),
-                ),
-                inputs: vec![Input::Name(scope_name.clone())],
-            })
-            .unwrap();
-        db.cell_complete(&reader, &super::test_result(json!(0)))
+            .save_cell(
+                Formula {
+                    operation: crate::storage::cell_operation::Operation::fixture(
+                        "test".into(),
+                        crate::storage::cell_operation::Datum::Integer(0),
+                    ),
+                    inputs: vec![Input::Name(scope_name.clone())],
+                },
+                super::test_result(json!(0)),
+            )
             .unwrap();
         db.cell_bind("fixture", "reader", &candidate(&reader))
             .unwrap();
@@ -1217,13 +1214,39 @@ fn compact_formula_and_result_keep_input_order_roles_and_type_hash() -> Result<(
         },
         StaticType::Set(dtype),
     )?;
-    let row = codec::result(&completed)?;
-    assert_binary_ids(&row, left, 2); // Source::Input and nested Expr::Input
-    assert_binary_ids(&row, right, 1);
-    let decoded = codec::read_result(&row)?;
-    assert_eq!(decoded.type_hash, completed.type_hash);
+    let empty = Cell::new(
+        Formula { operation: operation::Operation::Namespace("fixture".into()), inputs: vec![] },
+        Completed::new(Value::Namespace("fixture".into()), StaticType::Namespace)?,
+    );
+    let inputs = vec![Some(empty); 3];
+    let cell = Cell::new(formula.clone(), completed.clone());
+    let _ = cell.type_hash.set(completed.type_id());
+    let row = codec::result(&cell, &inputs)?;
+    let body = codec::body(&completed, &formula, &inputs)?;
+    // References are slots: the first one with this cell. Source::Input and
+    // the nested Expr::Input name the same slot.
+    assert_binary_ids(&row, left, 0);
+    assert_binary_ids(&row, right, 0);
+    let (hash, decoded) = codec::read_result(&row, &formula, &inputs)?;
+    assert_eq!((hash, decoded.type_id()), (completed.type_id(), completed.type_id()));
     assert_eq!(crate::canonical::key(&decoded)?, crate::canonical::key(&completed)?);
-    assert_eq!(codec::result(&decoded)?, row);
+    assert_eq!(codec::body(&decoded, &formula, &inputs)?, body);
+    // The same bytes mean other cells in another formula, and a slot that is
+    // absent or holds a name is not a cell.
+    let swapped = Formula {
+        inputs: vec![Input::Cell(right), Input::Cell(left)],
+        ..formula.clone()
+    };
+    let (_, other) = codec::read_result(&row, &swapped, &inputs)?;
+    assert_ne!(crate::canonical::key(&other)?, crate::canonical::key(&completed)?);
+    for broken in [
+        vec![Input::Cell(left)],
+        vec![Input::Cell(left), Input::Name(NameKey::object("shop", "Item"))],
+    ] {
+        let formula = Formula { inputs: broken, ..formula.clone() };
+        assert!(codec::read_result(&row, &formula, &inputs).is_err());
+    }
+    assert!(codec::read_result(&row[..20], &formula, &inputs).is_err());
     Ok(())
 }
 

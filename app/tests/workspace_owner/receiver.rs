@@ -12,13 +12,13 @@ fn nested_measures_follow_the_referenced_image_in_projection_and_filter() {
     .unwrap();
     let source = r#"
 local n = tq.namespace("lab")
-n.Sample = tq.dimension()
+n.Sample = tq.dimension{key=tq.String}
 local S = n.Sample:with_namespace(n)
-S:declare("seq", tq.String, {inverse=true})
+S.seq = S.id.key[1]
 S:declare("bin", tq.String)
 S:declare("n", tq.Integer)
 local t = n.Sample:materialized_as{database="main", table="samples", key={"seq"}}
-t.seq = S.seq
+t.seq = S.id.key[1]
 t.bin = S.bin
 t.n = S.n
 tq.namespace("storage").samples = t
@@ -105,13 +105,13 @@ local n = tq.namespace("radio")
 local d = tq.namespace("sensors")
 tq.use(n)
 tq.set_default_namespace(n)
-n.Red = tq.dimension()
-n.Blue = tq.dimension()
+n.Red = tq.dimension{key=tq.Integer}
+n.Blue = tq.dimension{key=tq.Integer}
 local function bind(D, name, color)
-    D:declare("seq", tq.Integer, {inverse=true})
+    D.seq = D.id.key[1]
     D:declare("color", tq.value(tq.String, color))
     local t = D:materialized_as{database="main", table="pulses", key={"k"}}
-    t.k = D.seq
+    t.k = D.id.key[1]
     t.channel = D.color
     t:with_inverse(function(r) return r:filter(r.channel:OP(color)) end)
     d[name] = t
@@ -164,7 +164,7 @@ fn only_common_nested_case_requirements_survive_an_exhaustive_choice() {
 local n = tq.namespace("radio")
 tq.use(n)
 tq.set_default_namespace(n)
-n.Packet = tq.dimension()
+n.Packet = tq.dimension{key=tq.Integer}
 local P = n.Packet
 P:declare("band", tq.value(tq.Integer, 3) | tq.value(tq.Integer, 8))
 P:declare("strength", tq.Integer | nil)
@@ -211,7 +211,7 @@ fn ordered_case_results_prove_only_conditions_shared_by_every_possible_path() {
 local n = tq.namespace("oven")
 tq.use(n)
 tq.set_default_namespace(n)
-n.Probe = tq.dimension()
+n.Probe = tq.dimension{key=tq.Integer}
 local P = n.Probe
 P:declare("heat", tq.Integer | nil)
 P:declare("spare", n.Probe | nil)
@@ -257,7 +257,7 @@ fn typed_singletons_and_finite_ascii_case_maps_keep_their_literal_types() {
 local n = tq.namespace("oven")
 tq.use(n)
 tq.set_default_namespace(n)
-n.Switch = tq.dimension()
+n.Switch = tq.dimension{key=tq.Integer}
 local S = n.Switch
 local function code(s) return tq.value(tq.String, s) end
 S:declare("mode", code("AUTO"))
@@ -304,7 +304,7 @@ fn named_predicate_preserves_same_fact_narrowing() {
 local n = tq.namespace("lab")
 tq.use(n)
 tq.set_default_namespace(n)
-n.Reading = tq.dimension()
+n.Reading = tq.dimension{key=tq.Integer}
 local R = n.Reading
 R:declare("value", tq.Integer | nil)
 R:declare("peer", R | nil)

@@ -1,17 +1,19 @@
 const WINDOW_READINGS: &str = r#"
 
 local schema=tq.namespace('readings')
-schema.Reading=tq.dimension()
+schema.Reading=tq.dimension{key=tq.Integer}
 local Reading=schema.Reading:with_namespace(schema)
-Reading:declare('key',tq.Integer,{inverse=true})
-Reading:declare('id',tq.Integer)
+Reading.key=Reading.id.key[1]
+Reading:declare('identifier',tq.Integer)
 Reading:declare('sensor',tq.String|nil)
 Reading:declare('site',tq.String|nil)
 Reading:declare('day',tq.Day)
 Reading:declare('value',tq.Number)
 Reading:declare('optional_value',tq.Number|nil)
 local source=schema.Reading:materialized_as{database='main',table='readings'}
-for _,field in ipairs{'key','id','sensor','site','day','value','optional_value'} do
+source.key=Reading.id.key[1]
+source.id=Reading.identifier
+for _,field in ipairs{'sensor','site','day','value','optional_value'} do
   source[field]=Reading[field]
 end
 local tables=tq.namespace('reading_tables')
@@ -54,8 +56,8 @@ const WINDOW_ROW_MODEL: &str = r#"
 local Reading=tq.namespace('readings').Reading:with_namespace(tq.namespace('readings'))
 local ns=tq.file_namespace('output')
 local ranked=Reading:with_namespace(ns)
-local order={Reading.day,Reading.id,Reading.key}
-ranked.id=Reading.id
+local order={Reading.day,Reading.identifier,Reading.key}
+ranked.identifier=Reading.identifier
 ranked.position=Reading.optional_value:row_number{partition_by=Reading.sensor,order_by=order}
 ranked.previous=Reading.optional_value:lag{partition_by=Reading.sensor,order_by=order}
 ranked.two_back=Reading.optional_value:lag{partition_by=Reading.sensor,order_by=order,offset=2}
@@ -104,7 +106,7 @@ return out
 fn saved_row_windows_keep_grain_under_display_and_predicate_filters() {
     let filtered = WINDOW_ROW_MODEL.replace(
         "return ranked",
-        "return Reading:filter(Reading.id:eq(2)):with_namespace(ns)",
+        "return Reading:filter(Reading.identifier:eq(2)):with_namespace(ns)",
     );
     let count = WINDOW_ROW_MODEL.replace(
         "return ranked",
@@ -140,15 +142,15 @@ return count
     );
     let fixture = json!({"tables":window_tables(),"queries":[
         {"name":"nullable and offset windows","sql":all["sql"],"parameters":all["parameters"],"expected":[
-            {"id":1,"position":1,"previous":null,"two_back":null},
-            {"id":1,"position":2,"previous":10,"two_back":null},
-            {"id":2,"position":3,"previous":null,"two_back":10},
-            {"id":3,"position":1,"previous":null,"two_back":null},
-            {"id":4,"position":1,"previous":null,"two_back":null},
-            {"id":5,"position":null,"previous":null,"two_back":null}
+            {"identifier":1,"position":1,"previous":null,"two_back":null},
+            {"identifier":1,"position":2,"previous":10,"two_back":null},
+            {"identifier":2,"position":3,"previous":null,"two_back":10},
+            {"identifier":3,"position":1,"previous":null,"two_back":null},
+            {"identifier":4,"position":1,"previous":null,"two_back":null},
+            {"identifier":5,"position":null,"previous":null,"two_back":null}
         ]},
         {"name":"filter after window","sql":only["sql"],"parameters":only["parameters"],"expected":[
-            {"id":2,"position":3,"previous":null,"two_back":10}
+            {"identifier":2,"position":3,"previous":null,"two_back":10}
         ]},
         {"name":"window as filter","sql":count["sql"],"parameters":count["parameters"],"expected":[{"value":2}]}
     ]});

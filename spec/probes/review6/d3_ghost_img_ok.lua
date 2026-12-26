@@ -12,5 +12,5 @@ local O = tq.file_namespace("output")
 local m = tq.namespace("mg")
 local gv = m.Ghost:with_namespace(m)
 local I = gv.label:image{"label"}
-I.m = gv.id:max{by = gv.label}
+I.m = gv.id.key[1]:max{by = gv.label}
 return I

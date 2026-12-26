@@ -57,6 +57,7 @@ pub fn service_revision(settings: &Settings) -> Result<String, String> {
             settings.port,
             settings.preview_dir,
             settings.read_scope,
+            settings.snowflake_owner,
             settings.read_sqlite,
             settings.read_raw_sqlite,
             settings.library,

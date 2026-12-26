@@ -145,9 +145,9 @@ impl Store {
     }
 }
 /// Bump when a persisted row codec or index meaning changes.
-const SCHEMA_VERSION: u32 = 82; // Numbered table fields keep the key after omitted document formats.
+const SCHEMA_VERSION: u32 = 87; // A module row names the modules whose closures its execution ran.
 /// Bump when inference or published semantic-read rules change, independently of executable builds.
-pub(crate) const SEMANTICS_VERSION: u32 = 61; // Infer history branches, stable key references and current facts.
+pub(crate) const SEMANTICS_VERSION: u32 = 72; // Excluding tests separate selections of one set in either order and behind a published flag.
 const META: TableDefinition<&str, &[u8]> = TableDefinition::new("meta");
 const FILE_PENDING: TableDefinition<&str, &[u8]> = TableDefinition::new("files.pending");
 const FILES: TableDefinition<&str, &[u8]> = TableDefinition::new("files");
@@ -272,6 +272,7 @@ struct RebuildContext {
     completed_pending: RefCell<BTreeMap<String, Option<String>>>,
     command_inputs: RefCell<HashSet<String>>,
     module_inputs: RefCell<BTreeMap<String, modules::CodeInputs>>,
+    module_closures: RefCell<BTreeMap<String, BTreeSet<String>>>,
     module_wave: RefCell<Option<modules::Wave>>,
     loaded_sources: RefCell<std::collections::HashMap<String, String>>,
     file_cache: RefCell<HashSet<String>>,
@@ -293,6 +294,7 @@ impl RebuildContext {
         self.completed_pending.take();
         self.command_inputs.take();
         self.module_inputs.take();
+        self.module_closures.take();
         self.module_wave.take();
         self.loaded_sources.take();
         self.file_cache.take();
@@ -424,7 +426,6 @@ impl Store {
         store.initialize_schema()?;
         store.load_cells()?;
         store.load_names()?;
-        store.load_physical_index()?;
         store.remember_revision();
         Ok(store)
     }

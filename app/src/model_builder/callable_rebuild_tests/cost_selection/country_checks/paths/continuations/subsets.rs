@@ -11,7 +11,7 @@ u.REGION = User.city.country
 shop.Vip = tq.dimension(User)
 local Vip = shop.Vip
 local v = Vip:materialized_as{database="dwh", table="VIP", max_lag=tq.minutes(10)}
-v.ID = Vip.id
+v.ID = Vip.id.key[1]
 dwh.VIP = v
 "#,
         )

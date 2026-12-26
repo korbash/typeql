@@ -2878,6 +2878,9 @@
     "ApiSession": {
       "type": "object",
       "properties": {
+        "canRefreshConnection": {
+          "type": "boolean"
+        },
         "token": {
           "type": "string"
         },

@@ -52,7 +52,7 @@ n[17] = n[8]:coalesce(n[16])
 n[18] = n[13]:not_()
 n[19] = n[10]:or_(n[13])
 n[20] = P:case{{n[19], n[15]}, default = n[15]}
-n[21] = p.x:lag{order_by = p.id}
+n[21] = p.x:lag{order_by = p.id.key[1]}
 n[22] = n[19]:choose(q, n[5])
 n[23] = n[13]:coalesce(n[12])
 n[24] = n[22]:to_month()

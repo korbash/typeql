@@ -10,6 +10,6 @@ local T, t = W2.T, W2.t
 local O = tq.file_namespace("output")
 
 local out = Deal:with_namespace(O)
-out.id = deal.id
-out.c = Deal:case{{deal.amt:gt(25), tq.tuple(user.id:inverse(deal.aid), user.id:inverse(deal.aid):with_namespace(s).name)}, default = user.id:inverse(deal.aid):with_namespace(s).score}
+out.identifier = deal.id.key[1]
+out.c = Deal:case{{deal.amt:gt(25), tq.tuple(user.id.key[1]:inverse(deal.aid), user.id.key[1]:inverse(deal.aid):with_namespace(s).name)}, default = user.id.key[1]:inverse(deal.aid):with_namespace(s).score}
 return out

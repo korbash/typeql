@@ -97,7 +97,7 @@ pub(in crate::sql) fn coverage(
     };
     let both = cte(
         ctes,
-        Query::union(vec![side(actual, true), side(expected, false)], true),
+        Query::union(vec![side(actual, true), side(expected, false)]),
     );
     let keys = |alias: &str| {
         actual
@@ -123,7 +123,18 @@ pub(in crate::sql) fn coverage(
     projection.push(observed.clone().aliased("actual_count"));
     projection.push(required.clone().aliased("expected_count"));
     let mut query = select(&counts, "g", projection);
-    query.clauses.push(Clause::Where(vec![Sql::predicates(
+    let mut violations = Vec::new();
+    if actual.keys.is_empty() {
+        // A global aggregate also emits (0, 0) for two empty inputs.
+        // That is a match for the empty image of a Unit-keyed history.
+        violations.push(Sql::predicates(
+            false,
+            true,
+            [observed.clone(), required.clone()]
+                .map(|n| Sql::binary(Operator::Greater, n, Sql::int(0), false)),
+        ));
+    }
+    violations.push(Sql::predicates(
         false,
         true,
         [
@@ -139,7 +150,8 @@ pub(in crate::sql) fn coverage(
             ),
             Sql::binary(Operator::NotEqual, required, Sql::int(1), false),
         ],
-    )]));
+    ));
+    query.clauses.push(Clause::Where(violations));
     Ok(query.query())
 }
 
@@ -253,7 +265,7 @@ pub(in crate::sql) fn compare_values(
     expected: &Rows,
     missing: Option<Sql>,
     guards: &[String],
-    product: Option<(&Type, [Option<crate::model::DocumentStorage>; 2])>,
+    product: Option<(&Type, [Option<&crate::model::DocumentFormat>; 2])>,
 ) -> Result<Query> {
     actual.compatible(expected)?;
     let mut found = stored(actual, "a")?;
@@ -287,7 +299,9 @@ pub(in crate::sql) fn compare_values(
         Sql::unary(
             Unary::Not,
             match product {
-                Some((dtype, formats)) => crate::sql::document::same(found, wanted, dtype, formats)?,
+                Some((dtype, formats)) => {
+                    crate::sql::document::same(found, wanted, dtype, formats)?
+                }
                 None => Sql::compare(Binary::NullSafe, found, wanted, true),
             },
             false,

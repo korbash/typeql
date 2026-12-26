@@ -1,13 +1,23 @@
 //! Published physical contracts for managed tables. No positions or other
 //! execution state belong to the semantic model.
 use serde::{Deserialize, Serialize};
-pub use typeql_protocol::refresh::{Address, HistoryContract, SchemaPolicy};
+pub use typeql_protocol::refresh::{Address, HistoryContract};
 
 pub mod migration;
 mod plan;
 pub(crate) use plan::{history_definition, ReadPin};
 pub(crate) mod states;
 pub mod transitions;
+
+/// The accepted states that two release slots of one history read differently,
+/// up to the last delivery accepted by the older slot.
+pub fn reread_sql(
+    old: (&Address, &typeql_protocol::refresh::Definition),
+    new: (&Address, &typeql_protocol::refresh::Definition),
+    last: u64,
+) -> Result<String, String> {
+    crate::sql::refresh_input::differences(old, new, last).map_err(|e| e.to_string())
+}
 
 /// Jobs for a single transaction on the selected history.
 #[derive(Serialize, Deserialize)]
@@ -48,10 +58,6 @@ pub struct Changes {
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub view: bool,
     pub input: Address,
-    /// Admission of future input formats. Existing rows and transition
-    /// rules have the same meaning under either policy.
-    #[serde(default, skip_serializing_if = "SchemaPolicy::is_compatible")]
-    pub on_schema_change: SchemaPolicy,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]

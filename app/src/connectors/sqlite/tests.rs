@@ -80,7 +80,6 @@ impl Fixture {
         let base = env::temp_dir();
         let s = Settings {
             paused_at: None,
-            approvals: None,
             path: base.join(format!("typeql-{id}.db")),
             raw: Some(base.join(format!("typeql-{id}-raw.db"))),
             registry: address("raw", "BATCHES"),
@@ -119,7 +118,6 @@ impl Fixture {
             },
             definition: Definition {
                 target,
-                on_schema_change: SchemaPolicy::Compatible,
                 view: false,
                 refresh_semantics: None,
                 history: None,
@@ -144,7 +142,6 @@ impl Fixture {
             read_strategy: ReadStrategy::Automatic,
             input_issue: None,
             potential_aliases: vec![],
-            schema_changes: vec![],
             reads: vec![input],
             check_reads: vec![],
             read_equations: vec![],

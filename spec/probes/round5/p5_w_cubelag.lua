@@ -10,6 +10,6 @@ local T, t = W2.T, W2.t
 local O = tq.file_namespace("output")
 
 local report = tq.use("probe_cube").build
-local function roles(input) return {t = input.tag:lag{order_by = input.id}} end
+local function roles(input) return {t = input.tag:lag{order_by = input.id.key[1]}} end
 local cube = report(Deal, s, roles, {"t"}, {{}, {"t"}}, {cnt = function(input, key) return input:count{by = key} end})
 return cube

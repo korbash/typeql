@@ -2,7 +2,7 @@
 use super::provider_writes::{changed_reads, counters, reads};
 use super::*;
 fn provider(offset: u64, unit: &str, value_type: &str) -> String {
-    format!("\nlocal core=tq.namespace('core')\ncore.Input=tq.dimension()\ncore.Input:with_namespace(core):declare('base',{value_type})\ncore.Input:with_namespace(core):declare('start',tq.Time)\ncore.Input:with_namespace(core):declare('number',tq.Number)\ncore.Input:with_namespace(core):declare('text',tq.String |nil)\ncore.Input:with_namespace(core):declare('duration',tq.Hours)\ntq.use('core')\ncore.Input:with_namespace(core).value=core.Input.base+core.Input.duration*{offset}\ncore.Input:with_namespace(core).epoch=core.Input.number:to_datetime{{unit='{unit}'}}\nreturn true\n")
+    format!("\nlocal core=tq.namespace('core')\ncore.Input=tq.dimension{{key=tq.Integer}}\ncore.Input:with_namespace(core):declare('base',{value_type})\ncore.Input:with_namespace(core):declare('start',tq.Time)\ncore.Input:with_namespace(core):declare('number',tq.Number)\ncore.Input:with_namespace(core):declare('text',tq.String |nil)\ncore.Input:with_namespace(core):declare('duration',tq.Hours)\ntq.use('core')\ncore.Input:with_namespace(core).value=core.Input.base+core.Input.duration*{offset}\ncore.Input:with_namespace(core).epoch=core.Input.number:to_datetime{{unit='{unit}'}}\nreturn true\n")
 }
 const CONSUMER:&str="\ntq.use('core')\nlocal Input=tq.namespace('core').Input\n\nlocal ns=tq.namespace('out');local out=Input:with_namespace(ns);local total=tq.Unit:with_namespace(ns)\nout.day=Input.value:to_day()\nout.month=Input.value:to_month()\nout.diff=Input.value:diff(Input.start,{unit='month'})\nout.epoch_day=Input.epoch:to_day()\nout.parsed=Input.text:to_date{format='YYYY-MM-DD'}\nout.zone=Input.value:to_timezone('Europe/Moscow')\nout.seconds=Input.duration:in_seconds()\ntotal.latest=Input.value:max():to_day()\nreturn true\n";
 fn inspect(model: &Model, report: &Value, name: &str) -> Value {
@@ -194,12 +194,12 @@ fn temporal_saved_provider_body_unit_and_type_changes_update_owned_plans_and_hov
     counters(
         &first,
         3,
-        121,
-        688,
+        123,
+        699,
         0,
         json!({
-            "cells.formulas": 90, "cells.refcount": 90, "cells.results": 90, "cells.users": 190,
-            "files": 24, "meta": 2, "modules": 3, "names": 81, "names.users": 59,
+            "cells.formulas": 92, "cells.refcount": 92, "cells.results": 92, "cells.users": 194,
+            "files": 24, "meta": 2, "modules": 3, "names": 82, "names.users": 59,
             "regions": 28, "regions.by_file": 28, "scopes": 3
         }),
     );

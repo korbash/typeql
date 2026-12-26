@@ -7,14 +7,13 @@ local shop = tq.namespace("shop")
 local dwh = tq.namespace("dwh")
 tq.set_default_namespace(shop)
 tq.use(shop)
-shop.User = tq.dimension()
+shop.User = tq.dimension{key=tq.Integer}
 local User = shop.User
-User:declare("id", tq.Integer, {inverse = true})
 User:declare("code", tq.String, {inverse = true})
 local users = tq.catalog{schema = User, rows = {
     {ID = 7, CODE = "east"}, {ID = 8, CODE = "west"}
 }}
-users.ID = User.id
+users.ID = User.id.key[1]
 users.CODE = User.code
 dwh.USERS = users
 local history=tq.namespace("history")
@@ -26,20 +25,20 @@ V:declare("status", tq.String)
 history.Deal=tq.one_of{V, State("deleted")}
 local H=history.Deal
 local h=H:materialized_as{database="dwh",table="DEALS_HISTORY",changes={input={database="raw",table="DEALS"}}}
-h.id=H.id
+h.id=H.key.id.key[1]
 h.revision=H.revision
 h.VERSION=H.version
 h.GENERATION=H.batch.generation
-h.BATCH_ID=H.batch.id
+h.BATCH_ID=H.batch.batch_id
 h.BUYER_ID = H.buyer_id
 h.AMOUNT = H.amount
 h.STATUS = H.status
 dwh.DEALS_HISTORY=h
 shop.Deal=H:current()
 local Deal=shop.Deal
-Deal.buyer=User.id:inverse(Deal.buyer_id)
+Deal.buyer=User.id.key[1]:inverse(Deal.buyer_id)
 local u = Deal:materialized_as{database="dwh",table="DEALS",refresh={mode="incremental"}}
-u.ID = Deal.id
+u.ID = Deal.id.key[1]
 u.VERSION=Deal.version
 u.BUYER_ID = Deal.buyer_id
 u.CODE=Deal.buyer.code
@@ -176,12 +175,11 @@ fn ordinary_readers_of_active_writers_must_fit_the_physical_columns() {
     for column in ["EXTRA", "updated_at"] {
         c.revise(&format!(
             r#"{users}
-shop.Reader=tq.dimension()
+shop.Reader=tq.dimension{{key=tq.Integer}}
 local User=shop.Reader
-User:declare("id", tq.Integer, {{inverse=true}})
 User:declare("extra", tq.Integer)
 local alias = User:materialized_as{{database = "dwh", table = "USERS"}}
-alias.ID = User.id
+alias.ID = User.id.key[1]
 alias.{column} = User.extra
 dwh.READ = alias
 "#
@@ -206,13 +204,12 @@ dwh.READ = alias
     let alias = |ty: &str| {
         format!(
             r#"{inputs}
-shop.Reader=tq.dimension()
+shop.Reader=tq.dimension{{key=tq.Integer}}
 local Deal=shop.Reader
-Deal:declare("id",tq.Integer,{{inverse=true}})
 Deal:declare("version",tq.Integer)
 Deal:declare("also_amount", {ty})
 local alias = Deal:materialized_as{{database = "DWH", table = "deals"}}
-alias.id = Deal.id
+alias.id = Deal.id.key[1]
 alias.amount = Deal.also_amount
 alias.version = Deal.version
 
@@ -242,15 +239,14 @@ fn refresh_checks_only_requested_columns_of_a_managed_read_alias() {
     let reader = |equations: &str| {
         format!(
             r#"{users}
-shop.Reader=tq.dimension()
+shop.Reader=tq.dimension{{key=tq.Integer}}
 local User=shop.Reader
-User:declare("id", tq.Integer, {{inverse=true}})
 User:declare("extra", tq.Number)
 local alias = User:materialized_as{{database = "dwh", table = "USERS"}}
 {equations}
 dwh.READ = alias
 local copy = User:materialized_as{{database = "dwh", table = "COPY", refresh = {{mode = "full"}}}}
-copy.ID = User.id
+copy.ID = User.id.key[1]
 copy.X = User.extra
 dwh.COPY = copy
 "#
@@ -259,13 +255,13 @@ dwh.COPY = copy
     for (column, equations) in [
         (
             "updated_at",
-            "alias.ID = User.id\nalias.updated_at = User.extra",
+            "alias.ID = User.id.key[1]\nalias.updated_at = User.extra",
         ),
         (
             "Updated_At",
             r#"
 local row = alias:row{ID = tq.Integer, Updated_At = tq.Integer}
-alias.ID = User.id
+alias.ID = User.id.key[1]
 alias[row.ID + row.Updated_At] = User.extra"#,
         ),
     ] {
@@ -286,7 +282,7 @@ alias[row.ID + row.Updated_At] = User.extra"#,
         r#"
 User:declare("other", tq.Integer)
 local row = alias:row{ID = tq.Integer}
-alias.ID = User.id
+alias.ID = User.id.key[1]
 alias[row.ID + 1] = User.extra
 alias.updated_at = User.other"#,
     ));
@@ -315,6 +311,7 @@ fn retired_heads_cannot_return_as_unmanaged_aliases() {
 #[test]
 fn applied_catalog_and_read_equations_must_still_match() {
     let c = Case::new(CATALOG);
+    c.deals_by_number();
     c.ingest(1, false, &[Deal(17, 7, None, "east")]);
     verified(&c, None, 2);
     c.revise(&CATALOG.replace("\"east\"", "\"north\""));
@@ -324,18 +321,17 @@ fn applied_catalog_and_read_equations_must_still_match() {
 local dwh=tq.namespace("dwh")
 tq.use(dwh)
 tq.set_default_namespace(dwh)
-dwh.Order=tq.dimension()
+dwh.Order=tq.dimension{key=tq.Integer}
 local D=dwh.Order
-D:declare("id",tq.Integer,{inverse=true})
 D:declare("amount",tq.Integer)
 D:declare("tax",tq.Integer)
 local t=D:materialized_as{database="dwh",table="ORDERS"}
-t.ID=D.id
+t.ID=D.id.key[1]
 t.A=D.amount
 t.B=D.tax
 dwh.ORDERS=t
 local copy=D:materialized_as{database="dwh",table="COPY",refresh={mode="full"}}
-copy.ID=D.id
+copy.ID=D.id.key[1]
 copy.VALUE=D.amount
 dwh.COPY=copy
 "#;

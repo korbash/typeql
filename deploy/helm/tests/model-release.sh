@@ -8,11 +8,27 @@ export KUBECONFIG=/dev/null HELM_CONFIG_HOME="$tmp/config" HELM_CACHE_HOME="$tmp
 sdk=$(printf 'a%.0s' {1..40})
 head=$(printf 'b%.0s' {1..40})
 digest=sha256:$(printf 'c%.0s' {1..64})
-jq -n --arg rev "$sdk" --arg hash "${digest#*:}" \
-    '{lock_version:1,source:"https://example.test/vendor/sdk",version:"0.3.0",revision:$rev,manifest_sha256:$hash}' >"$tmp/lock"
+cases=$here/../../tools/typeql-dev/sdk-lock-cases.tsv
+awk -F '\t' '$1=="v1" {print $2}' "$cases" >"$tmp/lock"
 jq -n --slurpfile lock "$tmp/lock" --arg digest "$digest" \
     '{($lock[0].revision): {repository:"registry.example.com/typeql-server",digest:$digest,lock:$lock[0]}}' >"$tmp/catalog"
 values() { bash "$here/model-release.sh" values "$tmp/catalog" "$1" "$2" "$head"; }
+while IFS=$'\t' read -r kind content; do
+    printf '%s\n' "$content" >"$tmp/candidate"
+    if [[ $kind == v1 ]]; then
+        values "$tmp/candidate" 17 >/dev/null
+    elif values "$tmp/candidate" 17 >/dev/null 2>&1; then
+        echo "accepted invalid deployment pin $content" >&2
+        exit 1
+    fi
+done <"$cases"
+# A matching catalog entry cannot make an invalid manifest digest valid.
+jq '.manifest_sha256 = ("0" * 64)' "$tmp/lock" >"$tmp/bad"
+jq --slurpfile pins "$tmp/bad" '.[] .lock = $pins[0]' "$tmp/catalog" >"$tmp/bad-catalog"
+if bash "$here/model-release.sh" values "$tmp/bad-catalog" "$tmp/bad" 17 "$head" >/dev/null 2>&1; then
+    echo "accepted mismatched manifest digest" >&2
+    exit 1
+fi
 values "$tmp/lock" 17 >"$tmp/selected"
 render() { helm template typeql "$here/typeql-server" -f "$here/tests/full.yaml" --set initialize=false -f "$tmp/selected" "$@"; }
 render --is-upgrade >"$tmp/objects"

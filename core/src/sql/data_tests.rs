@@ -204,7 +204,7 @@ impl TestRows<'_, '_> {
         let mut conditions = Vec::with_capacity(relation.conditions.len());
         for predicate in self.rewrite(relation.equations.iter(), &relation.conditions)? {
             let Some(predicate) = predicate else {
-                if !relation.representation.row_inverse.is_empty() {
+                if !relation.representation.row_conditions().is_empty() {
                     return Err(crate::CoreError::UnavailableReference(
                         "условие with_inverse нельзя вычислить по колонкам этой таблицы".into(),
                     ));
@@ -736,7 +736,11 @@ fn shape(
             // explicitly because both populations share a scan there.
             let predicate = match query {
                 TestQuery::OutsideType { declared, .. } if declared.has_product_type() => {
-                    Predicate::Product(column.clone(), declared.clone(), relation.documents.get(column).copied())
+                    Predicate::Product(
+                        column.clone(),
+                        declared.clone(),
+                        relation.documents.get(column).cloned(),
+                    )
                 }
                 TestQuery::OutsideType { .. } => Predicate::Outside(
                     column.clone(),
@@ -930,7 +934,7 @@ enum Predicate {
     NullKey(String),
     Null(String),
     Outside(String, String),
-    Product(String, Type, Option<crate::model::DocumentStorage>),
+    Product(String, Type, Option<crate::model::DocumentFormat>),
     Fact(Arc<FactCheck>, BTreeMap<String, String>),
     Flag(String),
     Facts,
@@ -955,7 +959,11 @@ impl Predicate {
                 conditions.push(displayed(shown, column)?.is_null(false))
             }
             Self::Product(column, dtype, storage) => {
-                conditions.push(super::document::invalid(displayed(shown, column)?, dtype, *storage)?);
+                conditions.push(super::document::invalid(
+                    displayed(shown, column)?,
+                    dtype,
+                    storage.as_ref(),
+                )?);
             }
             Self::Outside(column, test) => {
                 conditions.push(displayed(shown, column)?.is_null(true));
@@ -1054,7 +1062,7 @@ pub(crate) fn summaries(
         };
         let value = rows.column_value(column)?;
         let name = values.add(rows.cells, population, column, value)?;
-        let storage = relation.documents.get(column).copied();
+        let storage = relation.documents.get(column).cloned();
         let p = match query {
             TestQuery::NullKey { .. } => Predicate::NullKey(name),
             TestQuery::Null { .. } => Predicate::Null(name),

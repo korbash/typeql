@@ -16,9 +16,9 @@ mod tuple_keys;
 
 const SCHEMA: &str = r#"
 local n = tq.namespace('sales')
-n.Deal = tq.dimension()
+n.Deal = tq.dimension{key=tq.Integer}
 local d = n.Deal:with_namespace(n)
-d:declare('id', tq.Integer, {inverse=true})
+d.identifier = d.id.key[1]
 d:declare('amount', tq.Integer)
 "#;
 
@@ -26,11 +26,11 @@ const STORAGE: &str = r#"
 local d = tq.use('sales').Deal
 local w = tq.namespace('warehouse')
 local a = d:materialized_as{database='fixture', table='ARCHIVE'}
-a.ID = a.id
+a.ID = a.id.key[1]
 a.AMOUNT = a.amount
 w.Archive = a
 local b = d:materialized_as{database='fixture', table='RECENT', max_lag=tq.minutes(15)}
-b.ID = b.id
+b.ID = b.id.key[1]
 b.AMOUNT = b.amount
 w.Recent = b
 "#;
@@ -144,7 +144,7 @@ fn rows(projection: &CompiledProjection, column: &str, setup: &str) -> Vec<(i64,
     let sql = crate::web::bind_sql(&json!(projection.query), &json!({"lim":"10"})).unwrap();
     let mut statement = db.prepare(&sql).unwrap_or_else(|e| panic!("{e}\n{sql}"));
     let mut rows = statement
-        .query_map([], |row| Ok((row.get("id")?, row.get(column)?)))
+        .query_map([], |row| Ok((row.get("identifier")?, row.get(column)?)))
         .unwrap()
         .collect::<Result<Vec<_>, _>>()
         .unwrap();
@@ -220,7 +220,7 @@ fn independent_checks_do_not_constrain_requests_or_borrow_unlisted_tables() {
         "{STORAGE}\n{}",
         r#"
 local keys = d:materialized_as{database='fixture', table='KEYS_ONLY'}
-keys.ID = keys.id
+keys.ID = keys.id.key[1]
 w.Keys = keys
 "#
     );
@@ -229,7 +229,7 @@ w.Keys = keys
 n.Deal:require_storage()
 n.Deal:require_storage{from={w.Archive}}
 n.Deal:require_storage{max_lag=tq.minutes(15)}
-n.Deal:with_namespace(n:only{'id'}:rename{id='key'}):require_storage{from={w.Keys}}
+n.Deal:with_namespace(n:only{'identifier'}:rename{identifier='key'}):require_storage{from={w.Keys}}
 "#;
     requirement(&mut p, valid);
     Reader::open(&mut p).sales(Some(900), "RECENT");
@@ -262,11 +262,11 @@ fn partial_coverage_is_a_valid_publication_but_cannot_enumerate_the_whole_set() 
 local d = tq.use('sales').Deal
 local w = tq.namespace('warehouse')
 local part = d:filter(d.amount:gt(0)):materialized_as{database='fixture',table='POSITIVE'}
-part.ID = part.id
+part.ID = part.id.key[1]
 part.AMOUNT = part.amount
 w.Part = part
 local extra = d:materialized_as{database='fixture',table='EXTRA', optional=true}
-extra.ID = extra.id
+extra.ID = extra.id.key[1]
 w.Extra = extra
 "#,
     );
@@ -275,7 +275,7 @@ w.Extra = extra
     rejected(&mut p);
     requirement(
         &mut p,
-        "n.Deal:with_namespace(n:only{'id'}):require_storage{from={w.Extra}}",
+        "n.Deal:with_namespace(n:only{'identifier'}):require_storage{from={w.Extra}}",
     );
     rejected(&mut p);
 }
@@ -286,11 +286,11 @@ fn optional_equations_apply_to_missing_rows_and_every_used_table_must_be_fresh()
 local d = tq.use('sales').Deal
 local w = tq.namespace('warehouse')
 local base = d:materialized_as{database='fixture', table='IDS', max_lag=tq.minutes(3)}
-base.ID = base.id
+base.ID = base.id.key[1]
 w.Ids = base
 local extra = d:materialized_as{database='fixture', table='EXTRA', optional=true, max_lag=tq.minutes(5)}
 local row = extra:row{AMOUNT=tq.Integer | nil}
-extra.ID = extra.id
+extra.ID = extra.id.key[1]
 extra[row.AMOUNT:coalesce(0)] = d.amount
 w.Extra = extra
 "#;
@@ -326,14 +326,13 @@ fn reference_targets_participate_in_freshness_without_a_separate_requirement() {
     let schema = format!(
         "{SCHEMA}\n{}",
         r#"
-n.User = tq.dimension()
+n.User = tq.dimension{key=tq.Integer}
 local u = n.User:with_namespace(n)
-u:declare('id', tq.Integer, {inverse=true})
 u:declare('rank', tq.Integer)
 d:declare('buyer', n.User)
 tq.use(n)
 local report = n.Deal:with_namespace(tq.namespace('report'))
-report.id = d.id
+report.identifier = d.id.key[1]
 report.score = d.buyer.rank
 "#
     );
@@ -341,12 +340,12 @@ report.score = d.buyer.rank
 local n = tq.use('sales')
 local w = tq.namespace('warehouse')
 local u = n.User:materialized_as{database='fixture',table='PEOPLE',max_lag=tq.hours(1)}
-u.ID = u.id
+u.ID = u.id.key[1]
 u.BUYER_RANK = u.rank
 w.People = u
 local d = n.Deal:materialized_as{database='fixture', table='DEALS',max_lag=tq.minutes(5)}
-d.ID = d.id
-d.BUYER = d.buyer.id
+d.ID = d.id.key[1]
+d.BUYER = d.buyer.id.key[1]
 d.AMOUNT = d.amount
 w.Deals = d
 "#;
@@ -382,16 +381,16 @@ fn a_stored_sum_can_serve_another_publication_but_not_a_different_measure() {
     let schema = format!(
         "{SCHEMA}\n{}",
         r#"
-n.Sale = tq.dimension()
+n.Sale = tq.dimension{key=tq.Integer}
 local s = n.Sale:with_namespace(n)
 s:declare('deal', n.Deal)
 s:declare('price', tq.Integer)
 d.total = s.price:sum{by=s.deal}
 local report = n.Deal:with_namespace(tq.namespace('report'))
-report.id = d.id
+report.identifier = d.id.key[1]
 report.score = s.price:sum{by=s.deal}
 local other = n.Deal:with_namespace(tq.namespace('other'))
-other.id = d.id
+other.identifier = d.id.key[1]
 other.score = s.price:max{by=s.deal}
 "#
     );
@@ -401,7 +400,7 @@ other.score = s.price:max{by=s.deal}
 local n = tq.use('sales')
 local w = tq.namespace('warehouse')
 local t = n.Deal:materialized_as{database='fixture', table='TOTALS', max_lag=tq.minutes(5)}
-t.ID = t.id
+t.ID = t.id.key[1]
 t.REVENUE = t.total
 w.Revenue = t
 "#,
@@ -434,7 +433,7 @@ local function publish(name, paid, with_amount)
     local t = d:filter(d.paid:is(paid)):materialized_as{
         database='fixture', table=name, max_lag=tq.minutes(5)
     }
-    t.ID = t.id
+    t.ID = t.id.key[1]
     if with_amount then t.AMOUNT = t.amount end
     w[name] = t
 end
@@ -446,7 +445,7 @@ publish('B2', false, true)
     );
     requirement(
         &mut p,
-        "n.Deal:with_namespace(n:only{'id','amount'}):require_storage()",
+        "n.Deal:with_namespace(n:only{'identifier','amount'}):require_storage()",
     );
     let reader = Reader::open(&mut p);
     // Only the second copy of each branch has the requested column.

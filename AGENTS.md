@@ -1,6 +1,8 @@
 # Source of truth
 
-Language semantics: [docs/semantics.md](docs/semantics.md). Target architecture:
+Language semantics: [docs/semantics.md](docs/semantics.md), with
+[docs/typeql_identity.md](docs/typeql_identity.md) defining fact identity.
+Target architecture:
 [docs/architecture.md](docs/architecture.md); its SQL planning and printing part is refined by
 [docs/sql-generation.md](docs/sql-generation.md), reached by [docs/sql-generation-plan.md](docs/sql-generation-plan.md).
 They override every other document,
@@ -13,13 +15,43 @@ Key rules:
 
 - Facts, dimensions (sets of facts) and metrics (functions). There is no "model"
   entity; the metrics of a dimension are determined by their domains and visibility.
-- `f(null) = null`; `x ∉ A ⇒ f(x) = null`. A metric used as a dimension means
+- A fact has one system ID `x.id = (Type(x), Key(x))`. The concrete type
+  encodes origin and structure. The key is a flat tuple of non-null primitive
+  values with a fixed layout per concrete type. Tuple keys concatenate component
+  keys in positional or canonical field-name order. Preserve nesting in the type.
+  `ID(null) = (Null, ())` and `ID(unit) = (Unit, ())`. Reserve `id` for this operation,
+  including in tuple roles and image projections. `x.id.type` distinguishes concrete
+  types. `x.id.key[1]` reads a single primitive component. A named key also
+  supports projections such as `x.id.key.sku`.
+  History states use `History(S)` and the stable key plus revision. The key image
+  and current facts share `KeyOf(S)` and the stable key alone.
+- A primary history has one input table of fixed shape: `_batch_id`, the key
+  columns, `revision`, `version` and a JSON document `params` (`VARIANT` in
+  Snowflake). The declared field types of a branch are the requirements on the
+  document. `version` is a positive live label or `-1` for deletion; `0` never
+  occurs in the input. There are no per-version tables, format registry,
+  content hash or schema-change policy. Errors are an ordinary declared branch
+  `S("error")` with its own fields, never an implicit remainder. A row that fits
+  no declared branch rejects the batch. Decoding must be unambiguous; when
+  declared formats can overlap, the author orders the attempts with
+  `input:with_inverse{...}`. See [the input format](docs/history-input.md).
+- For ordinary metrics, `f(null) = null` and `x ∉ A ⇒ f(x) = null`. A metric used as a dimension means
   `Defined(f)`; `false`, `0` and `""` are values. `contains`/`is_null` are checks,
   not metrics. Null grouping keys are dropped before aggregation.
-- Independently declared roots are disjoint. `tq.dimension()` declares a root; `tq.dimension(T)` declares a subset of an eligible built-in or declared base and preserves fact identity. Subtyping is semantic:
+- Independently declared roots are disjoint. `tq.dimension{key = T}` declares a root; `tq.dimension(T)` declares a subset of an eligible built-in or declared base and preserves fact identity. Subtyping is semantic:
   `A <: B ⇔ Empty(A ∩ ¬B)`. Without a provable narrowing the wider type stays.
+- `A | B` is set union, including filters, defined sets and images. Count
+  a shared fact once. `tq.one_of{A, B}` additionally requires disjoint branches.
+  Branch position never contributes to identity. A retained cube axis may
+  contain `null`. Only the level marks which axes have been rolled up.
 - Base properties are named immediately with `Dimension:declare(name, type)`.
   Only declared bases (including base descendants) admit `:declare`; derived dimensions admit formulas. A relation may return a derived union.
+  A root must declare its local key type at construction. Use a primitive,
+  a flat product of required primitives or `tq.Unit` for the empty key.
+  The key is total and injective. Subsets inherit their base key.
+  Alternative `inverse = true` properties and a table's `key` option do not
+  redefine fact identity. An external number alone need not imply membership
+  in the target population, especially for independently arriving histories.
   Anonymous base properties are absent; computed expressions may be anonymous.
   For a published receiver, `Receiver.name = expression` publishes a metric on that exact domain, using
   `tq.set_default_namespace(ns)` or `Receiver:with_namespace(ns)`.
@@ -32,12 +64,17 @@ Key rules:
   keys. Rebuilding replaces the module's previous declarations atomically.
 - `tq.file_namespace(name?)` returns an ordinary globally addressable namespace
   keyed by the file path and optional suffix name. Creation does not import it.
-- All six aggregates (`sum`, `count`, `uniq`, `avg`, `min`, `max`) skip null values
+- The six reductions (`sum`, `count`, `uniq`, `avg`, `min`, `max`) skip null values
   and return `null` when no observations remain. Their types include Null unless
   nonemptiness is proven. Count over facts counts existing facts even if a separate
   value is null. The result domain follows the `by` keys. Publishing an aggregate
   on `Bot` sets its declaration domain to `Bot`; a bot without observations and
   every user outside `Bot` get `null`.
+- `:first{by = key, order_by = order, n = 1}` selects a fact or a metric's
+  value on the selected fact. Order is mandatory and ascending; mark a key
+  with `key:desc()` for descending order, also in `lag` and `row_number`.
+  Always break ties by the source fact's full system ID. Count null values as rows. A missing position
+  returns null. See semantics §6.
 - Relations are declared only on the many side as single-valued metrics
   (`Deal.buyer`). There are no reverse collections such as `User.deals`;
   aggregate with `by` and publish the result as an ordinary metric.
@@ -48,35 +85,61 @@ Key rules:
   `tq.is_dimension`, `tq.is_metric`, and the methods `nest`, `assign`, `drop`,
   `describe`, `alias`. Use `tq.namespace` and the methods `x:defined()`,
   `x:as_type(T)`, `a:literal(v, T)`, `x:to_second()`…`x:to_year()`.
+- `tq.one_of{A, B}` proves its branches disjoint for name selection. Same-named
+  fields of the branches (prepared local fields, visible metrics, named tuple
+  roles) are read on the union as one function with the union of the branch
+  types; a branch without the field gives `null`. The proof also holds on a
+  subset of the union and on a reference to it. The union field and the
+  definitions it was selected from are one function, so publishing the union
+  does not make them compete. Building a union reads nothing: an ambiguous name
+  is an error only where it is read, displayed or published. An own field of a
+  local union under a name that came from a branch is a declaration error, and
+  so is a field added to a local branch after the union.
+- An expression whose domain is exactly `Unit` (an aggregate without `by`, or
+  one built only from such) means its value at `tq.unit` in a formula over
+  another receiver: one constant on every fact, the same as `f:at(tq.unit)`.
+  Totals of different sources combine: `Paid:count() / Deal:count()`.
+  It is an error in `when`, in a column equation and as a whole `by` or
+  `order_by` key. Reading `x.name` is unchanged.
+  Write `f:at(tq.unit)` when the domain of `f` only contains `Unit`.
 - `tq.String(T)` denotes strings that can be parsed as a supported target type
   such as `tq.Date`, `tq.Number`, `tq.Integer` or `tq.Time`.
   `tq.String` is the unrestricted string type. `tq.NonZeroNumber` is a separate promise.
-- A cube is a Lua factory built from grouping, aggregates and `tq.one_of`. Each rolled role has type `T | Unit`. `tq.unit` is the typed ALL marker; the built-in display value is the string `"all"`. Preserve roles, level and typed keys (including the actual string `"all"` and real Unit-valued keys). The full grand-total row survives empty input. Ordinary no-key aggregation uses Unit. See semantics §6 and architecture §3.11.
+- A cube is a Lua factory built from grouping, aggregates and `tq.one_of`, shipped as `std.cube` and never built into the engine. Each rolled role has type `T | Unit`. `tq.unit` is the typed ALL marker; the built-in display value is the string `"all"`. Preserve roles, level and typed keys (including the actual string `"all"` and real Unit-valued keys). The full grand-total row survives empty input. Ordinary no-key aggregation uses Unit. See semantics §6 and architecture §3.11.
 - `tq.use(ns, {only, hide, rename, prefix, suffix})` is file-top-level only and
   returns the namespace for explicit access to non-metric objects. Options affect
   only metrics, not object names/access. Separate tq.import and Lua map are absent.
   Export/default alone does not import metrics. Mutual imports do not create execution dependencies.
-- For same-name metrics in a namespace, proven inclusion in both directions means
-  a duplicate key. Inclusion proved in exactly one direction permits both metrics
-  without a witness of strictness. Proven disjointness also permits both.
-  Incomparable overlapping domains and unproved compatibility are distinct
-  registration errors, even without readers.
-- Metric application uses only `x.name`; `x[metric]` and `metric(x)` are absent.
+- One metric name per namespace denotes one function. Reject duplicate domains,
+  overlaps (including nonempty nested domains) and unproved disjointness at
+  registration, even without readers. Visible definitions of one name whose
+  domains are provably disjoint form one function on the union of the domains,
+  whatever namespace each came from. When the field types differ between
+  branches, the result has their union type.
+- A metric is applied by name only as `x.name`; `x[metric]` and `metric(x)` are absent.
+  A built metric expression is applied with the methods `f:at(x)`, `f:inverse(v)` and `f:asof(x)`.
   A positional tuple role is read as `x[n]` with a Lua integer literal `1..n`; `.left`/`.right` are absent.
   The positional product of sets is flat and associative (`A * B * C` is a set of triples).
-  Select full coverage before partial applicability, then the most specific domain.
-  Ambiguity is an error; there is no per-fact dispatch, import-order priority or
-  fallback on null. The selection is fixed in the expression. Builder methods remain.
+  Applicable definitions under one visible name that are not provably disjoint are
+  ambiguous, even if the data happens not to overlap. The error arises only on an
+  unqualified read of that name; importing both namespaces alone is not an error.
+  Coverage and domain nesting give no priority; choose with `with_namespace` or import options.
+  There is no per-fact dispatch, import-order priority or fallback on null. The selection is fixed in the expression. Builder methods remain.
 - `x.name` reads a metric and `x:name(...)` calls a builtin method; the two never
-  shadow each other; `_value` is the technical display setting. Reading a name that is only a
-  method, or calling a name that is only a metric, is an error.
+  shadow each other. Reading a method as a metric or calling a metric as a
+  method is an error.
 - Return a dimension for display: its facts are rows, visible applicable metric
   names are columns. There is no tq.result or separate select-column entity.
-  Show direct metrics; related facts are references, not recursively expanded fields.
-- `D._value = expr` accepts any well-typed TypeQL formula on D that SQL can return as one scalar per fact with a statically known column type. The cell may be NULL. Apply display only in the output projection. Reading `_value` inside a formula is invalid. Keep typed keys for grouping, images and inverse lookup. See semantics §7.8.
+  If no columns are visible, show one `id` column with the full system ID.
+  A fact that is already an ID is shown directly.
+- A present nominal reference displays its full `{"type":…,"key":[…]}` ID.
+  A missing reference displays SQL NULL. Explicit `x.id` also covers null.
+  Choose a name or number explicitly, e.g. `out.buyer_code = Order.buyer.id.key[1]`.
+  The former `D._value` setting is invalid. Serialize IDs only in the output
+  projection. Keep typed keys for grouping, images and inverse lookup. See semantics §7.8.
 - Physical storage never changes logical formulas, types, fact identity or metric
   resolution. SQL = plan + bindings. `D:materialized_as{database, table}` describes a local table with
-  optional `key`, `optional` and `max_lag` settings. `ns.NAME = t` atomically
+  optional `key` and `max_lag` settings. `ns.NAME = t` atomically
   publishes the table and all its bindings. Check each table at publication,
   including its row key, physical types and equations. All published
   materializations automatically participate in recovery and SQL selection.
@@ -104,13 +167,8 @@ Key rules:
   through keys. Display values, including Unit's `"all"`, never identify facts.
 - Join by recovered identity, inner for tables covering all of `D` and left for
   subsets joined to the whole. A partition must provably cover the target
-  without overlap. `optional = true` stores values for all of `D` without
-  enumerating facts or providing set identity. Left-join without a presence
-  guard. Evaluate every equation on physical NULLs for a missing row, so
-  `coalesce(0)` can yield zero. Every `row.COL` has type `declared | nil`,
-  including the short form. Only the identity join column is checked against
-  its declared type. No optional tables over filters, on catalogs or in a
-  partition used as the enumerator.
+  without overlap. There is no table with optional rows: store a property of
+  some facts in a table over that subset and extend it with an ordinary formula.
 - `D:require_storage()` optionally requires static proof of enumeration, identity,
   visible base properties and necessary references. A namespace view limits
   the properties. For derived sets check identity and directly stored visible
@@ -149,7 +207,10 @@ Key rules:
 - The only reverse structures are `cells.users` and `names.users`. No readiness
   flags, separate dependency graph, derived copy tables or JSON inside the core.
 - All saved Lua files under the project root are modules, excluding service
-  directories and the installed SDK. Model Lua has global `tq` and no
+  directories and the installed SDK. The SDK's standard modules are the one
+  exception: ordinary model Lua files shipped with the SDK that join every
+  project and publish functions in the reserved `std` namespace, such as
+  `tq.use("std").cube`. Model Lua has global `tq` and no
   `require`. Publish shared functions as namespace objects. Reads and calls of
   exported Lua functions create execution dependencies on their providers.
 - Lua executes user code and sends declarations and file-scope facts (executed

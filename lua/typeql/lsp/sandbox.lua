@@ -178,14 +178,14 @@ local function set_local_field(value,key,field)
   end
   return rawset(value,key,field)
 end
-local function strict(env)
+local function strict(env,show)
   local declared={}
   for name in pairs(env) do declared[name]=true end
   return setmetatable(env,{
     __index=function(_,name)
       if declared[name] then return nil end
       if name=='require' then return removed_require() end
-      error('undeclared global '..tostring(name),2)
+      error('undeclared global '..show(name),2)
     end,
     __newindex=function(self,name,value) declared[name]=true;rawset(self,name,value) end,
   })
@@ -203,12 +203,13 @@ function M.environment(values)
   libraries.math.randomseed=unavailable('math.randomseed')
   libraries.string.format=deterministic_format
   -- A full collection changes no result; options that report heap state do.
+  local show=ordinal_tostring()
   local raw_collect=base.collectgarbage
   env.collectgarbage=function(option)
     if option==nil or option=='collect' then raw_collect('collect');return 0 end
-    error("collectgarbage('"..tostring(option).."') is unavailable to model code: a module result depends only on saved sources",2)
+    error("collectgarbage('"..show(option).."') is unavailable to model code: a module result depends only on saved sources",2)
   end
-  env.tostring=ordinal_tostring()
+  env.tostring=show
   env.pairs,env.next=ordered_iteration()
   env._G=env
   env.load=function(chunk,name,_,environment)
@@ -218,6 +219,6 @@ function M.environment(values)
   for _,name in ipairs{'load','next','pairs','tostring'} do
     stateful_defaults[env[name]]={env,name}
   end
-  return strict(env)
+  return strict(env,show)
 end
 return M

@@ -6,14 +6,6 @@ use crate::{
     refresh::states,
 };
 
-fn roles(state: &Domain) -> &'static [&'static str] {
-    match state.kind {
-        Kind::History | Kind::Branch(_) => &["id", "revision"],
-        Kind::Identity | Kind::Current => &["id"],
-        _ => &[],
-    }
-}
-
 impl Request<'_> {
     /// Distinct revisions must contribute separately, even in a group
     /// keyed by H.key. Pair observations by the complete state.
@@ -23,29 +15,34 @@ impl Request<'_> {
         state: &Domain,
     ) -> Result<Option<Key>> {
         let mut columns = Vec::new();
-        for &name in roles(state) {
-            let Some(&projection) = state.fields.get(name) else {
+        for path in bindings::history::key_paths(state)? {
+            let Some(&projection) = state.fields.get(&path[0]) else {
                 return Ok(None);
             };
-            let Some(kind) = self.scalar(projection)? else {
+            let Some(mut field) = self.apply(root, projection)? else {
                 return Ok(None);
             };
-            let Some(field) = self.apply(root, projection)? else {
+            for role in &path[1..] {
+                field = self.project_role(field, role)?;
+            }
+            let Some(kind) = self.scalar(field)? else {
                 return Ok(None);
             };
-            columns.push((format!("__observation_{name}"), field, kind));
+            columns.push((format!("__observation_{}", path.join("_")), field, kind));
         }
         Ok((!columns.is_empty()).then_some(Key(columns)))
     }
 
-    /// The scalar rule never identifies a fact by a subset of its tuple ID.
-    /// A more complex layout requires full comparison using the stored key.
+    /// A journal restricts candidates only when every path occurs exactly
+    /// once. For an empty ID, compare the two singleton populations directly.
     pub(super) fn state_roles(
         &self,
         state: &Domain,
         identity: &Key,
     ) -> Result<Option<Vec<String>>> {
-        let mut expected = roles(state).iter().copied().collect::<BTreeSet<_>>();
+        let mut expected = bindings::history::key_paths(state)?
+            .into_iter()
+            .collect::<BTreeSet<_>>();
         if expected.is_empty() || expected.len() != identity.0.len() {
             return Ok(None);
         }
@@ -54,16 +51,10 @@ impl Request<'_> {
             let Some(path) = states::key_path(*metric, state, &mut self.fetch())? else {
                 return Ok(None);
             };
-            let [name] = path.as_slice() else {
-                return Ok(None);
-            };
-            let Some(&projection) = state.fields.get(name) else {
-                return Ok(None);
-            };
-            if !expected.remove(name.as_str()) || self.scalar(projection)? != Some(*kind) {
+            if !expected.remove(&path) || self.scalar(*metric)? != Some(*kind) {
                 return Ok(None);
             }
-            names.push(name.clone());
+            names.push(path.join("."));
         }
         Ok(Some(names))
     }
@@ -131,10 +122,7 @@ impl Request<'_> {
                 let Some(path) = states::key_path(*metric, &input, &mut self.fetch())? else {
                     return Ok(None);
                 };
-                let [role] = path.as_slice() else {
-                    return Ok(None);
-                };
-                if columns.insert(role.clone(), name.clone()).is_some() {
+                if columns.insert(path.join("."), name.clone()).is_some() {
                     return Ok(None);
                 }
             }

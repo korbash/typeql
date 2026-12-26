@@ -45,6 +45,15 @@ pub(super) enum PremiseSource {
     Synthetic(ResolvedSource),
 }
 
+/// Sets computed from a history (`H:current()`, `H:known()`), by address.
+/// Merging the overlapping members of a union keeps only canonical recipes,
+/// and the recipe of such a set does not say how to enumerate it.
+#[derive(Default)]
+pub(super) struct DerivedSets {
+    declarations: HashMap<String, CellId>,
+    seen: HashSet<CellId>,
+}
+
 #[cfg(test)]
 fn copied_conditions(size: usize) {
     crate::interrupt::count_work_units(crate::interrupt::WorkKind::PopulationConditions, size as u64);
@@ -233,7 +242,7 @@ impl Planner<'_> {
                 self.history_rows(formula, key, domain)
             }
             Kind::Filter { .. } => self.filter_rows(formula, population, conditions),
-            Kind::Image { input, key: image } | Kind::Group { input, key: Some(image) } => {
+            Kind::Image { input, key: image, .. } | Kind::Group { input, key: Some(image), .. } => {
                 Ok(vec![self.image(formula, key, population.unary_input(input), image, conditions)?])
             }
             Kind::Union(_) => self.union_rows(formula, source, None, conditions),
@@ -255,8 +264,54 @@ impl Planner<'_> {
                 crate::semantic_plan::identity::BuiltinKind::Unit,
             )))
             | Kind::Group { key: None, .. } => Ok(vec![self.unit(key.to_owned())]),
+            Kind::Nominal(domain) if self.derived_sets.declarations.contains_key(key) => {
+                let id = self.derived_sets.declarations[key];
+                let cell = self.fetch().cell(&id)?;
+                match self.branch_rows(&cell.formula, key)? {
+                    Some(scopes) => Ok(scopes),
+                    None if super::history::derived(&cell.formula) => self.history_rows(&cell.formula, key, domain),
+                    None => self.recovered_selects(source, key, conditions),
+                }
+            }
+            Kind::Nominal(_) => match self.branch_rows(formula, key)? {
+                Some(scopes) => Ok(scopes),
+                None => self.recovered_selects(source, key, conditions),
+            },
             _ => self.recovered_selects(source, key, conditions),
         }
+    }
+
+    /// Remember the derived sets below `source` before its recipe is merged.
+    pub(super) fn remember_derived(&mut self, source: &Source) -> Result<()> {
+        let mut pending = Vec::new();
+        source.visit_inputs(&mut |id| {
+            pending.push(*id);
+            Ok(())
+        })?;
+        while let Some(id) = pending.pop() {
+            if !self.derived_sets.seen.insert(id) {
+                continue;
+            }
+            crate::interrupt::planning_charge(1)?;
+            let cell = self.fetch().cell(&id)?;
+            // The input of an image or of groups is the set its key is read on.
+            let source = match &cell.result.value {
+                Plan::Set { source: Some(source), .. } => source,
+                Plan::Metric(plan) => &plan.source,
+                _ => continue,
+            };
+            if super::history::declares_rows(&cell.formula) {
+                if let Some(recipe) = self.set_source(&cell)? {
+                    self.derived_sets.declarations.insert(recipe.address().to_owned(), id);
+                }
+                continue;
+            }
+            source.visit_inputs(&mut |id| {
+                pending.push(*id);
+                Ok(())
+            })?;
+        }
+        Ok(())
     }
 
     /// Named/field-prepared set aliases preserve the population address.
@@ -775,8 +830,10 @@ impl Planner<'_> {
         Ok(sides)
     }
 
-    /// Overlapping computed populations are deduplicated by typed identity
-    /// above UNION ALL. Each input is still the shared logical recipe.
+    /// Overlapping computed populations keep one row per typed identity. Two
+    /// enumerations that already have one row per fact are matched by a full
+    /// join; more inputs are grouped above UNION ALL. Each input is still the
+    /// shared logical recipe.
     fn value_union_rows(
         &mut self,
         formula: &CellFormula,
@@ -820,11 +877,31 @@ impl Planner<'_> {
         for ((scope, _), fact) in inputs.into_iter().zip(laid) {
             selects.push(self.select(vec![fact.aliased("value")], scope)?);
         }
-        let inputs = self.cte(&Query::union(selects, true), "fact_inputs")?;
-        let fact = Sql::column("f", "value", physical, true);
-        let mut unique = Select::new(vec![fact.clone().aliased("value")]);
-        unique.from = Some(From::aliased(inputs, "f"));
-        unique.clauses.push(Clause::Group(vec![fact]));
+        let value = |alias| Sql::column(alias, "value", physical, true);
+        let unique = match <[Query; 2]>::try_from(selects) {
+            Ok([left, right]) => {
+                let mut unique = Select::new(vec![
+                    Sql::value(crate::sql::relation::ValueOp::Coalesce, [value("l"), value("r")]).aliased("value"),
+                ]);
+                unique.from = Some(From::aliased(self.cte(&left, "fact_inputs")?, "l"));
+                unique.joins.push(crate::sql::relation::JoinClause::Full {
+                    target: From::aliased(self.cte(&right, "fact_inputs")?, "r"),
+                    keys: vec![crate::sql::relation::JoinKey {
+                        probe: Sql::column("l", "value", physical, false),
+                        column: "value".into(),
+                        null_safe: false,
+                    }],
+                });
+                unique
+            }
+            Err(selects) => {
+                let inputs = self.cte(&Query::union(selects), "fact_inputs")?;
+                let mut unique = Select::new(vec![value("f").aliased("value")]);
+                unique.from = Some(From::aliased(inputs, "f"));
+                unique.clauses.push(Clause::Group(vec![value("f")]));
+                unique
+            }
+        };
         let relation = self.cte(&unique.query(), "facts")?;
         let alias = self.alias("q");
         let mut rows = Rows::new(
@@ -1192,7 +1269,8 @@ impl Planner<'_> {
             Some(dtype) => super::stored::nominal_domain(dtype)?,
             None => None,
         };
-        if !rows.fact_value.is_empty() {
+        // A whole-union read can carry one physical key shared by several roots.
+        if !rows.fact_value.is_empty() || rows.domain.is_none() {
             rows.recovered_type = recovered;
         }
         Ok(())
@@ -1353,8 +1431,12 @@ impl Planner<'_> {
                 Column {
                     name: name.clone(),
                     kind: result.storage_kind()?,
-                    // Scan compatibility uses the declared physical column. The
-                    // inverse reads its nullable carrier in its own expression.
+                    // What the reader promises on its facts. SQL never takes
+                    // it for the stored value: a scan and a reference to its
+                    // columns carry the physical value, which admits NULL
+                    // until a condition of that very SQL excludes it. The
+                    // promise enters where a cell of the reader is read on
+                    // the reader's facts (`Planner::metric`).
                     nullable,
                     physical_type: Some(physical),
                     document: if result.has_product_type()
@@ -1388,10 +1470,9 @@ impl Planner<'_> {
                     if self.untrusted.is_some_and(|test| test.null_keys(binding)) {
                         (Vec::new(), false)
                     } else {
-                        let scalar = row_key.is_scalar();
                         (
                             row_key.parts.into_iter().map(|part| part.name).collect(),
-                            scalar,
+                            row_key.null_excludes_row,
                         )
                     };
                 (
@@ -1550,8 +1631,8 @@ impl Planner<'_> {
 
     pub(super) fn document_storage(
         &self, binding: &str, name: &str,
-    ) -> Option<crate::model::DocumentStorage> {
-        self.reads.get(binding)?.members.get(name)?.document
+    ) -> Option<&crate::model::DocumentFormat> {
+        self.reads.get(binding)?.members.get(name)?.document.as_ref()
     }
 
     /// The stored value of a column as it is, without reading its kinds.
@@ -1561,15 +1642,14 @@ impl Planner<'_> {
             .reads
             .get_mut(binding)
             .ok_or_else(|| crate::CoreError::Internal("column of an unregistered read".into()))?;
-        let Some(column) = read.members.get(name) else {
+        if !read.members.contains_key(name) {
             return defect("column outside the representation");
-        };
-        let nullable = column.nullable;
+        }
         read.raw.insert(name.to_owned());
         Ok(rows.at(
             &format!("__typeql_stored_{name}"),
             PhysicalType::Variant,
-            nullable,
+            true,
         ))
     }
 
@@ -1589,14 +1669,13 @@ impl Planner<'_> {
                 "the column {name} of values without a common layout"
             ));
         }
-        let nullable = column.nullable;
         read.demanded.insert(name.to_owned());
         // A mixed column is decoded once, in the read: its typed columns
         // are read back as one logical value.
         if column.stored_key.is_some() {
             return Ok(rows.logical(name));
         }
-        Ok(rows.at(name, physical, nullable))
+        Ok(rows.at(name, physical, true))
     }
 }
 
@@ -1693,6 +1772,61 @@ impl Reads {
             && matches!(relation, RelationRef::Cte(name) if name == &read.name)
     }
 
+    /// Every required scan constraint must hold on the current rows when
+    /// the specified column is present. Two bindings of the same pinned
+    /// table may have different row keys or unrelated physical columns.
+    /// Membership needs inclusion of values, not equality of row sets.
+    pub(super) fn covers_column(
+        &self,
+        reader: &str,
+        current: &RelationRef,
+        binding: &str,
+        target: &RelationRef,
+        column: &crate::sql::relation::ColumnRef,
+    ) -> bool {
+        let (Some(from), Some(to)) = (self.get(reader), self.get(binding)) else {
+            return false;
+        };
+        let (ReadStorage::Table(source), ReadStorage::Table(table)) = (&from.storage, &to.storage)
+        else { return false };
+        if source != table { return false; }
+        let (Some(known), Some(required)) = (from.predicates(current), to.predicates(target)) else {
+            return false;
+        };
+        let shared = from.name == to.name;
+        let same_scalar = |name: &str| {
+            let (Some(a), Some(b)) = (from.members.get(name), to.members.get(name)) else {
+                return false;
+            };
+            a.physical_type == b.physical_type && a.kind == b.kind
+                && a.stored_key.is_none() && b.stored_key.is_none()
+                && a.document.is_none() && b.document.is_none()
+        };
+        if !shared {
+            if !same_scalar(&column.name) { return false; }
+            // Read::query also rejects a null scalar row key, even if
+            // the author supplied no explicit row predicate.
+            if to.scalar_key && to.key.first() != Some(&column.name)
+                && !(from.scalar_key && from.key == to.key) {
+                return false;
+            }
+        }
+        let alias = crate::sql::table_alias(table);
+        let present = column.at(&alias, &column.name).is_null(true);
+        required.iter().all(|test| {
+            if test.decided() == present { return true; }
+            if !known.contains(test) { return false; }
+            // ColumnRef equality alone checks only the address.
+            let mut compatible = true;
+            if !shared {
+                test.visit_columns(&mut |c| {
+                    compatible &= c.relation == alias && same_scalar(&c.name);
+                });
+            }
+            compatible
+        })
+    }
+
     pub(super) fn physical_names(&self) -> HashSet<String> {
         self.reads
             .values()
@@ -1765,7 +1899,6 @@ impl Reads {
                         select.from =
                             Some(From::aliased(RelationRef::Cte(read.name.clone()), alias));
                         if !residual.is_empty() {
-                            select.scan_filter = true;
                             select.clauses.push(Clause::Where(residual));
                         }
                         select.query()
@@ -1834,6 +1967,15 @@ fn shared_filtered_scan_forwards_columns_through_its_value_stage() {
 }
 
 impl Read {
+    fn predicates(&self, relation: &RelationRef) -> Option<&[Sql]> {
+        let RelationRef::Cte(name) = relation else { return None };
+        if name == &self.name {
+            return Some(&[]);
+        }
+        self.variants.iter().find(|(variant, _)| name == variant)
+            .map(|(_, tests)| tests.as_slice())
+    }
+
     /// The projection of a column read from `raw`: a mixed column decoded
     /// by the kind of each value, any other column as stored.
     fn projected(
@@ -1847,7 +1989,7 @@ impl Read {
         let raw = raw.typed(PhysicalType::Variant);
         let decoded = crate::sql::decode_stored(
             raw.clone(),
-            column.document,
+            column.document.as_ref(),
             layout,
             &mut Vec::new(),
             &|path| {
@@ -1891,36 +2033,9 @@ impl Read {
         match &self.storage {
             ReadStorage::Table(table) => {
                 let alias = crate::sql::table_alias(table);
-                let raw = |column: &Column| {
-                    let physical = match column.stored_key {
-                        Some(_) => PhysicalType::Variant,
-                        None => column.physical_type.unwrap_or(PhysicalType::Variant),
-                    };
-                    Ok(Sql::column(&alias, &column.name, physical, column.nullable))
-                };
-                let mut projection = demanded
-                    .iter()
-                    .map(|column| Self::projected(column, raw(column)?, shape))
-                    .collect::<std::result::Result<Vec<_>, crate::CoreError>>()?;
-                projection.extend(self.stored(&raw)?);
-                if projection.is_empty() {
-                    projection.push(Sql::int(1).aliased("__row"));
-                }
-                let mut select = Select::new(projection);
-                select.from = Some(From::aliased(RelationRef::Table(table.clone()), &alias));
-                if let Some((database, table)) = &self.scan {
-                    // Decoding the mandatory key is part of reading the
-                    // table. A nullable physical key needs a real filter.
-                    let key_only = predicates.is_empty()
-                        && self.scalar_key
-                        && self
-                            .members
-                            .get(&self.key[0])
-                            .is_some_and(|column| !column.nullable);
-                    select.cost_origin =
-                        crate::sql::relation::cost::Origin::scan(database, table, key_only, origin);
-                }
-                // A row whose whole scalar key is null is not a fact.
+                // A row whose whole scalar key is null is not a fact. This
+                // test reads the physical carrier, which admits NULL: the
+                // key's declared type holds only on the rows it keeps.
                 let mut conditions = predicates.to_vec();
                 if self.scalar_key {
                     let key_name = &self.key[0];
@@ -1929,7 +2044,7 @@ impl Read {
                             &alias,
                             key_name,
                             column.physical_type.unwrap_or(PhysicalType::Variant),
-                            column.nullable,
+                            true,
                         );
                         // A pushed predicate may already be this test.
                         let tested = |condition: &Sql| match condition.0.as_ref() {
@@ -1957,6 +2072,41 @@ impl Read {
                             ),
                         );
                     }
+                }
+                let raw = |column: &Column| {
+                    let physical = match column.stored_key {
+                        Some(_) => PhysicalType::Variant,
+                        None => column.physical_type.unwrap_or(PhysicalType::Variant),
+                    };
+                    // The scan holds the stored values: a column admits
+                    // NULL unless the conditions of this very scan exclude
+                    // it. What a reader promises about its facts is no
+                    // property of the stored rows.
+                    let nullable = column.stored_key.is_some()
+                        || !crate::sql::relation::excludes_null(&conditions, &alias, &column.name);
+                    Ok(Sql::column(&alias, &column.name, physical, nullable))
+                };
+                let mut projection = demanded
+                    .iter()
+                    .map(|column| Self::projected(column, raw(column)?, shape))
+                    .collect::<std::result::Result<Vec<_>, crate::CoreError>>()?;
+                projection.extend(self.stored(&raw)?);
+                if projection.is_empty() {
+                    projection.push(Sql::int(1).aliased("__row"));
+                }
+                let mut select = Select::new(projection);
+                select.from = Some(From::aliased(RelationRef::Table(table.clone()), &alias));
+                if let Some((database, table)) = &self.scan {
+                    // Decoding the mandatory key is part of reading the
+                    // table. A nullable physical key needs a real filter.
+                    let key_only = predicates.is_empty()
+                        && self.scalar_key
+                        && self
+                            .members
+                            .get(&self.key[0])
+                            .is_some_and(|column| !column.nullable);
+                    select.cost_origin =
+                        crate::sql::relation::cost::Origin::scan(database, table, key_only, origin);
                 }
                 if !conditions.is_empty() {
                     select.clauses.push(Clause::Where(conditions));
@@ -2003,7 +2153,7 @@ impl Read {
                     projection.extend(self.stored(&missing)?);
                     selects.push(row(projection, true));
                 }
-                Ok(Query::union(selects, true))
+                Ok(Query::union(selects))
             }
         }
     }

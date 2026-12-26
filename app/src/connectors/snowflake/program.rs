@@ -219,6 +219,13 @@ END IF;",
     /// Pair jobs only return typed key and delivery fields. Truncating the
     /// serialized witness would lose long IDs or cut through JSON escapes.
     pub(super) fn pair_check(&mut self, sql: &str) {
+        self.row_guard("pair", sql);
+        self.job("0");
+    }
+
+    /// Refuse the transaction and return the first row of `sql`. Such guards
+    /// of the adapter are not jobs of a plan.
+    pub(super) fn row_guard(&mut self, kind: &str, sql: &str) {
         writeln!(
             self.body,
             "SELECT MAX(example) INTO :tq_example FROM (
@@ -227,11 +234,10 @@ END IF;",
         );
         IF (tq_example IS NOT NULL) THEN
             ROLLBACK;
-            RETURN 'check: pair ' || tq_example;
+            RETURN 'check: {kind} ' || tq_example;
         END IF;"
         )
         .unwrap();
-        self.job("0");
     }
 
     /// Return one bounded violation from the compiler's diagnostic projection.
@@ -345,7 +351,7 @@ IF (NOT tq_ok) THEN RAISE tq_rejected; END IF;"
     }
 
     /// Before generating any target work, move the complete admission
-    /// sequence (fence, CAS, approvals, log) to the publication boundary.
+    /// sequence (fence, CAS, log) to the publication boundary.
     /// No transaction can return success without executing that sequence.
     pub(super) fn defer_admission(&mut self) -> Result<(), &'static str> {
         if self.jobs != 0

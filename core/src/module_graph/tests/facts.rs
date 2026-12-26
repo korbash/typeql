@@ -12,7 +12,7 @@ use serde_json::{json, Value};
 
 fn fields() -> Vec<Value> {
     vec![
-        json!({"kind":"field","ref":"@typeql:id","domain":"@typeql:d","name":"id",
+        json!({"kind":"field","ref":"@typeql:id","domain":"@typeql:d","name":"serial",
             "returns":"integer","options":{"kind":"table","entries":{"s:inverse":{"value":true}}}}),
         json!({"kind":"field","ref":"@typeql:v","domain":"@typeql:d","name":"version","returns":"integer"}),
     ]
@@ -106,7 +106,7 @@ fn changes_on_an_ordinary_domain_is_rejected_without_publishing_or_changing_cell
             for (key, declaration) in store.cell_namespace_members(&"fixture".into())? {
                 if let CellNameKey::Metric { name, .. } = key {
                     let result = store.require_result(&declaration.cell)?;
-                    metrics.insert(name, (declaration.cell, result.type_hash));
+                    metrics.insert(name, (declaration.cell, result.type_id()));
                 }
             }
             Ok::<_, crate::CoreError>(metrics)
@@ -204,7 +204,7 @@ fn conditional_reference_reserves_null_only_for_a_total_injective_key() -> Resul
         "ref":"@typeql:versions","left":literal(2),"right":literal(3)}),
     );
     records.extend([
-        json!({"kind":"dimension","ref":"@typeql:user","name":"User","arguments":0}),
+        json!({"kind":"dimension","ref":"@typeql:user","name":"User","arguments":1,"options":{"kind":"table","entries":{"s:key":{"dimension":{"$typeql_builtin":"Number"}}}}}),
         json!({"kind":"field","ref":"@typeql:uid","domain":"@typeql:user","name":"uid","returns":"integer",
             "options":{"kind":"table","entries":{"s:inverse":{"value":true}}}}),
         json!({"kind":"field","ref":"@typeql:label","domain":"@typeql:user","name":"label","returns":"string"}),
@@ -260,7 +260,7 @@ fn filtered_product_projections_are_not_source_cells() -> Result<()> {
         let x = if reference {
             records.push(
                 json!({"kind":"member","ref":"@typeql:link","receiver":"@typeql:x",
-                "name":"id","scope":{"namespace":"fixture"}}),
+                "name":"serial","scope":{"namespace":"fixture"}}),
             );
             "@typeql:link"
         } else {

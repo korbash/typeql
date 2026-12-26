@@ -6,7 +6,6 @@
 use super::scope::{Binding, HeldRead, RecoveredBinding, RowsId, Scope};
 use super::layout::{Access, Value};
 use super::{defect, unsupported, Planner, Result};
-use crate::semantic_plan::domains::Domain;
 use crate::semantic_plan::source::{cell_source, ResolvedSource};
 use crate::semantic_plan::values::{Source, StaticType, Value as Plan};
 use crate::semantic_plan::Expr;
@@ -70,6 +69,9 @@ pub(super) struct MetricPart {
     name: String,
     columns: Vec<Value>,
     positions: std::collections::HashMap<CellId, usize>,
+    /// A reader tests that the part holds a fact: its key is read even when
+    /// no metric is.
+    tested: bool,
 }
 
 impl Planner<'_> {
@@ -179,6 +181,16 @@ impl Planner<'_> {
                     return self.apply_on_fact(function, &fact, rows);
                 }
             }
+            // The rows of a stored history hold the states of each of its
+            // branches: a metric of a branch reads the state where it has the
+            // label of the branch, and is null on the other states.
+            if !self.grouped(function)? {
+                if let Some(branch) = self.held_branch(formula.id()?, rows)? {
+                    let held = self.bind(rows, key, Binding::Projection(branch.projection));
+                    let value = super::guard::guarded(self.cell(function, held)?, &branch.holds);
+                    return Ok(self.choice(vec![(branch.holds, value)], Value::null()));
+                }
+            }
             // Rows recovered for a declared set that contains this one hold
             // its facts among others: the metric reads the fact where it
             // belongs to the set.
@@ -188,6 +200,19 @@ impl Planner<'_> {
                         let fact = self.fact_of(&own, rows)?;
                         return self.apply_on_fact(function, &fact, rows);
                     }
+                }
+            }
+            // The rows of `current()` hold one state for each object. A set
+            // of the same keys contains the object and names it by the key.
+            if let (Some(_), StaticType::Set(dtype), Some(own)) =
+                (&current.domain, &value.r#type, current.whole.as_ref())
+            {
+                if matches!(current.binding(own), Some(Binding::Projection(_)))
+                    && super::stored::nominal_domain(dtype)? == current.domain
+                    && super::history::carries_key(&source, self.fetch())?
+                {
+                    let fact = self.fact_of(own, rows)?;
+                    return self.apply_on_fact(function, &fact, rows);
                 }
             }
             // A union one of whose members the rows hold, a set that contains
@@ -217,6 +242,27 @@ impl Planner<'_> {
                 if let Some(Binding::Product { fact }) = current.binding(population) {
                     if nominal.is_some() || membership == Some(true) {
                         return self.apply_on_fact(function, fact, rows);
+                    }
+                    // A filtered set has no rows of its own here: the metric
+                    // is read on the fact where the set contains it.
+                    if let (true, Some(_), Plan::Set { source: Some(set), .. }) =
+                        (current.symbolic_population.is_some(), source.filter(), &value.value)
+                    {
+                        let holds = match self.known_membership(formula, fact, &source)? {
+                            Some(holds) => holds,
+                            None => {
+                                let member = Expr::Node(Box::new(crate::formula::Expression {
+                                    meta: Default::default(),
+                                    kind: crate::formula::ExpressionKind::Field {
+                                        plan: set.clone(),
+                                        name: crate::model::FACT_IDENTITY.into(),
+                                    },
+                                }));
+                                self.membership(formula, fact, &member, set, rows)?
+                            }
+                        };
+                        let value = super::guard::guarded(self.apply_on_fact(function, fact, rows)?, &holds);
+                        return Ok(self.choice(vec![(holds, value)], Value::null()));
                     }
                 }
             }
@@ -290,48 +336,50 @@ impl Planner<'_> {
             return defect("metric without a population");
         };
         let population = source.address();
-        if let Some(members) = source.union_members() {
-            // A pointwise formula on a union of whole nominal populations
-            // can read a known fact directly. Its domain still guards null
-            // and facts outside the union. Windows and aggregates retain
-            // their declaration population's relation.
-            if let Access::Fact {
-                base: Some(base), ..
-            } = &fact.shape
-            {
-                let dtype = crate::semantic_plan::Type::Base(base.clone());
-                let mut keys = Vec::new();
-                let mut inside = false;
-                let mut nominal = true;
-                for member in members {
-                    crate::interrupt::check()?;
-                    let Some(domain) = member.nominal_domain() else {
-                        nominal = false;
-                        break;
-                    };
-                    inside |= dtype.subtype(domain)?;
-                    keys.push(member.address());
-                }
-                if nominal && inside && self.aggregate_depth(function)? == 0 {
-                    let mut held = self.bind_fact(rows, population, fact.clone());
-                    // Bind each constituent explicitly on this fact. Nested
-                    // applications replace their own bindings, so no search
-                    // through unrelated product/union facts is needed.
-                    for member in keys {
-                        held =
-                            self.bind(held, member, Binding::Product { fact: fact.clone() });
+        if source.union_members().is_some() {
+            // One binding can supply the entire union, including stored
+            // branch tags. Its lookup already found the row for this fact.
+            if let Some((found, key)) = fact.held_row() {
+                if self.rows(found).binding(population).is_some() {
+                    if let Some(value) = self.stored_read(function, found)? {
+                        let present = key.clone().is_null(true);
+                        let value = super::guard::guarded(value, &present);
+                        return Ok(if value.sql.nulls_with(key) {
+                            value
+                        } else {
+                            self.choice(vec![(present, value)], Value::null())
+                        });
                     }
-                    let result = self.cell(function, held)?;
-                    return Ok(self.choice(
-                        vec![(fact.sql.clone().is_null(true), result)],
-                        Value::null(),
-                    ));
                 }
             }
-            // One relation and one lookup for the entire union reference,
-            // rather than a separate relation/lookup for each alternative.
-            if !matches!(fact.shape, Access::Routes(_)) || self.aggregate_depth(function)? > 0 {
-                return self.derived_metric(function, fact, &cell.formula, &plan.source, population, None);
+            // A pointwise formula may read the held fact. Its actual rows
+            // bind just the populations they enumerate; a filtered sibling
+            // is never presumed true because the union contains the fact.
+            let pointwise = self.aggregate_depth(function)? == 0
+                || (self.holds_population(fact, population)
+                    && crate::semantic_plan::values::pointwise_field(function, self.fetch())?);
+            if pointwise {
+                if let Access::Fact { rows: at, .. } = &fact.shape {
+                    if let Some(holds) = self.known_membership(&cell.formula, fact, &source)? {
+                        if holds == Sql::bool(false) {
+                            return Ok(Value::null());
+                        }
+                        // The presence guard below limits evaluation to this
+                        // very lookup hit. Its partition identifies which
+                        // physical recipe supplies the key, even for LEFT JOIN.
+                        let held = match *at {
+                            Some(found) => self.bind_symbolic(found, population, fact.clone()),
+                            None => self.bind_fact(rows, population, fact.clone())?,
+                        };
+                        let result = self.cell(function, held)?;
+                        let result = super::guard::guarded(result, &holds);
+                        return Ok(self.choice(vec![(holds, result)], Value::null()));
+                    }
+                }
+            }
+            // Windows and aggregates retain their declaration population.
+            if !matches!(fact.shape, Access::Routes(_)) || !pointwise {
+                return self.derived_metric(function, fact, &cell.formula, &plan.source, population);
             }
         }
         match &fact.shape {
@@ -347,6 +395,14 @@ impl Planner<'_> {
                     results.push((when, result));
                 }
                 return Ok(self.choice(results, Value::null()));
+            }
+            // A scalar image contains values, not the declared facts
+            // that happen to use those values as their local keys.
+            Access::Fact { base: None, rows: Some(at), product: None, .. }
+                if self.rows(*at).scalar_image(fact.sql.physical())
+                    && source.nominal_domain().is_some_and(|domain| domain.nominal_root().is_some()) =>
+            {
+                return Ok(Value::null());
             }
             // A fact of a base outside the function's domain gives null.
             Access::Fact {
@@ -375,6 +431,22 @@ impl Planner<'_> {
             if self.rows(*found).binding(population).is_some() {
                 return self.cell(function, *found);
             }
+            // A state on the rows of its stored history is a state of a
+            // branch where it has the label of the branch: a formula or a
+            // property of the branch reads it there, and nothing is looked up.
+            if let (
+                crate::storage::cell_operation::Operation::Formula { .. }
+                | crate::storage::cell_operation::Operation::SourceField { .. },
+                Some(crate::storage::CellInput::Cell(domain)),
+            ) = (&cell.formula.operation, cell.formula.inputs.first())
+            {
+                if let Some(branch) = self.held_branch(*domain, *found)? {
+                    let held = self.bind(*found, population, Binding::Projection(branch.projection));
+                    let holds = Sql::predicates(true, true, [fact.sql.clone().is_null(true), branch.holds]);
+                    let value = super::guard::guarded(self.cell(function, held)?, &holds);
+                    return Ok(self.choice(vec![(holds, value)], Value::null()));
+                }
+            }
             // An inverse may have found the fact in a separately stored
             // subset. Its rows bind the subset alone, even when they already
             // supply this declaration of the parent. Keep the lookup's
@@ -402,6 +474,17 @@ impl Planner<'_> {
         // bases) has no rows to find the fact in: the function reads the fact
         // itself, and its parts find their own rows.
         if self.attempt.recovery(population)?.is_none() {
+            if super::history::carries_key(&source, self.fetch())? {
+                // A typed fact already belongs to Known. Only enumeration
+                // (including an arbitrary inverse) needs incoming histories.
+                let fact = self.fact_within(fact, &source)?;
+                let held = self.bind_fact(rows, population, fact.clone())?;
+                let value = self.cell(function, held)?;
+                if fact.sql.nullable() {
+                    return Ok(self.choice(vec![(super::layout::missing(&fact, true), value)], Value::null()));
+                }
+                return Ok(value);
+            }
             if source.nominal_domain().is_some() && self.derived_history(&plan.source)? {
                 return self.derived_metric(
                     function,
@@ -409,7 +492,6 @@ impl Planner<'_> {
                     &cell.formula,
                     &plan.source,
                     population,
-                    None,
                 );
             }
             if source.filter().is_some() {
@@ -417,7 +499,7 @@ impl Planner<'_> {
                 // the function's population: it is read on those rows where
                 // the filters pass, without finding the fact again.
                 if let Access::Fact { rows: Some(found), .. } = &fact.shape {
-                    if let Some((tests, below)) = self.filters_on_rows(&cell.formula, &plan.source, *found)? {
+                    if let Some((tests, below)) = self.filters_on_rows(&cell.formula, &source, *found)? {
                         let binding = self.rows(*found).binding(&below).cloned()
                             .ok_or_else(|| crate::CoreError::Internal("rows without their population".into()))?;
                         let held = self.bind(*found, population, binding);
@@ -425,94 +507,13 @@ impl Planner<'_> {
                         return Ok(self.choice(vec![(tests, value)], Value::null()));
                     }
                 }
-                return self.derived_metric(function, fact, &cell.formula, &plan.source, population, None);
+                return self.derived_metric(function, fact, &cell.formula, &plan.source, population);
             }
-            let held = self.bind_fact(rows, population, fact.clone());
+            let fact = self.fact_within(fact, &source)?;
+            let held = self.bind_fact(rows, population, fact)?;
             return self.cell(function, held);
         }
-        self.derived_metric(function, fact, &cell.formula, &plan.source, population, None)
-    }
-
-    /// Read a metric whose value already travels with the reference as its
-    /// storage key, including null for an absent reference.
-    pub(super) fn carried_metric(
-        &mut self,
-        function: &CellId,
-        fact: &Value,
-        dtype: &crate::semantic_plan::Type,
-    ) -> Result<Option<Value>> {
-        if let Some(base) = super::stored::nominal_domain(dtype)? {
-            if let Some((key, result)) = self.reference_key_metric(dtype)? {
-                let same = *function == key
-                    || (self.metric_behind(*function)? == self.metric_behind(key)?
-                        && match Domain::metric_cell(function, &mut self.fetch)? {
-                            Some(domain) => domain.covers(&Domain::typed(dtype.clone()))?,
-                            None => false,
-                        });
-                if same {
-                    use crate::sql::{relation::ValueOp, scalar, scalar::PhysicalType};
-                    let carrier = PhysicalType::logical(&result)?;
-                    let payload = self.payload(fact, &base, carrier);
-                    let sql = if super::layout::always_null(&payload) && !payload.may_raise() {
-                        scalar::typed_null(carrier)
-                    } else if carrier != PhysicalType::Variant && payload.physical() != carrier {
-                        Sql::value(ValueOp::IdentityPayload { carrier, exact: false }, [payload])
-                    } else {
-                        payload
-                    };
-                    return Ok(Some(self.with_layout(Value::plain(sql), &result)?));
-                }
-            }
-        }
-        Ok(None)
-    }
-
-    /// Apply a metric on a typed reference. A declared subset may recover
-    /// its facts by another total injective metric of the base. Read the
-    /// base through that key when the reference carries it.
-    pub(super) fn apply_on_typed_fact(
-        &mut self,
-        function: &CellId,
-        fact: &Value,
-        dtype: &crate::semantic_plan::Type,
-        rows: RowsId,
-    ) -> Result<Value> {
-        if dtype.refinement_parent().is_none() || dtype.nominal_root().is_none() {
-            return self.apply_on_fact(function, fact, rows);
-        }
-        let cell = self.fetch().cell(function)?;
-        let Plan::Metric(plan) = &cell.result.value else {
-            return defect("application of a non-metric");
-        };
-        let Some(source) = cell_source(&cell, self.fetch())? else {
-            return defect("metric without a population");
-        };
-        let Some(domain) = source.nominal_domain() else {
-            return self.apply_on_fact(function, fact, rows);
-        };
-        if domain.nominal_root() != dtype.nominal_root()
-            || !dtype.subtype(domain)?
-            || domain.subtype(dtype)?
-        {
-            return self.apply_on_fact(function, fact, rows);
-        }
-        if let Access::Fact { rows: Some(found), .. } = &fact.shape {
-            if let Some(value) = self.declared_read(function, *found)? {
-                return Ok(value);
-            }
-            if let Some(value) = self.stored_read(function, *found)? {
-                return Ok(value);
-            }
-        }
-        if let Some(value) = self.declared_on_subset(function, fact, dtype)? {
-            return Ok(value);
-        }
-        if let Some(key) = self.shared_subset_key(dtype, domain)? {
-            if let Some(probe) = self.carried_metric(&key, fact, dtype)? {
-                return self.derived_metric(function, &probe, &cell.formula, &plan.source, source.address(), Some(key));
-            }
-        }
-        self.apply_on_fact(function, fact, rows)
+        self.derived_metric(function, fact, &cell.formula, &plan.source, population)
     }
 
     /// A property of a base without a recovery that the record of the stored
@@ -538,62 +539,137 @@ impl Planner<'_> {
                 return Ok(Some(value));
             }
         }
-        Ok(Some(self.derived_metric(function, fact, &cell.formula, &subset, &population, None)?))
+        Ok(Some(self.derived_metric(function, fact, &cell.formula, &subset, &population)?))
     }
 
-    /// The subset key can find base rows only if the same metric is also
-    /// total and injective on the base.
-    fn shared_subset_key(
-        &mut self,
-        subset: &crate::semantic_plan::Type,
-        base: &crate::semantic_plan::Type,
-    ) -> Result<Option<CellId>> {
-        let (Some((carried, _)), Some((identity, _))) = (
-            self.reference_key_metric(subset)?,
-            self.reference_key_metric(base)?,
-        ) else {
-            return Ok(None);
+    /// An encoded identity carries its base beside its key. A set of one base
+    /// reads the bare key where the identity has that base.
+    fn fact_within(&mut self, fact: &Value, source: &ResolvedSource) -> Result<Value> {
+        let base = match source.nominal_domain().map(super::stored::nominal_domain).transpose()?.flatten() {
+            Some(base) if matches!(fact.shape, Access::EncodedIdentity) => base,
+            _ => return Ok(fact.clone()),
         };
-        let carried = self.metric_behind(carried)?;
-        if carried == self.metric_behind(identity)? {
-            return Ok(None);
-        }
-        let (_, key) = self.fetch().read(&carried)?;
-        let Plan::Metric(metric) = key.value else { return Ok(None); };
-        if !metric.unique || metric.properties.nullable {
-            return Ok(None);
-        }
-        let Some(domain) = Domain::metric_cell(&carried, &mut self.fetch)? else {
-            return Ok(None);
+        let carrier = match self.read_kind(&crate::semantic_plan::Type::Base(base.clone()))? {
+            Some(super::layout::ReadKind::Reference { key, .. }) => key,
+            _ => PhysicalType::Variant,
         };
-        Ok(domain.covers(&Domain::typed(base.clone()))?.then_some(carried))
+        Ok(self.fact_of_base(fact, &base, carrier))
     }
 
-    fn bind_fact(&mut self, rows: RowsId, key: &str, fact: Value) -> RowsId {
-        // Part and base assumptions describe the current row's fact, not
-        // another fact found through a reference or a role of a product.
-        let same_fact = matches!(fact.shape, Access::Fact { rows: Some(at), .. } if at == rows)
+    /// Whether `fact` is the one the rows enumerate: read on the same row, or
+    /// the value or the symbolic fact these rows already stand for.
+    fn own_fact(&mut self, fact: &Value, rows: RowsId) -> Result<bool> {
+        if let Some(at) = match &fact.shape {
+            Access::Fact { rows: Some(at), .. } => Some(*at),
+            _ => None,
+        } {
+            let (at, current) = (self.rows(at), self.rows(rows));
+            return Ok(at.relation == current.relation && at.access == current.access);
+        }
+        let current = self.rows(rows);
+        for key in [&current.symbolic_population, &current.whole].into_iter().flatten().cloned().collect::<Vec<_>>() {
+            if matches!(self.rows(rows).binding(&key), Some(Binding::Value { .. } | Binding::Product { .. }))
+                && self.fact_of(&key, rows)? == *fact
+            {
+                return Ok(true);
+            }
+        }
+        Ok(false)
+    }
+
+    /// The rows where `fact` is the current fact of `key`. The bindings of the
+    /// rows describe the fact they enumerate. They say nothing about another
+    /// fact found through a reference or a role, even one of the same set.
+    fn bind_fact(&mut self, rows: RowsId, key: &str, fact: Value) -> Result<RowsId> {
+        let same_row = matches!(fact.shape, Access::Fact { rows: Some(at), .. } if at == rows)
             && !self.rows(rows).optional;
-        let rows = if same_fact {
+        let domain = match &fact.shape {
+            Access::Fact { base, .. } => base.clone(),
+            _ => None,
+        };
+        let rows = if same_row {
             rows
-        } else {
+        } else if self.own_fact(&fact, rows)? {
             let rows = self.without_part(rows);
             let rows = if self.rows(rows).premises.is_empty() && self.rows(rows).branch_start.is_none() {
                 rows
             } else {
                 self.derive(rows, super::RowChange::ClearSubject)
             };
-            let domain = match &fact.shape {
-                Access::Fact { base, .. } => base.clone(),
-                _ => None,
-            };
             self.derive(rows, super::RowChange::Domain(domain))
+        } else {
+            self.derive(rows, super::RowChange::Reach(domain))
         };
+        Ok(self.bind_symbolic(rows, key, fact))
+    }
+
+    fn bind_symbolic(&mut self, rows: RowsId, key: &str, fact: Value) -> RowsId {
         let rows = self.bind(rows, key, Binding::Product { fact });
         if self.rows(rows).symbolic_population.as_deref() == Some(key) {
             return rows;
         }
         self.derive(rows, super::RowChange::Symbolic(key.to_owned()))
+    }
+
+    /// The rows of each part of a population that its metrics are read on,
+    /// allocated once for the population.
+    fn population_parts(&mut self, formula: &CellFormula, source: &Source, population: &str) -> Result<Vec<usize>> {
+        if let Some(parts) = self.metric_populations.get(population) {
+            return Ok(parts.clone());
+        }
+        let mut parts = Vec::new();
+        for scope in self.rows_of(formula, source, &[])? {
+            let identity = self.fact_of(population, scope.rows)?;
+            let name = self.cte_name("metric_part");
+            parts.push(self.metric_parts.len());
+            self.metric_parts.push(MetricPart {
+                scope, identity, name, columns: Vec::new(), positions: Default::default(), tested: false,
+            });
+        }
+        self.metric_populations.insert(population.to_owned(), parts.clone());
+        Ok(parts)
+    }
+
+    /// The lookup of `fact` among the rows of one part by the identity of
+    /// its facts, with the witness of a found row. None when the fact never
+    /// names a row of the part.
+    fn part_lookup(&mut self, part: usize, fact: &Value) -> Result<Option<(Arc<Lookup>, Sql)>> {
+        let target = &self.metric_parts[part];
+        if !fact.can_name_part(self.rows(target.scope.rows).part.as_deref()) {
+            return Ok(None);
+        }
+        let identity = target.identity.clone();
+        if !fact.may_share_fact(&identity) {
+            return Ok(None);
+        }
+        let probe = self.lookup_key(fact, &identity)?;
+        if super::layout::always_null(&probe) {
+            return Ok(None);
+        }
+        let relation = crate::sql::relation::RelationRef::Cte(self.metric_parts[part].name.clone());
+        let lookup = Lookup::equal(relation, probe, "__key", false, "metric_");
+        let present = Sql::found(&lookup, "__key", identity.sql.physical()).is_null(true);
+        Ok(Some((lookup, present)))
+    }
+
+    /// Whether `fact` is a fact of the population: a row of one of its parts
+    /// has its identity. The lookup is the one its metrics are read through,
+    /// so the test and the values of one fact are one join.
+    pub(super) fn held_by_parts(
+        &mut self,
+        formula: &CellFormula,
+        source: &Source,
+        population: &str,
+        fact: &Value,
+    ) -> Result<Sql> {
+        let mut found = Vec::new();
+        for part in self.population_parts(formula, source, population)? {
+            if let Some((_, present)) = self.part_lookup(part, fact)? {
+                self.metric_parts[part].tested = true;
+                found.push(present);
+            }
+        }
+        Ok(Sql::predicates(false, true, found))
     }
 
     /// Read a metric on the rows of each reachable part of its declaration
@@ -606,40 +682,10 @@ impl Planner<'_> {
         formula: &CellFormula,
         source: &Source,
         population: &str,
-        key: Option<CellId>,
     ) -> Result<Value> {
-        let target = (population.to_owned(), key);
-        let parts = match self.metric_populations.get(&target) {
-            Some(parts) => parts.clone(),
-            None => {
-                let mut parts = Vec::new();
-                for scope in self.rows_of(formula, source, &[])? {
-                    let identity = match key {
-                        Some(metric) => self.cell(&metric, scope.rows)?,
-                        None => self.fact_of(population, scope.rows)?,
-                    };
-                    let name = self.cte_name("metric_part");
-                    parts.push(self.metric_parts.len());
-                    self.metric_parts.push(MetricPart {
-                        scope, identity, name, columns: Vec::new(), positions: Default::default(),
-                    });
-                }
-                self.metric_populations.insert(target, parts.clone());
-                parts
-            }
-        };
-        let known_bases = fact.bases();
         let mut found = Vec::new();
-        for part in parts {
-            let target = &self.metric_parts[part];
-            if !fact.can_name_part(self.rows(target.scope.rows).part.as_deref()) { continue; }
-            let identity = target.identity.clone();
-            let base = identity.bases().into_iter().next();
-            if base.as_ref().is_some_and(|base| !known_bases.is_empty() && !known_bases.contains(base)) {
-                continue;
-            }
-            let probe = self.lookup_key(fact, &identity)?;
-            if super::layout::always_null(&probe) { continue; }
+        for part in self.population_parts(formula, source, population)? {
+            let Some((lookup, present)) = self.part_lookup(part, fact)? else { continue };
             let position = match self.metric_parts[part].positions.get(function).copied() {
                 Some(position) => position,
                 None => {
@@ -652,13 +698,9 @@ impl Planner<'_> {
                     position
                 }
             };
-            let part = &self.metric_parts[part];
-            let relation = crate::sql::relation::RelationRef::Cte(part.name.clone());
-            let lookup = Lookup::equal(relation, probe, "__key", false, "metric_");
-            let value = &part.columns[position];
+            let value = &self.metric_parts[part].columns[position];
             let column = format!("__metric_{}", position + 1);
             let read = Sql::found(&lookup, &column, value.sql.physical());
-            let present = Sql::found(&lookup, "__key", identity.sql.physical()).is_null(true);
             found.push((present, super::layout::reshaped(value, read)));
         }
         Ok(match found.len() {
@@ -670,7 +712,7 @@ impl Planner<'_> {
 
     pub(super) fn finish_metric_parts(&mut self) -> Result<()> {
         for part in std::mem::take(&mut self.metric_parts) {
-            if part.columns.is_empty() { continue; }
+            if part.columns.is_empty() && !part.tested { continue; }
             let mut projection = vec![self.write_key(&part.identity)?.aliased("__key")];
             projection.extend(part.columns.into_iter().enumerate().map(|(index, column)| {
                 let sql = if column.tagged() { self.tag(&column) } else { column.sql };
@@ -796,7 +838,8 @@ impl Planner<'_> {
                 ValueRead::Read { index, implementation } => {
                     let Some(held) = held else { return defect("stored read without a row") };
                     let on = self.field_rows(held, &record, index, rows)?;
-                    return Ok(Some(on.decode(self, &implementation)?));
+                    let value = on.decode(self, &implementation)?;
+                    return self.applicable_reference(own, rows, value).map(Some);
                 }
             }
         }
@@ -858,7 +901,8 @@ impl Planner<'_> {
             };
             if let Some((decoded, on)) = self.recorded_field(bound, name, rows)? {
                 let declaration = self.fetch().cell(&behind)?;
-                return Ok(Some(self.promised_field(&declaration.formula, &decoded, on)?));
+                let value = self.promised_field(&declaration.formula, &decoded, on)?;
+                return self.applicable_reference(behind, rows, value).map(Some);
             }
         }
         Ok(None)
@@ -1105,6 +1149,39 @@ impl Planner<'_> {
         Ok(rows)
     }
 
+    /// Partition-wide recipes cover every arm. A guarded expression can
+    /// demand a field on fewer arms. Use only a recipe for the exact table
+    /// already held by this arm, never a sibling or a fresh lookup.
+    fn part_field(
+        &mut self,
+        bound: &RecoveredBinding,
+        field: &CellId,
+        rows: RowsId,
+    ) -> Result<Option<CellId>> {
+        use crate::storage::bindings::{Contract, ReadKind};
+        let parts = &bound.record.recovery.parts;
+        if parts.is_empty() {
+            return Ok(None);
+        }
+        let Some(binding) = self.rows(rows).bindings.iter().find_map(|(_, held)| match held {
+            Binding::Read { binding } if parts.iter().any(|part| part.binding == *binding) =>
+                Some(binding.clone()),
+            _ => None,
+        }) else { return Ok(None) };
+        let Some(physical) = self.store.checked_physical_binding(&binding)? else {
+            return Ok(None);
+        };
+        let Contract::Representation(source) = physical.contract else { return Ok(None) };
+        let domain = source.domain.cell(self.store)?;
+        let population = crate::semantic_plan::source::for_cell(&domain, self.fetch())?;
+        let Some(record) = self.record(population.address())? else { return Ok(None) };
+        let Some(column) = record.index.declared(field) else { return Ok(None) };
+        let Some(read) = record.recovery.reads.iter().position(|read|
+            read.kind == ReadKind::Whole && read.binding == binding
+        ) else { return Ok(None) };
+        self.fixed_field(&record, read, column)
+    }
+
     /// A field of a population bound to the rows.
     pub(super) fn field(
         &mut self,
@@ -1148,20 +1225,37 @@ impl Planner<'_> {
                 let field = formula.id()?;
                 if let Some(column) = bound.record.index.declared(&field) {
                     if let Some((decoded, on)) = self.recorded_field(&bound, column, rows)? {
-                        return self.promised_field(formula, &decoded, on);
+                        let value = self.promised_field(formula, &decoded, on)?;
+                        return self.applicable_reference(field, rows, value);
                     }
                 }
+                if let Some(decoded) = self.part_field(&bound, &field, rows)? {
+                    let value = self.promised_field(formula, &decoded, FieldRows::direct(rows))?;
+                    return self.applicable_reference(field, rows, value);
+                }
+                if let Some(value) = self.branch_field(formula, name, rows)? {
+                    return Ok(value);
+                }
+                self.attempt.recoveries.borrow_mut().failed_on(&bound.record.binding);
                 Err(super::Failure::NoStorage {
                     message: super::recoveries::storage_message(
                         self.attempt.request.max_lag,
-                        &format!("metric {name}"),
+                        &format!("metric {}", crate::semantic_plan::identity::metric_label(name)),
                     ),
                     population: key,
                     definition: None,
                 })
             }
             Some(Binding::Value { .. }) => defect("a field of a fact that is a value"),
-            Some(Binding::Product { .. }) => defect("a field of a product other than its roles"),
+            Some(Binding::Product { fact }) => {
+                // A state of a branch of a history that the rows know by
+                // its identity alone: its declared property is the property
+                // of the stored history on that state.
+                if let Some(value) = self.state_field(formula, name, &fact, rows)? {
+                    return Ok(value);
+                }
+                defect("a field of a product other than its roles")
+            }
             None => {
                 // A field declared on a wider population, read on rows whose
                 // recovery decodes this very field (a stored subset).
@@ -1172,9 +1266,27 @@ impl Planner<'_> {
                     };
                     if let Some((decoded, on)) = self.recorded_field(bound, column, rows)? {
                         let value = on.decode(self, &decoded)?;
-                        return self.within_promised(formula, value);
+                        let value = self.within_promised(formula, value)?;
+                        return self.applicable_reference(field, rows, value);
                     }
                 }
+                if let Some(value) = self.branch_field(formula, name, rows)? {
+                    return Ok(value);
+                }
+                // A property of the fact these rows were reached for, declared
+                // on another set that holds it.
+                if let Some(symbolic) = &current.symbolic_population {
+                    if let Some(Binding::Product { fact }) = current.binding(symbolic) {
+                        return self.apply_on_fact(&field, fact, rows);
+                    }
+                }
+                let read = self
+                    .recovered_bindings(rows)
+                    .iter()
+                    .map(|bound| bound.record.binding.as_str())
+                    .collect::<Vec<_>>()
+                    .join(", ");
+                self.attempt.recoveries.borrow_mut().failed_on(&read);
                 unsupported(format!("property {name}, which is not stored for this set"))
             }
         }
@@ -1215,6 +1327,11 @@ impl Planner<'_> {
         else {
             return Ok(value);
         };
+        // With no subset restriction the original routes remain intact,
+        // including a shared physical row of a nominal union.
+        let set = self.fetch().cell(set)?;
+        let Some(source) = self.set_source(&set)? else { return Ok(value) };
+        let Some(predicate) = source.nullable_filter_predicate()? else { return Ok(value) };
         // A lookup's row-presence guard is a choice even for one base.
         // Validate the promised subset on each found fact before restoring
         // that guard; the choice must not bypass rule 4's membership check.
@@ -1231,42 +1348,13 @@ impl Planner<'_> {
         else {
             return Ok(value);
         };
-        let set = self.fetch().cell(set)?;
-        let Some(source) = self.set_source(&set)? else { return Ok(value) };
-        if let Some(predicate) = source.nullable_filter_predicate()? {
-            let holds = self.expr(&set.formula, predicate, found)?.sql;
-            let holds = Sql::native(
-                crate::sql::relation::NativeOp::Coalesce,
-                [holds, Sql::bool(false)],
-            );
-            let value = super::guard::guarded(value, &holds);
-            return Ok(self.choice(vec![(holds, value)], Value::null()));
-        }
-        Ok(value)
-    }
-
-    /// The base whose facts are exactly the facts of `source`, when it is
-    /// one.
-    pub(super) fn whole_base(
-        &mut self,
-        formula: &CellFormula,
-        source: &Source,
-    ) -> Result<Option<crate::semantic_plan::identity::BaseIdentity>> {
-        let dtype = match source {
-            Source::Nominal { domain } => domain.clone(),
-            Source::Input(cell) => match self.fetch().read(cell)?.1.r#type {
-                StaticType::Set(dtype) => dtype,
-                StaticType::Metric(metric) => metric.domain,
-                _ => return Ok(None),
-            },
-            _ => return Ok(None),
-        };
-        let crate::semantic_plan::Type::Base(base) = dtype.clone() else {
-            return Ok(None);
-        };
-        let whole = Source::Nominal { domain: dtype }.population_key()?;
-        let key = self.population_key(source, formula)?;
-        Ok((key == whole).then_some(base))
+        let holds = self.expr(&set.formula, predicate, found)?.sql;
+        let holds = Sql::native(
+            crate::sql::relation::NativeOp::Coalesce,
+            [holds, Sql::bool(false)],
+        );
+        let value = super::guard::guarded(value, &holds);
+        Ok(self.choice(vec![(holds, value)], Value::null()))
     }
 
     /// Whether `expr` is the fact itself of its population.
@@ -1325,11 +1413,10 @@ fn prepared_metric_and_read_keys_reuse_source_recipes() -> std::result::Result<(
     )?;
     let slot = store.physical_input("events", "read", filtered, NameOwner::from_module("events"))?;
     let temporary = Default::default();
-    let formulas = Default::default();
     let conditions = Default::default();
     let decisions = Default::default();
     let context = super::Attempt::direct(&store);
-    let mut planner = super::planner(&context, &temporary, &formulas, &conditions, &decisions, None)
+    let mut planner = super::planner(&context, &temporary, &conditions, &decisions, None)
         .map_err(super::Failure::into_error)?;
     let work = WorkCounters::default();
     let _guard = work.enter();
@@ -1352,11 +1439,10 @@ fn shared_union_fact_keeps_the_first_bound_member_even_if_null() -> std::result:
 
     let store = crate::context::current().store.clone();
     let temporary = Default::default();
-    let formulas = Default::default();
     let conditions = Default::default();
     let decisions = Default::default();
     let context = super::Attempt::direct(&store);
-    let mut planner = super::planner(&context, &temporary, &formulas, &conditions, &decisions, None)
+    let mut planner = super::planner(&context, &temporary, &conditions, &decisions, None)
         .map_err(super::Failure::into_error)?;
     let dtype = Type::builtin(BuiltinKind::Number);
     let mut counts = Vec::new();
@@ -1411,11 +1497,10 @@ fn part_application_uses_the_fact_domain_not_a_discriminator_value() -> std::res
 
     let store = crate::context::current().store.clone();
     let temporary = Default::default();
-    let formulas = Default::default();
     let conditions = Default::default();
     let decisions = Default::default();
     let context = super::Attempt::direct(&store);
-    let mut planner = super::planner(&context, &temporary, &formulas, &conditions, &decisions, None)
+    let mut planner = super::planner(&context, &temporary, &conditions, &decisions, None)
         .map_err(super::Failure::into_error)?;
     let number = Type::builtin(BuiltinKind::Number);
     let string = Type::builtin(BuiltinKind::String);

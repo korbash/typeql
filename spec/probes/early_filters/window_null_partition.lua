@@ -15,6 +15,6 @@ local Deal, d = base("Deal", tq.Integer, {g = tq.Integer | nil, h = tq.Integer, 
 d.r = d.at:row_number{partition_by = tq.tuple{g = d.g, h = d.h}, order_by = d.at}
 O.Rows = Deal:filter(d.g:is(tq.value(tq.Integer, 1) | nil))
 local out = O.Rows:with_namespace(O)
-out.id = d.id
+out.identifier = d.id.key[1]
 out.r = d.r
 return out

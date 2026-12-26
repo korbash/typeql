@@ -39,7 +39,6 @@ pub(crate) enum Operation {
     /// table storing the input set, of the declared type (input 1). Only an
     /// implementation input: derivation replaces it by the read column.
     RowColumn(String),
-    DisplayFormula,
     LiftLiteral,
     Unit,
     Literal(Datum),
@@ -49,6 +48,9 @@ pub(crate) enum Operation {
         duration: bool,
     },
     Member(Member),
+    /// One name selected on several disjoint domains. After the receiver,
+    /// each cell before the optional scope is a branch of the same function.
+    PiecewiseMember(Member),
     Interface(Interface),
     NamedValue {
         key: NameKey,
@@ -97,19 +99,19 @@ pub(crate) enum Operation {
     /// claim checks that writer against the arrival owner of the fact root.
     ImplementationWriter(String),
     /// A published table (reverse-sources.md «Таблица»): the object of its
-    /// `(namespace, name)` key. Its inputs are the composition of the column
-    /// formulas, the stored dimension, the row types, the slot expressions,
-    /// then each explicit row condition. `binding` is the key of its
-    /// physical contract, `table` names a table, or is `None` for a finite
-    /// catalog. `key` is the trusted explicit row key, by column names.
+    /// `(namespace, name)` key and the only record of its physical contract.
+    /// Its inputs are the composition of the column formulas, the stored
+    /// dimension, the row types, the slot expressions, then each explicit
+    /// row condition, followed for a single nominal root by its BaseKey name
+    /// and the selected metric when available. `binding` is the key of the
+    /// contract and of its input names, `storage` the physical table or the
+    /// finite catalog, `scope` the view of the declaring file and `name` the
+    /// `namespace.name` of the table object.
     ImplementationRepresentation {
         binding: String,
-        table: Option<String>,
-        key: Option<Vec<String>>,
-        #[serde(default, skip_serializing_if = "Option::is_none")]
-        catalog_rows: Option<Vec<BTreeMap<String, Datum>>>,
-        #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
-        json: BTreeMap<String, crate::model::DocumentStorage>,
+        storage: crate::storage::bindings::Storage,
+        scope: FileScope,
+        name: String,
         /// Columns marked `tq.unused`: no expression reads them.
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         unused: Vec<String>,
@@ -148,6 +150,8 @@ pub(crate) enum Operation {
     /// Validate an unpublished root (no inputs) or subset (one parent).
     /// This check has no nominal declaration key.
     CheckDimensionParent,
+    /// Validate a root constructor's local key, including unpublished roots.
+    BaseKeyType,
     /// An unnamed scalar image may acquire an implicit ID once its input
     /// resolves. A publication without a field destination must then fail.
     CheckFieldDestination {
@@ -166,6 +170,9 @@ pub(crate) enum Operation {
     HistoryProjection(String),
     /// Exact state population, key, revision, version and raw ID.
     Current,
+    /// Known stable keys of a family. Only enumeration reads incoming evidence.
+    KnownKeys,
+    KnownReference,
     #[cfg(test)]
     Fixture(crate::storage::test_support::FixtureOperation),
 }
@@ -176,6 +183,11 @@ pub(crate) enum SetRecipe {
     Subset(NominalDeclKey),
     Node(crate::sets::Node<usize>),
     Structural(Type),
+    /// A subset of the input that is disjoint from the family's other members.
+    FamilyMember {
+        family: NominalDeclKey,
+        declaration: NominalDeclKey,
+    },
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -218,13 +230,16 @@ impl Operation {
     pub(crate) fn is_lookup(&self) -> bool {
         matches!(
             self,
-            Self::Member(_) | Self::Interface(_) | Self::NamedValue { .. }
+            Self::Member(_)
+                | Self::PiecewiseMember(_)
+                | Self::Interface(_)
+                | Self::NamedValue { .. }
         )
     }
 
     pub(crate) fn condition(&self) -> Option<&SelectionCondition> {
         match self {
-            Self::Member(member) => member.condition.as_ref(),
+            Self::Member(member) | Self::PiecewiseMember(member) => member.condition.as_ref(),
             Self::Interface(interface) => interface.condition.as_ref(),
             Self::NamedValue { condition, .. } => condition.as_ref(),
             _ => None,
@@ -233,7 +248,7 @@ impl Operation {
 
     pub(crate) fn set_condition(&mut self, value: Option<SelectionCondition>) {
         match self {
-            Self::Member(member) => member.condition = value,
+            Self::Member(member) | Self::PiecewiseMember(member) => member.condition = value,
             Self::Interface(interface) => interface.condition = value,
             Self::NamedValue { condition, .. } => *condition = value,
             _ => unreachable!("selection condition on non-selection operation"),
@@ -391,4 +406,82 @@ pub(crate) fn prepared_descriptor(
         )
     });
     Ok(value)
+}
+
+/// One field of a local dimension, declared on the exact `domain`.
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub(crate) struct LocalField {
+    pub domain: super::CellId,
+    pub name: String,
+    pub cell: super::CellId,
+}
+
+/// The fields a name read finds on a local dimension besides the visible
+/// metrics: its own prepared fields, or, on a bare `one_of` or history, the
+/// fields of its local branches, each on its own domain. A published object has no local
+/// fields: its metrics are visible by the ordinary rule.
+pub(crate) fn local_fields(
+    formula: super::Formula,
+    mut fetch: impl FnMut(&super::CellId) -> Result<super::Formula, crate::CoreError>,
+) -> Result<Vec<LocalField>, crate::CoreError> {
+    let mut fields = std::collections::BTreeSet::new();
+    let mut pending = vec![formula];
+    'dimensions: while let Some(mut formula) = pending.pop() {
+        crate::interrupt::check()?;
+        while let Operation::NamedValue { key, .. } = &formula.operation {
+            if matches!(key, NameKey::Object { .. }) {
+                continue 'dimensions;
+            }
+            let Some(super::Input::Cell(selected)) = formula.inputs.first() else {
+                continue 'dimensions;
+            };
+            formula = fetch(selected)?;
+        }
+        if let Some((domain, own)) = prepared_fields(&formula) {
+            fields.extend(own.map(|(name, cell)| LocalField {
+                domain: *domain,
+                name: name.to_owned(),
+                cell: *cell,
+            }));
+            continue;
+        }
+        if matches!(formula.operation, Operation::History) {
+            // The family is followed by one input for each branch, as many as
+            // the schema subscriptions. A local branch is kept with the
+            // formulas prepared on it; the projections of declared properties
+            // are the history's own.
+            let branches = formula
+                .inputs
+                .iter()
+                .filter(|input| matches!(input, super::Input::Name(_)))
+                .count();
+            for input in formula.inputs.iter().skip(1).take(branches) {
+                let super::Input::Cell(branch) = input else {
+                    continue;
+                };
+                let branch = fetch(branch)?;
+                let Some((domain, own)) = prepared_fields(&branch) else {
+                    continue;
+                };
+                for (name, cell) in own {
+                    if !matches!(fetch(cell)?.operation, Operation::HistoryProjection(_)) {
+                        fields.insert(LocalField {
+                            domain: *domain,
+                            name: name.to_owned(),
+                            cell: *cell,
+                        });
+                    }
+                }
+            }
+            continue;
+        }
+        if matches!(formula.operation, Operation::OneOf) {
+            for input in &formula.inputs {
+                if let super::Input::Cell(branch) = input {
+                    pending.push(fetch(branch)?);
+                }
+            }
+        }
+    }
+    Ok(fields.into_iter().collect())
 }

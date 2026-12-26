@@ -11,8 +11,8 @@ local O = tq.file_namespace("output")
 
 local ct = deal:case{{deal.isu:eq(true), tq.tuple(deal.tag, deal.amt)}}
 local out = Deal:with_namespace(O)
-out.id = deal.id
+out.identifier = deal.id.key[1]
 out.ct = ct
-out.lf = ct:lag{order_by = deal.id}
-out.lr = ct:lag{order_by = 0 - deal.id}
+out.lf = ct:lag{order_by = deal.id.key[1]}
+out.lr = ct:lag{order_by = 0 - deal.id.key[1]}
 return out

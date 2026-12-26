@@ -132,7 +132,6 @@ fn restrict_stage(
                     ..
                 })
             ) || !select.joins.is_empty()
-                || select.distinct
                 || select.expressions().any(Sql::contains_group_aggregate))
         {
             return;

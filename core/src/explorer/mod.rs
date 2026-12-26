@@ -1,6 +1,7 @@
 //! Explorer views are built from saved inspection documents.
 mod budget;
 mod graph;
+pub(crate) use graph::saved_url;
 pub(crate) mod model;
 mod navigation;
 pub(crate) mod type_ids;
@@ -56,6 +57,11 @@ struct ViewPacket {
     navigation_id: String,
 }
 
+pub(crate) fn document_graph(doc: &Document, snapshot: &str, url: Option<String>) -> Graph {
+    graph::merge(doc, snapshot, &Graph::default(), None, url)
+}
+
+#[cfg(test)]
 pub(crate) fn open(
     doc: Document,
     snapshot: &str,
@@ -63,7 +69,16 @@ pub(crate) fn open(
     url: Option<String>,
     options: Option<Options>,
 ) -> Result<ExplorerDocument, CoreError> {
-    let graph = graph::merge(&doc, snapshot, &Graph::default(), None, url);
+    let graph = document_graph(&doc, snapshot, url);
+    open_graph(doc, graph, version, options)
+}
+
+pub(crate) fn open_graph(
+    doc: Document,
+    graph: Graph,
+    version: &str,
+    options: Option<Options>,
+) -> Result<ExplorerDocument, CoreError> {
     let view = options
         .map(|mut options| -> Result<ViewPacket, CoreError> {
             options.validate()?;

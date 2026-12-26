@@ -90,6 +90,9 @@ impl ProductAccess {
 
 #[derive(Clone, PartialEq, Eq, Hash)]
 pub(super) struct FactRoutes {
+    // All alternatives decode the very same row. Only the exact expression
+    // carrying this proof may bypass the tag for a stored whole-set field.
+    common_row: Option<(crate::sql::relation::SqlId, RowsId, Sql)>,
     arms: Arc<[(Sql, Value)]>,
     bases: Arc<[BaseIdentity]>,
     layout: Arc<TypeLayout>,
@@ -108,7 +111,7 @@ impl FactRoutes {
             total &= !when.may_raise()
                 && !matches!(&value.shape, Access::Routes(choice) if !choice.total);
         }
-        Self { arms: arms.into(), bases: bases.into(), layout, total, disjoint }
+        Self { common_row: None, arms: arms.into(), bases: bases.into(), layout, total, disjoint }
     }
 
     pub(super) fn arms(&self) -> &[(Sql, Value)] { &self.arms }
@@ -210,6 +213,35 @@ impl Value {
         self
     }
 
+    pub(super) fn with_common_row(mut self, rows: RowsId, key: Sql) -> Self {
+        if let Access::Routes(routes) = &mut self.shape {
+            if routes.total && !self.sql.may_raise() {
+                Arc::make_mut(routes).common_row = Some((self.sql.1, rows, key));
+            }
+        }
+        self
+    }
+
+    pub(super) fn held_row(&self) -> Option<(RowsId, &Sql)> {
+        match &self.shape {
+            Access::Fact { rows: Some(at), .. } => Some((*at, &self.sql)),
+            Access::Routes(routes) => {
+                let (expression, at, key) = routes.common_row.as_ref()?;
+                // Layout annotations do not restrict the value. A guard,
+                // new choice or any other transformation ends the proof.
+                let mut sql = &self.sql;
+                while *expression != sql.1 {
+                    let Expression::Value(ValueOp::TypedLayout(_), parts) = sql.0.as_ref() else {
+                        return None;
+                    };
+                    sql = &parts[0];
+                }
+                Some((*at, key))
+            }
+            _ => None,
+        }
+    }
+
     pub fn from_part(mut self, part: Option<&super::scope::Part>) -> Self {
         if let (Access::Fact { parts, .. }, Some(population)) =
             (&mut self.shape, part.and_then(|part| part.population.as_ref()))
@@ -258,6 +290,30 @@ impl Value {
         let mut bases = Vec::new();
         self.collect_bases(&mut bases);
         bases
+    }
+
+    /// A metric on a union can be applied on one narrower, already held
+    /// fact. Compare the outer identity on that path, before stripping a
+    /// nominal tag or decomposing a tuple into lookup slots.
+    pub(super) fn may_share_fact(&self, other: &Self) -> bool {
+        fn overlap(a: &TypeLayout, b: &TypeLayout) -> bool {
+            use TypeLayout::*;
+            match (a, b) {
+                (Absent, _) | (_, Absent) => false,
+                (Encoded, _) | (_, Encoded) => true,
+                (Optional(inner), _) => overlap(inner, b),
+                (_, Optional(inner)) => overlap(a, inner),
+                (Union(items), _) => items.iter().any(|item| overlap(item, b)),
+                (_, Union(items)) => items.iter().any(|item| overlap(a, item)),
+                (Reference { base: left, .. }, Reference { base: right, .. }) => left == right,
+                (Product { shape: left, .. }, Product { shape: right, .. }) => left == right,
+                (Scalar { .. }, Scalar { .. }) => true,
+                (Scalar { carrier: PhysicalType::Variant, .. }, _)
+                | (_, Scalar { carrier: PhysicalType::Variant, .. }) => true,
+                _ => false,
+            }
+        }
+        overlap(&self.layout, &other.layout)
     }
 
     fn collect_bases(&self, bases: &mut Vec<BaseIdentity>) {
@@ -319,6 +375,33 @@ impl Value {
         Some((layout, (0..width).map(|position| {
             self.product_field(position, PhysicalType::Variant)
         }).collect()))
+    }
+
+    /// Compare fixed roles before projecting computed keys into columns.
+    /// A guarded literal is either that literal or null. It cannot match
+    /// a different non-null literal, even with null-safe tuple equality.
+    pub(super) fn excludes_tuple_key(&self, probe: &Self) -> bool {
+        fn different(mut stored: &Sql, probe: &Sql) -> bool {
+            let Some(literal) = probe.constant() else { return false };
+            if stored.physical() != probe.physical() || literal.physical() != probe.physical() {
+                return false;
+            }
+            while let Expression::Value(ValueOp::Case, arms) = stored.0.as_ref() {
+                let [_, value, other] = arms.as_slice() else { break };
+                if !other.is_literal_null() { break; }
+                stored = value;
+            }
+            stored.constant().is_some_and(|key| literal.sql_equal(key) == Some(false))
+        }
+
+        let (Some(left), Some(right)) = (self.product_view(), probe.product_view()) else {
+            return false;
+        };
+        left.layout == right.layout && !self.sql.may_raise() && !probe.sql.may_raise()
+            && left.fields.iter().zip(right.fields.iter()).any(|(a, b)| {
+                !a.access.tagged() && !b.access.tagged()
+                    && (different(&a.expression, &b.expression) || different(&b.expression, &a.expression))
+            })
     }
 
     pub(super) fn guard_lookups(self, condition: &Sql) -> Self {
@@ -511,10 +594,7 @@ impl Planner<'_> {
             return Ok(value);
         }
         match kind {
-            Some(ReadKind::Reference { base, key }) if value.tagged() => {
-                let payload = self.payload(&value, base, *key);
-                Ok(Value::fact(payload, Some(base.clone()), None))
-            }
+            Some(ReadKind::Reference { base, key }) if value.tagged() => Ok(self.fact_of_base(&value, base, *key)),
             Some(ReadKind::Scalar(kind)) if !value.tagged() => {
                 let sql = scalar::refine(&value.sql, PhysicalType::Variant, *kind, None)?;
                 Ok(value.with_sql(sql))
@@ -673,7 +753,7 @@ impl Planner<'_> {
             return Ok(Sql::predicates(false, true, tests));
         }
         if let Some(base) = super::stored::nominal_domain(dtype)? {
-            return Ok(self.of_base(value, &base));
+            return self.of_base(value, &base);
         }
         let null = Type::builtin(BuiltinKind::Null);
         if let Some(fields) = dtype.product_layout(&null)? {
@@ -706,6 +786,9 @@ impl Planner<'_> {
     }
 
     pub(super) fn reference_identity(&self, dtype: &Type) -> Result<Option<Type>> {
+        if let Some(key) = self.history_identity(dtype)? {
+            return Ok(Some(key));
+        }
         Ok(self.reference_key_metric(dtype)?.map(|(_, dtype)| dtype))
     }
 
@@ -923,34 +1006,33 @@ impl Planner<'_> {
         if layout.carries_nominal_sort() {
             return Ok(self.tag(probe));
         }
+        // The branches of one history name the same object. Their union is
+        // one reference, and its bare key has no slot for a tag.
+        if let Some(base) = layout.nominal_root() {
+            let carrier = reference_carrier(layout).unwrap_or(PhysicalType::Variant);
+            let payload = if probe.layout.nominal_root() == Some(base) && !probe.tagged() {
+                probe.sql.clone()
+            } else {
+                compatible.push(Sql::predicates(false, true, [
+                    self.of_base(probe, base)?,
+                    missing(probe, false),
+                ]));
+                self.payload(probe, base, carrier)
+            };
+            // The selected identity owns the carrier of a reference
+            // key. A bare payload and a stripped tag enter those same
+            // slots before physical equality is lowered.
+            return if payload.physical() == PhysicalType::Variant && carrier != PhysicalType::Variant {
+                Ok(scalar::recover(&payload, PhysicalType::Variant, carrier)?)
+            } else {
+                Ok(payload)
+            };
+        }
         let plain = match layout {
             TypeLayout::Optional(inner) => inner.as_ref(),
             _ => layout,
         };
         Ok(match plain {
-            TypeLayout::Reference { base, key } => {
-                let carrier = match key.as_ref() {
-                    TypeLayout::Scalar { carrier, .. } => *carrier,
-                    _ => PhysicalType::Variant,
-                };
-                let payload = if probe.layout.nominal_root() == Some(base) && !probe.tagged() {
-                    probe.sql.clone()
-                } else {
-                    compatible.push(Sql::predicates(false, true, [
-                        self.of_base(probe, base),
-                        missing(probe, false),
-                    ]));
-                    self.payload(probe, base, carrier)
-                };
-                // The selected identity owns the carrier of a reference
-                // key. A bare payload and a stripped tag enter those same
-                // slots before physical equality is lowered.
-                if payload.physical() == PhysicalType::Variant && carrier != PhysicalType::Variant {
-                    scalar::recover(&payload, PhysicalType::Variant, carrier)?
-                } else {
-                    payload
-                }
-            }
             TypeLayout::Product { shape: shape @ Layout::Product { .. }, fields }
                 if probe.tagged() => {
                 let role_names = self.role_names(*shape);
@@ -989,6 +1071,53 @@ impl Planner<'_> {
             }
         }).collect();
         (tagged, inputs)
+    }
+
+    /// Project the typed key already carried by a nominal fact. The same
+    /// conversion is used for a key metric and the default reference display.
+    pub(super) fn carried_key(
+        &mut self,
+        fact: &Value,
+        base: &BaseIdentity,
+        result: &Type,
+    ) -> Result<Value> {
+        let carrier = PhysicalType::logical(result)?;
+        let payload = self.payload(fact, base, carrier);
+        let sql = if always_null(&payload) && !payload.may_raise() {
+            // An absent Unit or tuple has no scalar VARIANT payload. Its
+            // shape comes from the logical layout below. A typed VARIANT
+            // here would require runtime array inspection even for NULL.
+            if carrier == PhysicalType::Variant {
+                Sql::null()
+            } else {
+                scalar::typed_null(carrier)
+            }
+        } else if carrier != PhysicalType::Variant && payload.physical() != carrier {
+            Sql::value(ValueOp::IdentityPayload { carrier, exact: false }, [payload])
+        } else {
+            payload
+        };
+        self.with_layout(Value::plain(sql), result)
+    }
+
+    /// The value where it is a fact of `base`, null elsewhere. Each
+    /// alternative keeps the rows it was found on: reading a metric of it
+    /// needs no second lookup by the chosen key.
+    pub(super) fn fact_of_base(&mut self, value: &Value, base: &BaseIdentity, carrier: PhysicalType) -> Value {
+        match &value.shape {
+            Access::Fact { base: Some(own), .. } if own == base => value.clone(),
+            Access::Routes(selection) => {
+                let arms = selection.arms().iter().map(|(when, arm)| {
+                    let fact = match arm.bases().is_empty() && !arm.tagged() {
+                        true => Value::null(),
+                        false => self.fact_of_base(arm, base, carrier),
+                    };
+                    (when.clone(), fact)
+                }).collect();
+                self.choice(arms, Value::null())
+            }
+            _ => Value::fact(self.payload(value, base, carrier), Some(base.clone()), None),
+        }
     }
 
     /// The identity of a fact where it has the base `base`: its payload, or
@@ -1164,10 +1293,30 @@ fn reshaped_layout(template: &Value, sql: Sql, tagged: bool) -> Value {
     Value { sql, shape, layout: template.layout.clone() }
 }
 
+/// The common carrier of the bare keys of a reference to one base.
+fn reference_carrier(layout: &TypeLayout) -> Option<PhysicalType> {
+    match layout {
+        TypeLayout::Reference { key, .. } => match key.as_ref() {
+            TypeLayout::Scalar { carrier, .. } => Some(*carrier),
+            _ => None,
+        },
+        TypeLayout::Optional(inner) => reference_carrier(inner),
+        TypeLayout::Union(parts) => {
+            let mut carriers = parts.iter().map(|part| reference_carrier(part));
+            let first = carriers.next()??;
+            carriers.all(|carrier| carrier == Some(first)).then_some(first)
+        }
+        _ => None,
+    }
+}
+
 /// Whether `value` is missing (`negated`: present): for a choice of facts
 /// of several bases, whether the fact of the alternative taken is (its
 /// tagged layout need not be read).
 pub(super) fn missing(value: &Value, negated: bool) -> Sql {
+    if let Some((_, key)) = value.held_row() {
+        return key.clone().is_null(negated);
+    }
     match &value.shape {
         Access::Routes(arms) if value.tagged() => Sql::case(
             arms.arms().iter()
@@ -1180,8 +1329,8 @@ pub(super) fn missing(value: &Value, negated: bool) -> Sql {
 
 impl Planner<'_> {
     /// Whether a fact (of several bases) has the base `base`: never null.
-    pub(super) fn of_base(&mut self, value: &Value, base: &BaseIdentity) -> Sql {
-        match &value.shape {
+    pub(super) fn of_base(&mut self, value: &Value, base: &BaseIdentity) -> Result<Sql> {
+        Ok(match &value.shape {
             Access::Fact {
                 base: Some(own), ..
             } => match own == base {
@@ -1191,8 +1340,8 @@ impl Planner<'_> {
             Access::Routes(arms) => {
                 let branches = arms.arms()
                     .iter()
-                    .map(|(when, arm)| (when.clone(), self.of_base(arm, base)))
-                    .collect::<Vec<_>>();
+                    .map(|(when, arm)| Ok((when.clone(), self.of_base(arm, base)?)))
+                    .collect::<Result<Vec<_>>>()?;
                 Sql::case(branches, Sql::bool(false))
             }
             Access::EncodedIdentity => {
@@ -1202,8 +1351,16 @@ impl Planner<'_> {
                     [value.sql.clone()],
                 )
             }
+            // The common inverse identifies a row but does not tell
+            // which nominal root it belongs to. Refuse to invent a tag.
+            Access::Fact { base: None, rows: Some(at), .. }
+                if self.rows(*at).recovered_type.as_ref()
+                    .and_then(Type::nominal_roots).is_some_and(|roots| roots.len() > 1) =>
+            {
+                return super::unsupported("the nominal type of a recovered union without a branch discriminator");
+            }
             _ => Sql::bool(false),
-        }
+        })
     }
 }
 
@@ -1295,16 +1452,39 @@ pub(super) fn lookup_keys(planner: &mut Planner<'_>, target: &Value, probe: &Val
         return Ok(None);
     }
     for (stored, value) in pairs {
+        // Equality uses the common scalar carrier, not the set of
+        // possible casts. For example, turning 9 into "9" is lossless
+        // but does not make the two values the same key.
+        let disjoint = tuple
+            && value.physical() != PhysicalType::Variant
+            && stored.physical() != PhysicalType::Variant
+            && value.physical().common(stored.physical()) == PhysicalType::Variant;
         if stored.constant().is_some() {
-            conditions.push(Sql::value(ValueOp::Equal(false), [value, stored]));
+            if disjoint {
+                return Ok(None);
+            }
+            // Test a part's discriminator before constructing its join.
+            // A guard on the result cannot protect a comparison of keys
+            // from different scalar families in the ON clause.
+            let matches = Sql::value(ValueOp::Equal(false), [value, stored]);
+            if matches.excludes_lookup()? {
+                return Ok(None);
+            }
+            conditions.push(matches);
             continue;
         }
         let Some(column) = stored.as_column().cloned() else {
             return defect("an inverse of a computed key component");
         };
-        // An exact conversion to the stored kind; otherwise SQL compares the
-        // values as they are.
-        let value = if tuple
+        let value = if disjoint {
+            // Different carriers can meet only on the null components of
+            // two present tuples. Do not compare the original payloads.
+            if !column.nullable || !value.nullable() {
+                return Ok(None);
+            }
+            conditions.push(value.is_null(false));
+            scalar::typed_null(column.physical)
+        } else if tuple
             && value.physical() == PhysicalType::Variant
             && column.physical != PhysicalType::Variant
         {
@@ -1448,10 +1628,9 @@ fn cyclic_reference_keys_fail_only_the_selected_group() -> std::result::Result<(
     let mut attempt = |context: &super::Attempt<'_>, _| {
         attempts += 1;
         let temporary = Default::default();
-        let formulas = Default::default();
         let conditions = Default::default();
         let decisions = Default::default();
-        let mut planner = super::planner(context, &temporary, &formulas, &conditions, &decisions, None)?;
+        let mut planner = super::planner(context, &temporary, &conditions, &decisions, None)?;
         let result = planner.component_layout(&root);
         assert!(planner.type_slots.values().all(Option::is_some));
         let layout = result?;
@@ -1487,8 +1666,18 @@ pub(super) fn reference_key_metric(
     dtype: &Type,
 ) -> std::result::Result<Option<(crate::storage::CellId, Type)>, crate::CoreError> {
     let store = attempt.store();
-    if super::stored::nominal_domain(dtype)?.is_none() {
-        return Ok(None);
+    match super::stored::nominal_domain(dtype)? {
+        Some(BaseIdentity::Declared(root)) => {
+            // A physical record can join its tables through another
+            // injection. Every reference to the base still has one layout.
+            if let Some(key) = store.cell_base_key(&root)? {
+                let StaticType::Metric(metric) = store.require_result(&key)?.r#type else {
+                    return Err(crate::CoreError::Internal("invalid local key type".into()));
+                };
+                return Ok(Some((key, metric.result)));
+            }
+        }
+        _ => return Ok(None),
     }
     let mut dtype = dtype;
     loop {

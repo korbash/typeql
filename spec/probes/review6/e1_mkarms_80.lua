@@ -11,8 +11,8 @@ for i = 1, 80 do
   if i % 2 == 0 then arms[#arms + 1] = {g.k:eq(100 + i), g.ds:to_date()}
   else arms[#arms + 1] = {g.k:eq(100 + i), g.a / g.z} end
 end
-arms[#arms + 1] = {g.id:eq(1), g.ds:to_date()}
+arms[#arms + 1] = {g.id.key[1]:eq(1), g.ds:to_date()}
 local out = G:with_namespace(O)
-out.id = g.id
+out.identifier = g.id.key[1]
 out.c = G:case(arms)
 return out

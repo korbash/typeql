@@ -20,6 +20,10 @@ verify() {
 }
 valid=$(jq -nc --arg rev "$rev" '{platform:"linux-x86_64",development:false,revision:$rev}')
 [[ $(verify "$valid") == linux/amd64 ]]
+if verify "{\"revision\":\"other\",${valid#\{}" >"$work/log" 2>&1; then
+    echo "accepted duplicate revision in package metadata" >&2
+    exit 1
+fi
 [[ $(verify "$(jq -S '.platform="linux-aarch64"' <<<"$valid")") == linux/arm64 ]]
 for change in 'del(.revision)' '.revision="mismatch"' '.development=true' 'del(.development)' 'del(.platform)' '.platform="unknown"' '.,.'; do
     if verify "$(jq -c "$change" <<<"$valid")" >"$work/log" 2>&1; then

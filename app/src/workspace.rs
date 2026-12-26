@@ -2,13 +2,15 @@
 use serde::Deserialize;
 #[path = "descriptor.rs"]
 mod contract;
+#[path = "sdk_lock.rs"]
+pub(crate) mod sdk_lock;
 use std::{
     collections::BTreeMap,
     fs,
     path::{Path, PathBuf},
     process::Command,
 };
-use typeql_protocol::inputs::Stamp;
+use typeql_protocol::inputs::{Project, Stamp, WalkWork};
 
 pub(crate) type SourceStamps = BTreeMap<PathBuf, Option<Stamp>>;
 
@@ -102,33 +104,20 @@ impl Workspace {
             || self.is_saved_input(path)
     }
 
-    pub(crate) fn project_path(&self, path: &Path) -> bool {
-        let Ok(relative) = path.strip_prefix(&self.root) else {
-            return false;
-        };
-        if self.library != self.root
-            && self.library.starts_with(&self.root)
-            && path.starts_with(&self.library)
-        {
-            return false;
+    fn project(&self) -> Project<'_> {
+        Project {
+            root: &self.root,
+            library: Some(&self.library),
         }
-        if self.library == self.root
-            && relative
-                .strip_prefix("lua")
-                .is_ok_and(crate::inputs::sdk_path)
-        {
-            return false;
-        }
-        !relative.components().any(|part| {
-            matches!(
-                part.as_os_str().to_str(),
-                Some(".typeql" | ".git" | ".jj" | "target" | "node_modules" | ".angular")
-            )
-        })
     }
 
     fn is_module(&self, path: &Path) -> bool {
-        path.extension().is_some_and(|ext| ext == "lua") && self.project_path(path)
+        self.project().is_module(path)
+    }
+
+    /// Every module of the project, in path order.
+    pub(crate) fn modules(&self) -> Result<Vec<PathBuf>, String> {
+        self.project().modules(&mut WalkWork::default())
     }
 
     pub(crate) fn module_name(&self, path: &Path) -> Option<String> {
@@ -145,32 +134,19 @@ impl Workspace {
     /// when the watcher missed events. Unchanged modules need no byte reads.
     /// A partial list must never become evidence of a deletion.
     pub(crate) fn source_stamps(&self) -> Result<SourceStamps, String> {
-        fn incomplete(path: &Path, error: std::io::Error) -> String {
-            format!(
-                "incomplete saved source scan at {}: {error}",
-                path.display()
-            )
-        }
         typeql_core::interrupt::measure_source_inventory(|directories, entries| {
-            let mut files = SourceStamps::new();
-            let mut pending = vec![self.root.clone()];
-            while let Some(directory) = pending.pop() {
-                *directories += 1;
-                let children = fs::read_dir(&directory).map_err(|e| incomplete(&directory, e))?;
-                for entry in children {
-                    *entries += 1;
-                    let entry = entry.map_err(|e| incomplete(&directory, e))?;
-                    let path = entry.path();
-                    let kind = entry.file_type().map_err(|e| incomplete(&path, e))?;
-                    if kind.is_dir() && self.project_path(&path) {
-                        pending.push(path);
-                    } else if kind.is_file() && self.is_module(&path) {
-                        let stamp = Stamp::at(&path);
-                        files.insert(path, stamp);
-                    }
-                }
-            }
-            Ok(files)
+            let mut work = WalkWork::default();
+            let modules = self.project().modules(&mut work);
+            (*directories, *entries) = (work.directories, work.entries);
+            let modules =
+                modules.map_err(|error| format!("incomplete saved source scan at {error}"))?;
+            Ok(modules
+                .into_iter()
+                .map(|path| {
+                    let stamp = Stamp::at(&path);
+                    (path, stamp)
+                })
+                .collect())
         })
     }
 
@@ -342,7 +318,9 @@ impl Workspace {
             std::io::ErrorKind::NotFound => format!("SDK manifest is missing: {}", path.display()),
             _ => format!("SDK manifest {}: {error}", path.display()),
         })?;
-        let metadata: serde_json::Value = serde_json::from_slice(&bytes)
+        let metadata = std::str::from_utf8(&bytes)
+            .map_err(|error| error.to_string())
+            .and_then(sdk_lock::object)
             .map_err(|error| format!("SDK manifest {}: {error}", path.display()))?;
         if metadata["version"] != env!("CARGO_PKG_VERSION")
             || metadata["abi"] != crate::lua_worker::ABI
@@ -456,44 +434,7 @@ impl Workspace {
     }
 
     pub(crate) fn sdk_lock(sdk: &serde_json::Value) -> Result<serde_json::Value, String> {
-        use sha2::{Digest, Sha256};
-        // Fixed field order makes the digest independent of JSON formatting and key order.
-        #[derive(serde::Serialize)]
-        struct Requirement<'a> {
-            source: &'a str,
-            revision: &'a str,
-            version: &'a str,
-        }
-        let field = |key: &str| {
-            sdk[key]
-                .as_str()
-                .filter(|s| !s.trim().is_empty())
-                .ok_or_else(|| format!("typeql.lock requires a nonempty {key}"))
-        };
-        let requirement = Requirement {
-            source: field("source")?,
-            revision: field("revision")?,
-            version: field("version")?,
-        };
-        // The v1 SDK package store addresses a full lower-case SHA-1.
-        if requirement.revision.len() != 40
-            || !requirement
-                .revision
-                .bytes()
-                .all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
-        {
-            return Err(
-                "typeql.lock requires a 40-character lowercase hexadecimal sdk revision".into(),
-            );
-        }
-        let bytes = serde_json::to_vec(&requirement).map_err(|e| e.to_string())?;
-        Ok(serde_json::json!({
-            "lock_version": 1,
-            "source": requirement.source,
-            "revision": requirement.revision,
-            "version": requirement.version,
-            "manifest_sha256": format!("{:x}", Sha256::digest(bytes)),
-        }))
+        sdk_lock::generate(sdk)
     }
     fn verify_manifest_lock(&self) -> Result<Option<serde_json::Value>, String> {
         if let Some(expected) = self.desired_lock()? {
@@ -518,14 +459,7 @@ impl Workspace {
     }
 
     pub(crate) fn parse_lock(source: &str) -> Result<serde_json::Value, String> {
-        let actual: serde_json::Value = serde_json::from_str(source)
-            .map_err(|e| format!("typeql.lock: {e}; run typeql lock"))?;
-        if !actual.is_object() || contract::first_duplicate_key(source).is_some() {
-            return Err(
-                "typeql.lock must be a single object with unique keys; run typeql lock".into(),
-            );
-        }
-        Ok(actual)
+        sdk_lock::object(source).map_err(|e| format!("typeql.lock: {e}; run typeql lock"))
     }
     fn check_lock(&self, expected: &serde_json::Value) -> Result<(), String> {
         if &self.read_lock()? != expected {
@@ -913,6 +847,49 @@ mod tests {
         let failure = workspace.source_stamps().unwrap_err();
         assert!(failure.contains("incomplete saved source scan"));
         assert!(failure.contains(&root.display().to_string()));
+    }
+
+    #[test]
+    fn builder_watcher_and_input_snapshot_agree_on_project_modules() {
+        let root = std::env::temp_dir().join(format!("typeql-members-{}", uuid::Uuid::new_v4()));
+        let library = root.join("sdk");
+        let modules = ["model.lua", "nested/target/daily.lua", "target/report.lua"];
+        let excluded = [
+            "crate/target/debug/build.lua",
+            ".git/hooks.lua",
+            ".jj/repo.lua",
+            ".typeql/view.lua",
+            "node_modules/pkg/init.lua",
+            "sdk/lua/typeql/init.lua",
+            "sdk/examples/example.lua",
+        ];
+        for path in modules.iter().chain(&excluded) {
+            fs::create_dir_all(root.join(path).parent().unwrap()).unwrap();
+            fs::write(root.join(path), "return true").unwrap();
+        }
+        fs::write(root.join("crate/Cargo.toml"), "[package]").unwrap();
+        let workspace = Workspace {
+            root: root.clone(),
+            library: library.clone(),
+        };
+        let expected: Vec<_> = modules.iter().map(|path| root.join(path)).collect();
+        let stamped: Vec<_> = workspace.source_stamps().unwrap().into_keys().collect();
+        assert_eq!(stamped, expected);
+        assert_eq!(workspace.modules().unwrap(), expected);
+        for path in modules.iter().chain(&excluded) {
+            let module = modules.contains(path);
+            assert_eq!(workspace.is_saved_input(&root.join(path)), module, "{path}");
+            assert_eq!(workspace.module_name(&root.join(path)).is_some(), module, "{path}");
+        }
+        let snapshot =
+            crate::inputs::Snapshot::scan(&root, Some(&library), &[], None, &[]).unwrap();
+        let project: Vec<_> = snapshot
+            .files
+            .into_keys()
+            .filter(|path| !path.starts_with(&library))
+            .collect();
+        assert_eq!(project, expected);
+        fs::remove_dir_all(root).unwrap();
     }
 
     #[test]

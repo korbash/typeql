@@ -294,7 +294,7 @@ pub(crate) fn apply(
     }
     if let Some(public) = public {
         // The absolute value of an integer is an integer.
-        if crate::semantics::integer_operation(public.method, public.precision)
+        if call.is_some_and(|call| crate::semantics::integer_operation(call, public.precision))
             || public.method == Verb::Abs
                 && receiver.value.dtype.subtype(types.require("Integer")?)?
         {
