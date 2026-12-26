@@ -3,6 +3,7 @@
 use super::images::descriptor;
 use super::*;
 mod family;
+mod reselect;
 use crate::{
     history::{self as logical, recipe},
     lua_boundary::{DimensionInput, ExpressionSite, LuaArgument},

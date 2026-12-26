@@ -26,6 +26,7 @@ impl Evaluator {
         fetch: &mut dyn ReadCells,
     ) -> Result<Completed> {
         use Operation::*;
+        let inputs = declaration_inputs(formula, fetch)?;
         if let Family { key, revision, .. } = &formula.operation {
             let null = self.builtins.require("Null")?;
             crate::semantic_plan::identity::validate_base_key(key, null)
@@ -39,11 +40,17 @@ impl Evaluator {
                 StaticType::Composition(vec![]),
             );
         }
-        let inputs = declaration_inputs(formula, fetch)?;
         let (source, value) = inputs.first().ok_or("history requires a family")?;
         let source = *source;
         let null = self.builtins.require("Null")?;
         match &formula.operation {
+            FamilyChecks => Completed::new(
+                Value::Composition {
+                    members: vec![],
+                    constraints: inputs.iter().map(|(id, _)| *id).collect(),
+                },
+                StaticType::Composition(vec![]),
+            ),
             FamilyHistory(_) => {
                 let d = history::Domain::from_family(source, fetch)?;
                 nominal(Type::Base(BaseIdentity::Declared(d.family)))
