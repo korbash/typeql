@@ -7,21 +7,12 @@ pub(super) fn run(
     plan: &RefreshPlan,
     bound: &Discovery,
     settings: &Settings,
+    deferred: &mut Vec<usize>,
 ) -> Result<Vec<JobResult>> {
     let d = &plan.definition;
     if let Some(contract) = &d.history {
         states::prepare(db, plan, contract, bound)?;
     }
-    execute_jobs(db, plan, bound, settings)
-}
-
-pub(super) fn execute_jobs(
-    db: &Connection,
-    plan: &RefreshPlan,
-    bound: &Discovery,
-    settings: &Settings,
-) -> Result<Vec<JobResult>> {
-    let d = &plan.definition;
     let old = bound
         .previous
         .as_ref()
@@ -29,7 +20,11 @@ pub(super) fn execute_jobs(
         .map_or(d, |r| &r.definition);
     let mut results = Vec::new();
     let mut after_patch = false;
-    for job in &plan.jobs {
+    for (index, job) in plan.jobs.iter().enumerate() {
+        if d.history.as_ref().is_some_and(|h| h.family) && job.family_reference_check() {
+            deferred.push(index);
+            continue;
+        }
         let start = Instant::now();
         let sql = job.sql.trim().trim_end_matches(';');
         let rows = match &job.role {

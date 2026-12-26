@@ -708,6 +708,27 @@ impl RefreshPlan {
                 .iter()
                 .find(|i| Some(&i.to.address) == self.definition.input.as_ref())
                 .ok_or("missing source interval")?;
+            if self.request.dialect == "sqlite" {
+                if let Some(h) = self.definition.history.as_ref().filter(|h| h.family) {
+                    let mut expected = BTreeSet::new();
+                    for target in &h.targets {
+                        let check = family_reference_id(&target.address);
+                        for batch in &input.batches {
+                            expected.insert(format!("batch_{}_{check}", batch.batch_id));
+                        }
+                        if previous.is_some_and(|r| r.definition != self.definition) {
+                            expected.insert(check);
+                        }
+                    }
+                    require(
+                        input.batches.len() <= 1
+                            && self.jobs.iter().filter(|j| j.family_reference_check())
+                                .all(|job| expected.remove(&job.id))
+                            && expected.is_empty(),
+                        "expected one family delivery with its reference checks",
+                    )?;
+                }
+            }
             require(
                 input.to.version > 0
                     && patches

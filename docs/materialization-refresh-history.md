@@ -123,7 +123,7 @@ jq -e '.plan.request.discovery == null and .receipt == null' static.json
 
 ## Таблица входа и первый батч
 
-У семьи одна [таблица входа](history-input.md#2-таблица-входа) `DEALS`.
+У семьи старого формата `tq.history` одна таблица входа `DEALS`.
 Колонки `_batch_id`, `id`, `revision` и `version` обязательны, поля
 варианта лежат в документе `params`. У удаления `version = -1`, а
 `params` равен `NULL`. Физические колонки `id` и `revision` с таким же
@@ -332,3 +332,75 @@ diff -u actual-6.txt after-error.txt
 нельзя. Для исправления принятого значения поставщик назначает новую ревизию.
 [Правила нормализации](materialization-refresh.md#нормализация) действуют
 и для состояний, которые уже не могут стать текущими на этом срезе.
+
+## Одна поставка двух семей
+
+Первый пример использовал прежний формат `tq.history`. Для этого опыта
+создайте ещё один временный каталог по разделу «Подготовка». Сохраните
+следующий текст в `model.lua`. У [двух семей](history-input.md#взаимные-ссылки-без-ожидания)
+каждая ссылка требует собственной ревизии цели. Ни одна семья не разрешает
+ожидание.
+
+```lua families
+local demo = tq.namespace("demo")
+local dwh = tq.namespace("dwh")
+tq.set_default_namespace(demo)
+tq.use(demo)
+local A = tq.family{name = "demo.A", key = tq.Integer, revision = tq.Integer}
+local B = tq.family{name = "demo.B", key = tq.Integer, revision = tq.Integer}
+A.states:declare("peer", B.objects)
+B.states:declare("peer", A.objects)
+
+local function store(H, name)
+    local t = H:materialized_as{
+        database = "dwh", table = name,
+        changes = {input = {database = "raw", table = name}},
+    }
+    t.id = H.key.id.key[1]
+    t.revision = H.revision
+    t.VERSION = H.version
+    t.GENERATION = H.batch.generation
+    t.BATCH_ID = H.batch.batch_id
+    t.PEER_ID = H.peer.id.key[1]
+    dwh[name] = t
+end
+store(A.states, "A")
+store(B.states, "B")
+```
+
+Для обеих таблиц подготовим по одной строке. Загрузчик задаёт состав
+поставки явно. В каждой очереди участвует только ближайший непринятый
+батч. Следующие заявки останутся в `_TQ_DRAFTS`.
+
+```sh
+sqlite3 -bail raw.db <<'SQL'
+CREATE TABLE BATCHES(source TEXT, batch_id INTEGER, breaking INTEGER,
+    published_at INTEGER, rows INTEGER, PRIMARY KEY(source, batch_id));
+CREATE TABLE _TQ_DRAFTS AS SELECT * FROM BATCHES WHERE 0;
+CREATE UNIQUE INDEX draft_key ON _TQ_DRAFTS(source, batch_id);
+CREATE TABLE A(_batch_id INTEGER NOT NULL, id INTEGER NOT NULL,
+    revision INTEGER NOT NULL, params JSON NOT NULL);
+CREATE TABLE B(_batch_id INTEGER NOT NULL, id INTEGER NOT NULL,
+    revision INTEGER NOT NULL, params JSON NOT NULL);
+BEGIN;
+INSERT INTO A VALUES(1,10,3,'{"peer":20}');
+INSERT INTO B VALUES(1,20,8,'{"peer":10}');
+INSERT INTO _TQ_DRAFTS VALUES ('raw.A',1,0,1700000001,1),('raw.B',1,0,1700000002,1);
+COMMIT;
+SQL
+export TYPEQL_REFRESH_DELIVERY=coordinated
+refresh_local dwh.A --with dwh.B --plan > preview.json
+refresh_local dwh.A --with dwh.B > joint.json
+jq -e '(.receipts | length) == 2 and all(.receipts[]; .counters.inserted == 1)' joint.json
+sqlite3 -bail managed.db 'SELECT A.id, B.id FROM A JOIN B ON A.PEER_ID=B.id AND B.PEER_ID=A.id;'
+```
+
+Запрос возвращает `10|20`. Без `--with` каждая из первых двух поставок
+отклоняется из-за отсутствующей цели. На свежей базе порядок
+`refresh_local dwh.B --with dwh.A` даёт те же строки. При ошибке любой
+семьи откатываются обе истории, записи реестра, позиции и квитанции.
+Для восстановления ответа используйте `--recover` отдельно для каждого
+идентификатора плана. В каждом идентификаторе учтён весь состав поставки.
+Групповой запуск поддержан автономным исполнителем SQLite с общим файлом
+источников и общим файлом истории. Параметр `--with` несовместим с
+`--full`, `--reset`, `--recover` и профилем Snowflake.

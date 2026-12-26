@@ -4,6 +4,7 @@ use super::*;
 
 mod adoption;
 mod deliveries;
+mod families;
 mod publication;
 mod tuple;
 
@@ -287,7 +288,7 @@ fn a_decoded_delivery_keeps_duplicates_and_every_slot() -> Result<()> {
         role: JobRole::Decode { batch: 2 },
         sql: decoded(&plan.definition, 2, &input.to.generation),
     }];
-    let results = super::super::jobs::run(&db, &plan, &cut, &f.0)?;
+    let results = super::super::jobs::run(&db, &plan, &cut, &f.0, &mut Vec::new())?;
     assert_eq!(results[0].rows, 4);
     let delivery = quote(&Stage::Delivery(2).name());
     let rows = db.query_row(

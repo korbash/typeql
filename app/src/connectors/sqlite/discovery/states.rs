@@ -115,6 +115,18 @@ pub(crate) fn discover(
         return Err("registry: missing initial batch".into());
     }
     if batches.is_empty() {
+        // A family reads only the next draft. A gap must not masquerade
+        // as an empty queue, in particular when changing a contract.
+        if matches!(mode, Input::Standalone)
+            && d.history.as_ref().is_some_and(|h| h.family)
+            && db.query_row(
+                &format!("SELECT EXISTS(SELECT 1 FROM {headers} WHERE source=? AND batch_id>?)"),
+                params![source, observed],
+                |r| r.get::<_, bool>(0),
+            )?
+        {
+            return Err("registry: gap in pending family batches".into());
+        }
         let last = db.query_row(
             &format!(
                 "SELECT published_at FROM {} WHERE source=? AND batch_id=?",

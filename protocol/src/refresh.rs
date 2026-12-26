@@ -20,6 +20,8 @@ pub fn fingerprint(value: &impl Serialize) -> String {
 pub enum AdapterRequest {
     Discover(RefreshPlan),
     Execute(RefreshPlan),
+    /// One explicitly coordinated batch per participating history.
+    ExecuteFamilies(Vec<RefreshPlan>),
     Recover(RecoveryRequest),
     InspectRelease(ReleaseRequest),
 }
@@ -35,6 +37,7 @@ pub enum AdapterResponse {
         reason: InputIssue,
     },
     Published(RefreshReceipt),
+    FamiliesPublished(Vec<RefreshReceipt>),
     Recovered {
         plan: Box<RefreshPlan>,
         receipt: RefreshReceipt,
@@ -450,6 +453,19 @@ pub struct Job {
     pub id: String,
     pub role: JobRole,
     pub sql: String,
+}
+
+impl Job {
+    /// Archive checks keep their compiler ID. A delivery check additionally
+    /// has a batch prefix. Both need every participating history in scope.
+    pub fn family_reference_check(&self) -> bool {
+        let id = self
+            .id
+            .strip_prefix("batch_")
+            .and_then(|id| id.split_once('_'))
+            .map_or(self.id.as_str(), |(_, id)| id);
+        self.role == JobRole::Check && id.starts_with("family_reference_")
+    }
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]

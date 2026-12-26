@@ -10,6 +10,7 @@ mod fact_contracts;
 mod fact_impact;
 mod fact_migrations;
 mod fallback;
+mod families;
 mod fixture;
 mod generated;
 mod history;

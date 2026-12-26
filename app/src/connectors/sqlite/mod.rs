@@ -9,6 +9,7 @@ pub(crate) use dialect::fixture_database;
 #[cfg(test)]
 pub(crate) use dialect::prepare_inline;
 mod discovery;
+mod families;
 mod jobs;
 mod pins;
 mod publication;
@@ -165,21 +166,30 @@ impl Settings {
     }
 
     pub fn run(&self, request: AdapterRequest) -> Result<AdapterResponse> {
-        let (plan, execute) = match request {
-            AdapterRequest::Discover(plan) => (plan, false),
-            AdapterRequest::Execute(plan) => (plan, true),
+        let (plans, execute, prefix) = match request {
+            AdapterRequest::Discover(plan) => (vec![plan], false, String::new()),
+            AdapterRequest::Execute(plan) => (vec![plan], true, String::new()),
+            AdapterRequest::ExecuteFamilies(plans) => {
+                let prefix = self.validate_group(&plans)?;
+                (plans, true, prefix)
+            }
             AdapterRequest::Recover(lookup) => return self.recover(lookup),
             AdapterRequest::InspectRelease(request) => return self.inspect_release(request),
         };
-        plan.validate()?;
-        if plan.request.scope.as_ref() != Some(&self.scope) || plan.request.dialect != "sqlite" {
-            return Err("refresh: SQLite scope or dialect mismatch".into());
+        for plan in &plans {
+            plan.validate()?;
+            if plan.request.scope.as_ref() != Some(&self.scope) || plan.request.dialect != "sqlite"
+            {
+                return Err("refresh: SQLite scope or dialect mismatch".into());
+            }
+            if execute != plan.request.discovery.is_some() || (execute && !plan.action.executable())
+            {
+                return Err("refresh: expected static discovery or executable bound plan".into());
+            }
+            storage::validate(&plan.definition)?;
         }
-        if execute != plan.request.discovery.is_some() || (execute && !plan.action.executable()) {
-            return Err("refresh: expected static discovery or executable bound plan".into());
-        }
+        let plan = &plans[0];
         let d = &plan.definition;
-        storage::validate(d)?;
         let writing_source = execute
             && plan
                 .request
@@ -211,9 +221,9 @@ impl Settings {
         // A lost response must be recoverable even after the supplier has
         // gone offline. Check again under the write lock to cover races.
         if execute && storage::exists(&db, &d.address.database, "_tq_runs")? {
-            if let Some(saved) = storage::replay(&db, d, &plan.plan_id)? {
-                plan.accept(&saved)?;
-                return Ok(AdapterResponse::Published(saved));
+            let tx = db.transaction()?;
+            if let Some(saved) = families::replay(&tx, &plans)? {
+                return Ok(saved);
             }
         }
         if let Some(input) = &d.input {
@@ -247,7 +257,7 @@ impl Settings {
         }
         if !execute {
             let tx = db.transaction()?;
-            let discovered = match pins::discover(&tx, &plan, self, now()?.as_secs()) {
+            let discovered = match pins::discover(&tx, plan, self, now()?.as_secs()) {
                 Ok(discovered) => discovered,
                 Err(error) => {
                     // This signal is valid only on the read-only proposal.
@@ -255,7 +265,7 @@ impl Settings {
                     if plan.read_strategy == ReadStrategy::Managed {
                         if let Some(&reason) = error.downcast_ref::<InputIssue>() {
                             return Ok(AdapterResponse::Unavailable {
-                                plan_id: plan.plan_id,
+                                plan_id: plan.plan_id.clone(),
                                 scope: self.scope.clone(),
                                 reason,
                             });
@@ -276,69 +286,59 @@ impl Settings {
         if writing_source {
             self.check_atomic(&tx, d)?;
         }
-        crate::server::check_writer(
-            &tx,
-            &plan,
-            control.as_deref(),
-            env::var("TYPEQL_SERVER_TICKET").ok().as_deref(),
-        )?;
-        storage::initialize(&tx, d)?;
-        if let Some(saved) = storage::replay(&tx, d, &plan.plan_id)? {
-            plan.accept(&saved)?;
-            return Ok(AdapterResponse::Published(saved));
-        }
-        let bound = plan
-            .request
-            .discovery
-            .as_ref()
-            .ok_or("missing bound discovery")?;
-        let current = pins::discover(&tx, &plan, self, bound.now)?;
-        if current.pin != bound.pin
-            || current.intervals != bound.intervals
-            || current.previous != bound.previous
-        {
-            return Err("stale: inputs or predecessor changed, replan".into());
-        }
-        let receipt = self.accept_in_transaction(&tx, &plan, start)?;
-        if writing_source {
-            let input = &bound.intervals[0];
-            let removed = tx.execute(
-                &format!(
-                    "DELETE FROM {}._TQ_DRAFTS WHERE source=? AND batch_id>? AND batch_id<=?",
-                    quote(&self.registry.database)
-                ),
-                params![
-                    input.to.address.scan(),
-                    input.from.as_ref().map_or(0, |p| p.version),
-                    input.to.version
-                ],
+        for plan in &plans {
+            crate::server::check_writer(
+                &tx,
+                plan,
+                control.as_deref(),
+                env::var("TYPEQL_SERVER_TICKET").ok().as_deref(),
             )?;
-            if removed != input.batches.len() {
-                return Err("registry: changed draft requests".into());
+        }
+        storage::initialize(&tx, d)?;
+        if let Some(saved) = families::replay(&tx, &plans)? {
+            return Ok(saved);
+        }
+        for plan in &plans {
+            let bound = plan
+                .request
+                .discovery
+                .as_ref()
+                .ok_or("missing bound discovery")?;
+            let current = pins::discover(&tx, plan, self, bound.now)?;
+            if bound.pin.strip_prefix(&prefix) != Some(current.pin.as_str())
+                || current.intervals != bound.intervals
+                || current.previous != bound.previous
+            {
+                return Err("stale: inputs or predecessor changed, replan".into());
+            }
+        }
+        let receipts = self.accept_in_transaction(&tx, &plans, start)?;
+        if writing_source {
+            for plan in &plans {
+                let bound = plan
+                    .request
+                    .discovery
+                    .as_ref()
+                    .ok_or("missing bound discovery")?;
+                let input = &bound.intervals[0];
+                let removed = tx.execute(
+                    &format!(
+                        "DELETE FROM {}._TQ_DRAFTS WHERE source=? AND batch_id>? AND batch_id<=?",
+                        quote(&self.registry.database)
+                    ),
+                    params![
+                        input.to.address.scan(),
+                        input.from.as_ref().map_or(0, |p| p.version),
+                        input.to.version
+                    ],
+                )?;
+                if removed != input.batches.len() {
+                    return Err("registry: changed draft requests".into());
+                }
             }
         }
         tx.commit()?;
-        Ok(AdapterResponse::Published(receipt))
-    }
-    fn accept_in_transaction(
-        &self,
-        tx: &Connection,
-        plan: &RefreshPlan,
-        start: Instant,
-    ) -> Result<RefreshReceipt> {
-        let bound = plan
-            .request
-            .discovery
-            .as_ref()
-            .ok_or("missing acceptance cut")?;
-        (self.progress)(Checkpoint::BeforePrepare)?;
-        let receipt = self.apply(tx, plan, bound, start)?;
-        plan.accept(&receipt)?;
-        self.record_batches(tx, bound, &plan.definition)?;
-        storage::save(tx, plan, &receipt)?;
-        (self.progress)(Checkpoint::BeforeCommit)?;
-        plan.check_freshness(now()?.as_secs())?;
-        Ok(receipt)
+        Ok(families::published(receipts))
     }
     fn apply(
         &self,
@@ -346,6 +346,7 @@ impl Settings {
         plan: &RefreshPlan,
         bound: &Discovery,
         start: Instant,
+        deferred: &mut Vec<usize>,
     ) -> Result<RefreshReceipt> {
         let d = &plan.definition;
         let predecessor = bound.previous.as_ref().map(|r| r.publication.clone());
@@ -393,7 +394,7 @@ impl Settings {
                     storage::prior_input(db, input)?;
                 }
             }
-            let results = jobs::run(db, plan, bound, self)?;
+            let results = jobs::run(db, plan, bound, self, deferred)?;
             if plan.action != Action::Verify {
                 jobs::publish(db, d, publication.version, &mut counters)?;
             }

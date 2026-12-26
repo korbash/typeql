@@ -265,12 +265,14 @@ impl Settings {
             fingerprint(&(registry, source)),
             quote(&source.table)
         ))?;
+        // A supplier's UNIQUE ... ON CONFLICT IGNORE/REPLACE must not lose
+        // a manifest when different participants use the same batch number.
         let sql = format!(
-            "INSERT INTO {} (source,batch_id,breaking,published_at,rows) VALUES(?,?,?,?,?)",
+            "INSERT OR ABORT INTO {} (source,batch_id,breaking,published_at,rows) VALUES(?,?,?,?,?)",
             table(registry)
         );
         for batch in &input.batches {
-            tx.execute(
+            let inserted = tx.execute(
                 &sql,
                 params![
                     source.scan(),
@@ -280,6 +282,9 @@ impl Settings {
                     batch.rows
                 ],
             )?;
+            if inserted != 1 {
+                return Err("registry: could not record the complete batch manifest".into());
+            }
         }
         Ok(())
     }
@@ -390,7 +395,9 @@ impl Settings {
             return Ok(PublishReply::Conflict);
         }
         freeze(&tx, &self.registry, input)?;
-        if let Err(error) = self.accept_in_transaction(&tx, &plan, Instant::now()) {
+        if let Err(error) =
+            self.accept_in_transaction(&tx, std::slice::from_ref(&plan), Instant::now())
+        {
             return check_error(request, error);
         }
         let reply = self.append(&tx, request, &batch, contract)?;

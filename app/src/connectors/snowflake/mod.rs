@@ -156,6 +156,9 @@ fn check_plan(db: &Db, plan: &RefreshPlan, discovery: Option<&Discovery>) -> Res
 
 fn validate(request: &AdapterRequest) -> Result<&AccessScope> {
     let (scope, dialect) = match request {
+        AdapterRequest::ExecuteFamilies(_) => {
+            return Err("refresh: joint delivery requires SQLite".into())
+        }
         AdapterRequest::Execute(plan) | AdapterRequest::Discover(plan) => {
             plan.validate()?;
             let execute = matches!(request, AdapterRequest::Execute(_));
@@ -200,6 +203,9 @@ fn validate(request: &AdapterRequest) -> Result<&AccessScope> {
 
 fn run(db: Db, request: AdapterRequest) -> Result<AdapterResponse> {
     match request {
+        AdapterRequest::ExecuteFamilies(_) => {
+            return Err("refresh: joint delivery requires SQLite".into())
+        }
         AdapterRequest::Recover(lookup) => {
             let (plan, receipt) = inputs::replay(&db, &lookup)?.ok_or(NO_COMMITTED_RUN)?;
             lookup.accept(&plan, &receipt)?;

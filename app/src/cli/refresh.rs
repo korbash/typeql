@@ -19,6 +19,7 @@ use typeql_protocol::refresh::{
 mod release;
 
 pub const REFRESH_USAGE: &str = "usage: typeql refresh NAMESPACE.NAME [--dialect sqlite|snowflake] [--full|--reset] (--plan [--run EXEC --scope FILE] | --run EXEC --scope FILE)\n\
+    usage: typeql refresh NAMESPACE.NAME --with NAMESPACE.NAME [--with ...] [--dialect sqlite] [--plan] --run EXEC --scope FILE\n\
     usage: typeql refresh NAMESPACE.NAME --recover PLAN_ID [--dialect sqlite|snowflake] --run EXEC --scope FILE\n\
      usage: typeql refresh --verify-release [--expect ID] [--dialect sqlite|snowflake] --run EXEC --scope FILE\n\
      usage: typeql refresh --preflight [--dialect sqlite|snowflake] --scope FILE";
@@ -26,6 +27,7 @@ pub const REFRESH_USAGE: &str = "usage: typeql refresh NAMESPACE.NAME [--dialect
 #[derive(Debug)]
 struct Options<'a> {
     target: &'a str,
+    with: Vec<&'a str>,
     dialect: SchemaProfile,
     preview: bool,
     full: bool,
@@ -46,22 +48,29 @@ fn dialect(name: Option<&str>) -> Result<SchemaProfile> {
         .map_err(|_| "--dialect requires sqlite or snowflake".into())
 }
 
+fn qualified(s: &str) -> bool {
+    !s.starts_with('-')
+        && s.rsplit_once('.')
+            .is_some_and(|(ns, name)| !ns.trim().is_empty() && !name.trim().is_empty())
+}
+
 fn parse(args: &[String]) -> Result<Options<'_>> {
     let mut args = args.iter().map(String::as_str);
-    let target = args
-        .next()
-        .filter(|s| {
-            !s.starts_with('-')
-                && s.rsplit_once('.')
-                    .is_some_and(|(ns, name)| !ns.trim().is_empty() && !name.trim().is_empty())
-        })
-        .ok_or(REFRESH_USAGE)?;
+    let target = args.next().filter(|s| qualified(s)).ok_or(REFRESH_USAGE)?;
+    let mut with = Vec::new();
     let (mut preview, mut full, mut reset) = (false, false, false);
     let mut recover = None;
     let mut profile = None;
     let (mut program, mut scope) = (None, None);
     while let Some(flag) = args.next() {
         match flag {
+            "--with" => {
+                let other = value(&mut args, flag)?;
+                if !qualified(other) || other == target || with.contains(&other) {
+                    return Err(REFRESH_USAGE.into());
+                }
+                with.push(other);
+            }
             "--dialect" if profile.is_none() => profile = Some(value(&mut args, flag)?),
             "--plan" if !preview => preview = true,
             "--full" if !full && !reset => full = true,
@@ -86,9 +95,20 @@ fn parse(args: &[String]) -> Result<Options<'_>> {
         (Some(program), Some(scope)) => Some((program, scope)),
         _ => return Err(REFRESH_USAGE.into()),
     };
+    let dialect = dialect(profile)?;
+    if !with.is_empty()
+        && (dialect != SchemaProfile::Sqlite
+            || adapter.is_none()
+            || recover.is_some()
+            || full
+            || reset)
+    {
+        return Err(REFRESH_USAGE.into());
+    }
     Ok(Options {
         target,
-        dialect: dialect(profile)?,
+        with,
+        dialect,
         preview,
         full,
         reset,
@@ -156,6 +176,35 @@ pub(super) fn run(workspace: Workspace, args: &[String]) -> Result<i32> {
     };
     let mut elapsed = Duration::ZERO;
     let program = options.adapter.map(|(program, _)| program);
+    if !options.with.is_empty() {
+        let model = ModelBuilder::shared(workspace)?;
+        let scope = request.scope.as_ref().ok_or(REFRESH_USAGE)?;
+        let release = || crate::refresh::saved_release(&model, scope, "sqlite", None);
+        let before = release()?;
+        let mut plans = Vec::new();
+        for target in std::iter::once(options.target).chain(options.with) {
+            let member = RefreshRequest {
+                target: target.into(),
+                ..request.clone()
+            };
+            plans.push(prepare_plan(&model, member, program, &mut elapsed)?);
+        }
+        if release()? != before {
+            return Err("refresh: model changed during joint planning, replan".into());
+        }
+        crate::refresh::bind_delivery(&mut plans)?;
+        let receipts = if options.preview {
+            None
+        } else {
+            Some(refresh_runner::execute_families(
+                program.ok_or(REFRESH_USAGE)?,
+                &plans,
+            )?)
+        };
+        let report = serde_json::json!({"plans": plans, "receipts": receipts, "planning_us": elapsed.as_micros()});
+        println!("{report}");
+        return Ok(0);
+    }
     let (plan, receipt) = if let Some(id) = options.recover {
         // Historical results belong to the original model and input cut.
         let (plan, receipt) = refresh_runner::recover(program.ok_or(REFRESH_USAGE)?, &request, id)?;
@@ -235,6 +284,25 @@ mod tests {
         for invalid in ["short".to_owned(), "x".repeat(64), "0".repeat(65)] {
             args[2] = invalid;
             assert!(parse(&args).is_err());
+        }
+    }
+
+    #[test]
+    fn joint_delivery_is_explicit_and_sqlite_only() {
+        let args = ["d.A", "--with", "d.B", "--run", "a", "--scope", "s"].map(String::from);
+        assert_eq!(parse(&args).unwrap().with, ["d.B"]);
+        for flags in [
+            "--with d.A",
+            "--with d.B",
+            "--with plain",
+            "--with",
+            "--dialect snowflake",
+            "--full",
+            "--reset",
+        ] {
+            let mut bad = args.to_vec();
+            bad.extend(flags.split_whitespace().map(String::from));
+            assert!(parse(&bad).is_err(), "{flags}");
         }
     }
 

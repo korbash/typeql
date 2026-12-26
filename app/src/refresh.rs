@@ -11,6 +11,79 @@ use typeql_protocol::refresh::{
 
 type Result<T> = std::result::Result<T, String>;
 
+/// Bind recovery and replay of each participant to the same set of plans.
+/// A single request cannot reuse this discovery pin, nor can a different
+/// combination of previously committed deliveries replay as one group.
+fn delivery_prefix(plans: &[RefreshPlan]) -> Result<String> {
+    if plans.len() < 2 {
+        return Err("refresh: joint delivery requires multiple families".into());
+    }
+    let mut ids = Vec::new();
+    for plan in plans {
+        plan.validate()?;
+        let bound = plan
+            .request
+            .discovery
+            .as_ref()
+            .ok_or("refresh: missing delivery pin")?;
+        if plan.action != typeql_protocol::refresh::Action::Ingest
+            || plan.request.dialect != "sqlite"
+            || !plan.definition.history.as_ref().is_some_and(|h| h.family)
+            || !matches!(bound.intervals.as_slice(), [i] if i.batches.len() == 1)
+        {
+            return Err(
+                "refresh: joint delivery requires one staged batch per SQLite family".into(),
+            );
+        }
+        ids.push(&plan.plan_id);
+    }
+    ids.sort_unstable();
+    Ok(format!(
+        "families/{}/",
+        typeql_protocol::refresh::fingerprint(&ids)
+    ))
+}
+
+pub(crate) fn validate_delivery(plans: &[RefreshPlan]) -> Result<String> {
+    let invalid = "refresh: joint delivery participants do not match";
+    let mut members = plans.to_vec();
+    for member in &mut members {
+        member.validate()?;
+        let pin = &mut member.request.discovery.as_mut().ok_or(invalid)?.pin;
+        *pin = pin
+            .strip_prefix("families/")
+            .and_then(|s| s.split_once('/'))
+            .ok_or(invalid)?
+            .1
+            .to_owned();
+        member.seal();
+    }
+    let prefix = delivery_prefix(&members)?;
+    if plans.iter().any(|plan| {
+        plan.request
+            .discovery
+            .as_ref()
+            .is_none_or(|d| !d.pin.starts_with(&prefix))
+    }) {
+        return Err(invalid.into());
+    }
+    Ok(prefix)
+}
+
+pub(crate) fn bind_delivery(plans: &mut [RefreshPlan]) -> Result<()> {
+    let prefix = delivery_prefix(plans)?;
+    for plan in plans {
+        let bound = plan
+            .request
+            .discovery
+            .as_mut()
+            .ok_or("refresh: missing delivery pin")?;
+        bound.pin.insert_str(0, &prefix);
+        plan.seal();
+    }
+    Ok(())
+}
+
 pub(crate) fn saved_plan(
     model: &ModelBuilder,
     request: &RefreshRequest,

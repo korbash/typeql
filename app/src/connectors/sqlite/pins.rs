@@ -243,7 +243,13 @@ fn raw(
     let selected = bound
         .and_then(|d| d.intervals.iter().find(|i| &i.to.address == address))
         .filter(|i| !i.batches.is_empty());
-    let through = selected.map_or(i64::MAX as u64, |i| i.to.version);
+    // A later family delivery must not supply a missing reference for
+    // the current one. Keep the remaining drafts for subsequent requests.
+    let through = if plan.definition.history.as_ref().is_some_and(|h| h.family) {
+        lower.saturating_add(1)
+    } else {
+        selected.map_or(i64::MAX as u64, |i| i.to.version)
+    };
     let window = discovery::Window {
         after: lower,
         through,
