@@ -136,10 +136,12 @@ impl Store {
                     .map_err(|e| crate::CoreError::Storage(e.to_string()))?
                     .remove(&id.0)
                     .map_err(|e| crate::CoreError::Storage(e.to_string()))?;
+                crate::interrupt::count_work(crate::interrupt::WorkKind::FormulaWrites);
                 tx.open_table(RESULTS)
                     .map_err(|e| crate::CoreError::Storage(e.to_string()))?
                     .remove(&id.0)
                     .map_err(|e| crate::CoreError::Storage(e.to_string()))?;
+                crate::interrupt::count_work(crate::interrupt::WorkKind::ResultWrites);
                 tx.open_table(REFCOUNT)
                     .map_err(|e| crate::CoreError::Storage(e.to_string()))?
                     .remove(&id.0)
