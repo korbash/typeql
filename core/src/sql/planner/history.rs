@@ -171,6 +171,25 @@ impl Planner<'_> {
         })
     }
 
+    /// Whether a state known by its identity (the latest state of a key, a
+    /// reference to a state) has the label of a live or error branch of its
+    /// stored history: the label is the `version` of the state, read as any
+    /// other property of it, so the test and the properties of one state
+    /// find one row. None for the branch of deleted states, whose missing
+    /// label does not tell a deleted state from an identity that names no
+    /// state, and when no table holds the whole history.
+    pub(super) fn labelled_state(&mut self, branch: CellId, state: &Value, rows: RowsId) -> Result<Option<Sql>> {
+        let Some((history, Some(label))) = self.branch_history(branch)? else {
+            return Ok(None);
+        };
+        let whole = crate::semantic_plan::source::for_cell(&history.cell, self.fetch())?;
+        if self.attempt.recovery(whole.address())?.is_none() {
+            return Ok(None);
+        }
+        let version = self.apply_on_fact(&history.fields["version"], state, rows)?.sql;
+        Ok(Some(Sql::compare(crate::sql::relation::Binary::NullSafe, version, Sql::int(label), true)))
+    }
+
     /// One branch of a history whose states are stored together: the states
     /// with its label. None when no table holds the whole history.
     pub(super) fn branch_rows(&mut self, formula: &CellFormula, population: &str) -> Result<Option<Vec<Scope>>> {

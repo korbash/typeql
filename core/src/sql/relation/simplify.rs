@@ -443,6 +443,24 @@ impl Simplifier {
                 }
                 Ok(compare(operator, left, right, wrapped))
             }
+            NativeOp::Binary { op: Binary::NullSafe, wrapped } => {
+                // Two values that are never NULL are not distinct exactly
+                // when they are equal.
+                let left = self.value(&parts[0])?;
+                let right = self.value(&parts[1])?;
+                if let (Some(a), Some(b)) = (decided_literal(&left), decided_literal(&right)) {
+                    if let Some(equal) = a.sql_equal(b) {
+                        return Ok(Sql::bool(equal));
+                    }
+                }
+                // NULL is distinct from every value that is never NULL.
+                if (left.is_literal_null() && !right.nullable() && !right.may_raise())
+                    || (right.is_literal_null() && !left.nullable() && !left.may_raise())
+                {
+                    return Ok(Sql::bool(false));
+                }
+                Ok(Sql::compare(Binary::NullSafe, left, right, wrapped))
+            }
             NativeOp::In { wrapped } if reader == Reader::Truth => {
                 let parts = parts.iter().map(|part| self.value(part)).collect::<Result<Vec<_>>>()?;
                 if let Some(test) = self.literal_membership(&parts[0], &parts[1..])? {
@@ -842,8 +860,17 @@ fn compares(test: &Sql, value: &Sql) -> bool {
     }
 }
 
+/// The literal a value is on every row: a literal itself, or a value that
+/// is never NULL and is known to hold one literal (a column that a filter
+/// of its rows or its type fixes).
+fn decided_literal(value: &Sql) -> Option<&Literal> {
+    value.constant().or_else(|| {
+        value.known_literal().filter(|_| !value.nullable()).map(|literal| literal.as_ref())
+    })
+}
+
 fn compare(operator: Operator, left: Sql, right: Sql, wrapped: bool) -> Sql {
-    if let (Some(a), Some(b)) = (left.constant(), right.constant()) {
+    if let (Some(a), Some(b)) = (decided_literal(&left), decided_literal(&right)) {
         use std::cmp::Ordering;
         let decided = match operator {
             Operator::Equal => a.sql_equal(b),

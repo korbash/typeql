@@ -4018,5 +4018,14 @@
   "union_keys/self_totals": ["union_self.lua"],
   "union_keys/states": ["union_keys.lua"],
   "union_keys/stored_kind": ["union_keys.lua"],
-  "union_keys/totals": ["union_keys.lua"]
+  "union_keys/totals": ["union_keys.lua"],
+  "history_errors/current_2": ["history_errors.lua"],
+  "history_errors/current_4": ["history_errors.lua"],
+  "history_errors/current_8": ["history_errors.lua"],
+  "history_errors/states_2": ["history_errors.lua"],
+  "history_errors/states_4": ["history_errors.lua"],
+  "history_errors/states_8": ["history_errors.lua"],
+  "history_errors/deleted_2": ["history_errors.lua"],
+  "history_errors/deleted_4": ["history_errors.lua"],
+  "history_errors/deleted_8": ["history_errors.lua"]
 }

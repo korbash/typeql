@@ -298,5 +298,8 @@
   "Review stored stages SQL plan steps": {"metric":"sql_plan_steps","models":[[50,"materializations_review4/g_stages_050"],[100,"materializations_review4/g_stages_100"],[200,"materializations_review4/g_stages_200"]],"observe_only":true},
   "Review stored stages source recipes": {"metric":"source_recipes","models":[[50,"materializations_review4/g_stages_050"],[100,"materializations_review4/g_stages_100"],[200,"materializations_review4/g_stages_200"]],"observe_only":true},
   "Review stored measures of one stage SQL plan steps": {"metric":"sql_plan_steps","models":[[50,"materializations_review4/g_measures_050"],[100,"materializations_review4/g_measures_100"],[200,"materializations_review4/g_measures_200"]],"observe_only":true},
-  "Review stored measures of one stage source recipes": {"metric":"source_recipes","models":[[50,"materializations_review4/g_measures_050"],[100,"materializations_review4/g_measures_100"],[200,"materializations_review4/g_measures_200"]],"observe_only":true}
+  "Review stored measures of one stage source recipes": {"metric":"source_recipes","models":[[50,"materializations_review4/g_measures_050"],[100,"materializations_review4/g_measures_100"],[200,"materializations_review4/g_measures_200"]],"observe_only":true},
+  "History error states nodes": {"metric":"nodes","models":[[2,"history_errors/states_2"],[4,"history_errors/states_4"],[8,"history_errors/states_8"]],"limit":{"fixed":104,"per_step":16}},
+  "History current errors joins": {"metric":"joins","models":[[2,"history_errors/current_2"],[4,"history_errors/current_4"],[8,"history_errors/current_8"]],"limit":{"fixed":3,"per_step":0}},
+  "History deleted states nodes": {"metric":"nodes","models":[[2,"history_errors/deleted_2"],[4,"history_errors/deleted_4"],[8,"history_errors/deleted_8"]],"limit":{"fixed":96,"per_step":12}}
 }

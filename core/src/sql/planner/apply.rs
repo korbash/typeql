@@ -69,6 +69,9 @@ pub(super) struct MetricPart {
     name: String,
     columns: Vec<Value>,
     positions: std::collections::HashMap<CellId, usize>,
+    /// A reader tests that the part holds a fact: its key is read even when
+    /// no metric is.
+    tested: bool,
 }
 
 impl Planner<'_> {
@@ -608,6 +611,67 @@ impl Planner<'_> {
         self.derive(rows, super::RowChange::Symbolic(key.to_owned()))
     }
 
+    /// The rows of each part of a population that its metrics are read on,
+    /// allocated once for the population.
+    fn population_parts(&mut self, formula: &CellFormula, source: &Source, population: &str) -> Result<Vec<usize>> {
+        if let Some(parts) = self.metric_populations.get(population) {
+            return Ok(parts.clone());
+        }
+        let mut parts = Vec::new();
+        for scope in self.rows_of(formula, source, &[])? {
+            let identity = self.fact_of(population, scope.rows)?;
+            let name = self.cte_name("metric_part");
+            parts.push(self.metric_parts.len());
+            self.metric_parts.push(MetricPart {
+                scope, identity, name, columns: Vec::new(), positions: Default::default(), tested: false,
+            });
+        }
+        self.metric_populations.insert(population.to_owned(), parts.clone());
+        Ok(parts)
+    }
+
+    /// The lookup of `fact` among the rows of one part by the identity of
+    /// its facts, with the witness of a found row. None when the fact never
+    /// names a row of the part.
+    fn part_lookup(&mut self, part: usize, fact: &Value) -> Result<Option<(Arc<Lookup>, Sql)>> {
+        let target = &self.metric_parts[part];
+        if !fact.can_name_part(self.rows(target.scope.rows).part.as_deref()) {
+            return Ok(None);
+        }
+        let identity = target.identity.clone();
+        if !fact.may_share_fact(&identity) {
+            return Ok(None);
+        }
+        let probe = self.lookup_key(fact, &identity)?;
+        if super::layout::always_null(&probe) {
+            return Ok(None);
+        }
+        let relation = crate::sql::relation::RelationRef::Cte(self.metric_parts[part].name.clone());
+        let lookup = Lookup::equal(relation, probe, "__key", false, "metric_");
+        let present = Sql::found(&lookup, "__key", identity.sql.physical()).is_null(true);
+        Ok(Some((lookup, present)))
+    }
+
+    /// Whether `fact` is a fact of the population: a row of one of its parts
+    /// has its identity. The lookup is the one its metrics are read through,
+    /// so the test and the values of one fact are one join.
+    pub(super) fn held_by_parts(
+        &mut self,
+        formula: &CellFormula,
+        source: &Source,
+        population: &str,
+        fact: &Value,
+    ) -> Result<Sql> {
+        let mut found = Vec::new();
+        for part in self.population_parts(formula, source, population)? {
+            if let Some((_, present)) = self.part_lookup(part, fact)? {
+                self.metric_parts[part].tested = true;
+                found.push(present);
+            }
+        }
+        Ok(Sql::predicates(false, true, found))
+    }
+
     /// Read a metric on the rows of each reachable part of its declaration
     /// domain. The parts keep their own keys and share every requested
     /// metric through the same lookup on those keys.
@@ -619,32 +683,9 @@ impl Planner<'_> {
         source: &Source,
         population: &str,
     ) -> Result<Value> {
-        let parts = match self.metric_populations.get(population) {
-            Some(parts) => parts.clone(),
-            None => {
-                let mut parts = Vec::new();
-                for scope in self.rows_of(formula, source, &[])? {
-                    let identity = self.fact_of(population, scope.rows)?;
-                    let name = self.cte_name("metric_part");
-                    parts.push(self.metric_parts.len());
-                    self.metric_parts.push(MetricPart {
-                        scope, identity, name, columns: Vec::new(), positions: Default::default(),
-                    });
-                }
-                self.metric_populations.insert(population.to_owned(), parts.clone());
-                parts
-            }
-        };
         let mut found = Vec::new();
-        for part in parts {
-            let target = &self.metric_parts[part];
-            if !fact.can_name_part(self.rows(target.scope.rows).part.as_deref()) { continue; }
-            let identity = target.identity.clone();
-            if !fact.may_share_fact(&identity) {
-                continue;
-            }
-            let probe = self.lookup_key(fact, &identity)?;
-            if super::layout::always_null(&probe) { continue; }
+        for part in self.population_parts(formula, source, population)? {
+            let Some((lookup, present)) = self.part_lookup(part, fact)? else { continue };
             let position = match self.metric_parts[part].positions.get(function).copied() {
                 Some(position) => position,
                 None => {
@@ -657,13 +698,9 @@ impl Planner<'_> {
                     position
                 }
             };
-            let part = &self.metric_parts[part];
-            let relation = crate::sql::relation::RelationRef::Cte(part.name.clone());
-            let lookup = Lookup::equal(relation, probe, "__key", false, "metric_");
-            let value = &part.columns[position];
+            let value = &self.metric_parts[part].columns[position];
             let column = format!("__metric_{}", position + 1);
             let read = Sql::found(&lookup, &column, value.sql.physical());
-            let present = Sql::found(&lookup, "__key", identity.sql.physical()).is_null(true);
             found.push((present, super::layout::reshaped(value, read)));
         }
         Ok(match found.len() {
@@ -675,7 +712,7 @@ impl Planner<'_> {
 
     pub(super) fn finish_metric_parts(&mut self) -> Result<()> {
         for part in std::mem::take(&mut self.metric_parts) {
-            if part.columns.is_empty() { continue; }
+            if part.columns.is_empty() && !part.tested { continue; }
             let mut projection = vec![self.write_key(&part.identity)?.aliased("__key")];
             projection.extend(part.columns.into_iter().enumerate().map(|(index, column)| {
                 let sql = if column.tagged() { self.tag(&column) } else { column.sql };

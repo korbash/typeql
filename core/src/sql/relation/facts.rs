@@ -14,6 +14,8 @@ use super::*;
 #[derive(Clone, Debug, Default)]
 struct ColumnFacts {
     nonnull: bool,
+    /// The column is NULL on every row.
+    null: bool,
     constant: Option<Arc<Literal>>,
     /// The column belongs to rows that left joins may not find: it is NULL
     /// wherever one of them is missing, and a witness is NULL only there.
@@ -288,11 +290,26 @@ fn apply(select: &mut Select, inputs: &HashMap<String, Facts>, scope: Scope) {
             join.expressions_mut(&mut rewrite);
         }
     }
+    // A column that is NULL on every row is NULL inside the expressions of
+    // the projection. A column that is itself an output stays a read.
+    let mut absent = Sql::column_mapper(|column: &ColumnRef| {
+        inputs
+            .get(&column.relation)?
+            .get(&column.name)?
+            .null
+            .then(|| Sql::value(ValueOp::TypedNull(column.physical), []))
+    });
+    for item in &mut select.projection {
+        if item.as_column().is_none() {
+            absent(item);
+        }
+    }
 }
 
 /// Columns that every row passing the top-level WHERE conjuncts has non-null
-/// (an `IS NOT NULL` test or a comparison reading them), or equal to an
-/// exactly comparable literal.
+/// (an `IS NOT NULL` test, a comparison reading them or a null-safe equality
+/// to a literal), equal to an exactly comparable literal, or NULL (an
+/// `IS NULL` test).
 fn where_facts(select: &Select) -> Vec<(ColumnRef, ColumnFacts)> {
     let mut facts = BTreeMap::<ColumnRef, ColumnFacts>::new();
     for clause in &select.clauses {
@@ -305,9 +322,23 @@ fn where_facts(select: &Select) -> Vec<(ColumnRef, ColumnFacts)> {
                     entry.constant = constant;
                 }
             }
+            if let Some(column) = null_column(part) {
+                facts.entry(column).or_default().null = true;
+            }
         }
     }
     facts.into_iter().collect()
+}
+
+/// The column that a conjunct `x IS NULL` keeps NULL on every passing row.
+fn null_column(part: &Sql) -> Option<ColumnRef> {
+    match part.0.as_ref() {
+        Expression::Value(ValueOp::IsNull(false), parts)
+        | Expression::Native(NativeOp::IsNull { negated: false, .. }, parts) => {
+            parts.first()?.as_column().filter(|column| !column.relation.is_empty()).cloned()
+        }
+        _ => None,
+    }
 }
 
 /// Whether the top-level conjuncts `conditions` keep only rows where the
@@ -372,6 +403,19 @@ fn conjunct_facts(part: &Sql) -> Vec<(ColumnRef, Option<Arc<Literal>>)> {
             }
             found
         }
+        // `x IS NOT DISTINCT FROM literal` passes exactly the rows where `x`
+        // is that literal: a literal is never NULL.
+        Expression::Native(NativeOp::Binary { op: Binary::NullSafe, .. }, sides) => {
+            let exact = |value: &Sql| value.constant().filter(|literal| literal.exact()).cloned().map(Arc::new);
+            match sides.as_slice() {
+                [left, right] => match (column(left), right.constant(), column(right), left.constant()) {
+                    (Some(c), Some(_), _, _) => vec![(c, exact(right))],
+                    (_, _, Some(c), Some(_)) => vec![(c, exact(left))],
+                    _ => Vec::new(),
+                },
+                _ => Vec::new(),
+            }
+        }
         _ => Vec::new(),
     }
 }
@@ -412,6 +456,8 @@ fn ordered_facts(
                         _ => None,
                     };
                     let nonnull = !value.nullable() || from_where.as_ref().is_some_and(|facts| facts.nonnull);
+                    let null = !nonnull
+                        && (value.is_literal_null() || from_where.as_ref().is_some_and(|facts| facts.null));
                     let constant = value
                         .known_literal()
                         .filter(|literal| exact(literal))
@@ -422,7 +468,7 @@ fn ordered_facts(
                         Expression::Column(column) => groups.get(&(column.relation.clone(), column.name.clone())).cloned(),
                         _ => None,
                     };
-                    (name, ColumnFacts { nonnull, constant, absent })
+                    (name, ColumnFacts { nonnull, null, constant, absent })
                 })
                 .collect()
         }
@@ -434,6 +480,7 @@ fn ordered_facts(
             for branch in branches {
                 for ((_, facts), (_, other)) in facts.iter_mut().zip(&branch) {
                     facts.nonnull &= other.nonnull;
+                    facts.null &= other.null;
                     if facts.constant != other.constant {
                         facts.constant = None;
                     }
@@ -593,5 +640,66 @@ mod empty_tests {
         let mut total = Select::new(vec![Sql::column("none", "a", PhysicalType::Int, true).group_aggregate().aliased("n")]);
         total.from = Some(From::plain(RelationRef::Cte("none".into())));
         assert!(!select_is_empty(&total, &HashSet::from(["none".to_owned()])));
+    }
+
+    /// A label that WHERE has already selected is not tested again on each
+    /// column of the same rows, nor by a reader of those rows.
+    #[test]
+    fn a_null_safe_equality_of_where_decides_the_same_test_of_its_rows() {
+        let label = |relation: &str| Sql::column(relation, "label", PhysicalType::Int, true);
+        let chosen = |relation: &str, literal: i64| Sql::compare(Binary::NullSafe, label(relation), Sql::int(literal), true);
+        let value = |relation: &str| Sql::column(relation, "a", PhysicalType::Int, true);
+        let guarded = |relation: &str, literal: i64| {
+            Sql::native(
+                NativeOp::Case { simple: false, fallback: true },
+                [chosen(relation, literal), value(relation), Sql::null().typed(PhysicalType::Int)],
+            )
+        };
+        let mut branch = Select::new(vec![
+            guarded("t", -2).aliased("a"),
+            guarded("t", 1).aliased("other"),
+            label("t").aliased("label"),
+        ]);
+        branch.from = Some(From::aliased(RelationRef::Table("input".into()), "t"));
+        branch.clauses.push(Clause::Where(vec![chosen("t", -2)]));
+        let mut reader = Select::new(vec![
+            guarded("branch", -2).aliased("a"),
+        ]);
+        reader.from = Some(From::plain(RelationRef::Cte("branch".into())));
+        let (ctes, output) = simplify_with_facts(vec![("branch".to_owned(), branch.query())], reader.query()).unwrap();
+        let Node::Select(branch) = ctes[0].1 .0.as_ref() else { panic!("a select") };
+        assert_eq!(branch.projection[0], value("t").aliased("a"));
+        // Another label is excluded: its column reads nothing.
+        let other = branch.projection[1].to_string();
+        assert!(!other.contains("label") && !other.contains("\"a\""), "{other}");
+        assert!(matches!(branch.clauses.as_slice(), [Clause::Where(parts)] if parts.len() == 1), "the filter stays");
+        let Node::Select(output) = output.0.as_ref() else { panic!("a select") };
+        assert!(matches!(output.projection[0].0.as_ref(),
+            Expression::Alias { value, .. } if value.as_column().is_some()), "{}", output.projection[0]);
+        // A label that is NULL: the rows WHERE keeps have it NULL in every
+        // expression of the projection and for the readers of the relation.
+        let missing = |relation: &str| {
+            Sql::native(NativeOp::IsNull { negated: false, wrapped: true }, [label(relation)])
+        };
+        let absent = |relation: &str| {
+            Sql::native(
+                NativeOp::Case { simple: false, fallback: true },
+                [missing(relation), value(relation), Sql::null().typed(PhysicalType::Int)],
+            )
+        };
+        let mut deleted = Select::new(vec![absent("t").aliased("a"), label("t").aliased("label")]);
+        deleted.from = Some(From::aliased(RelationRef::Table("input".into()), "t"));
+        deleted.clauses.push(Clause::Where(vec![missing("t")]));
+        let mut reader = Select::new(vec![absent("deleted").aliased("a")]);
+        reader.from = Some(From::plain(RelationRef::Cte("deleted".into())));
+        let (ctes, output) = simplify_with_facts(vec![("deleted".to_owned(), deleted.query())], reader.query()).unwrap();
+        let Node::Select(deleted) = ctes[0].1 .0.as_ref() else { panic!("a select") };
+        assert_eq!(deleted.projection[0], value("t").aliased("a"));
+        assert!(matches!(deleted.clauses.as_slice(), [Clause::Where(parts)] if parts.len() == 1), "the filter stays");
+        let Node::Select(output) = output.0.as_ref() else { panic!("a select") };
+        assert!(!output.projection[0].to_string().contains("label"), "{}", output.projection[0]);
+        // A null-safe equality of two columns says nothing about either.
+        let both = Sql::compare(Binary::NullSafe, label("t"), value("t"), true);
+        assert!(conjunct_facts(&both).is_empty());
     }
 }

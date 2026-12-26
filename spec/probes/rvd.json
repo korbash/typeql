@@ -1584,7 +1584,7 @@
       },
       "joins": 4,
       "grouping_sets": 0,
-      "aggregations": 3,
+      "aggregations": 2,
       "windows": 0
     }
   },

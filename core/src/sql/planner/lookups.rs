@@ -562,7 +562,7 @@ impl Planner<'_> {
         );
         if set_fact || self.fact_identity(formula, candidate)? {
             if let Source::Input(set) = candidate_source {
-                if let Some(holds) = self.branch_membership(*set, &found)? {
+                if let Some(holds) = self.branch_membership(*set, &found, rows)? {
                     return Ok(holds);
                 }
             }
@@ -591,9 +591,10 @@ impl Planner<'_> {
         }
     }
 
-    /// A state read on the rows of its stored history belongs to a branch of
-    /// the history where it has the label of the branch.
-    fn branch_membership(&mut self, set: CellId, fact: &Value) -> Result<Option<Sql>> {
+    /// A state belongs to a branch of its stored history where it has the
+    /// label of the branch: read on the rows that hold the state, or, for a
+    /// state known by its identity, on the row of the history it names.
+    fn branch_membership(&mut self, set: CellId, fact: &Value, rows: RowsId) -> Result<Option<Sql>> {
         // A formula or a property named as a set stands for its population
         // here: the test asks whether the function applies to the fact.
         let named = self.fetch().cell(&set)?;
@@ -605,13 +606,16 @@ impl Planner<'_> {
             ) => *domain,
             _ => set,
         };
-        let super::layout::Access::Fact { rows: Some(at), .. } = &fact.shape else {
+        if let super::layout::Access::Fact { rows: Some(at), .. } = &fact.shape {
+            if let Some(branch) = self.held_branch(set, *at)? {
+                return Ok(Some(Sql::predicates(true, true, [fact.sql.clone().is_null(true), branch.holds])));
+            }
+        }
+        let Some(holds) = self.labelled_state(set, fact, rows)? else {
             return Ok(None);
         };
-        let Some(branch) = self.held_branch(set, *at)? else {
-            return Ok(None);
-        };
-        Ok(Some(Sql::predicates(true, true, [fact.sql.clone().is_null(true), branch.holds])))
+        // A missing state gives null, as a lookup of the branch would.
+        Ok(Some(Sql::case([(super::layout::missing(fact, false), Sql::null())], holds)))
     }
 
     /// The same evidence serves both a membership test and the domain check
@@ -730,16 +734,16 @@ impl Planner<'_> {
         let unique = self.fact_identity(formula, candidate)?;
         let mut matches = Vec::new();
         let scopes = self.rows_of(formula, source, &[])?;
+        // The guard of an application projects the current fact. An
+        // explicit is(set) uses the set itself as its candidate.
+        let own = match (candidate, source) {
+            (Expr::Node(node), Source::Input(input)) => matches!(&node.kind,
+                ExpressionKind::Field { plan: Source::Input(plan), name }
+                    if plan == input && name == crate::model::FACT_IDENTITY),
+            (Expr::Input(a), Source::Input(b)) => a == b,
+            _ => false,
+        };
         if let [scope] = scopes.as_slice() {
-            // The guard of an application projects the current fact. An
-            // explicit is(set) uses the set itself as its candidate.
-            let own = match (candidate, source) {
-                (Expr::Node(node), Source::Input(input)) => matches!(&node.kind,
-                    ExpressionKind::Field { plan: Source::Input(plan), name }
-                        if plan == input && name == crate::model::FACT_IDENTITY),
-                (Expr::Input(a), Source::Input(b)) => a == b,
-                _ => false,
-            };
             if own && self.contributes_to_image(probe, rows, scope)? {
                 return Ok(Sql::case(
                     [(super::layout::missing(probe, false), Sql::null())],
@@ -763,6 +767,13 @@ impl Planner<'_> {
                     present,
                 ));
             }
+        }
+        // The facts of the set itself are the rows its metrics are read on,
+        // one row for each fact: the test finds the fact by the same lookup
+        // as they do.
+        if own {
+            let held = self.held_by_parts(formula, source, &population, probe)?;
+            return Ok(Sql::case([(super::layout::missing(probe, false), Sql::null())], held));
         }
         for mut scope in scopes {
             if unique && !probe.can_name_part(self.rows(scope.rows).part.as_deref()) {
