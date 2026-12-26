@@ -511,6 +511,7 @@ impl Store {
                 .map_err(storage_error)?
                 .insert(&id.0, data.as_slice())
                 .map_err(storage_error)?;
+            crate::interrupt::count_work(crate::interrupt::WorkKind::FormulaWrites);
             self.row_writes.set(self.row_writes.get() + 1);
             self.row_write_bytes
                 .set(self.row_write_bytes.get() + data.len() as u64);
@@ -541,6 +542,7 @@ impl Store {
             let mut formulas = std::collections::HashMap::new();
             for row in tx.open_table(CELLS).map_err(storage_error)?.iter().map_err(storage_error)? {
                 let (id, formula) = row.map_err(storage_error)?;
+                crate::interrupt::count_work(crate::interrupt::WorkKind::FormulaReads);
                 formulas.insert(CellId(*id.value()), codec::read_formula(formula.value())?);
             }
             let mut graph = CellGraph::new();
@@ -569,6 +571,7 @@ impl Store {
                     let Some(result) = results.get(&id.0).map_err(storage_error)? else {
                         return Err(missing_result(&id));
                     };
+                    crate::interrupt::count_work(crate::interrupt::WorkKind::ResultReads);
                     let inputs = formula
                         .inputs
                         .iter()
@@ -636,6 +639,7 @@ impl Store {
                 .map_err(|e| crate::CoreError::Storage(e.to_string()))?
                 .insert(&id.0, data.as_slice())
                 .map_err(|e| crate::CoreError::Storage(e.to_string()))?;
+            crate::interrupt::count_work(crate::interrupt::WorkKind::ResultWrites);
             self.row_writes.set(self.row_writes.get() + 1);
             self.row_write_bytes
                 .set(self.row_write_bytes.get() + data.len() as u64);

@@ -43,7 +43,7 @@ impl Store {
             };
             if !matches!(
                 self.require_cell(&history)?.formula.operation,
-                Operation::History
+                Operation::History | Operation::FamilyHistory(_)
             ) {
                 continue;
             }

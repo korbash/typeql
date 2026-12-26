@@ -955,6 +955,22 @@ function M.witness(value)
   if form=='null' then return nil end
   return node('sdk',{name='witness',value=syntax})
 end
+function M.family(...)
+  local options=...
+  local record={name='family',options=argument(options),argument_count=select('#',...)}
+  local states=node('sdk',record,'Family states')
+  -- The two handles belong to one declaration. The engine resolves both
+  -- addresses, including their :type projections, from this single record.
+  local D=require('typeql.dimensions.core')
+  local objects=D.sets.symbol('Family objects',record.location)
+  D.symbol_dimension(objects,{})
+  local ref=record.ref..':objects'
+  remember(objects,ref)
+  chain_depths[ref]=chain_depths[record.ref]
+  -- A plain descriptor preserves both symbols when a saved callable copies
+  -- its captured tables or restores its memoized result.
+  return {states=states,objects=objects}
+end
 function M.history(...)
   local options=...
   local record={kind='sdk',name='history_family',ref=token(),location=location(),

@@ -21,6 +21,29 @@ fn candidate(cell: &CellId) -> Name {
 }
 
 #[test]
+fn cell_work_counts_row_operations_across_reload_and_collection() -> Result<()> {
+    use crate::interrupt::{WorkCounters, WorkKind::*};
+
+    let db = Store::memory()?;
+    let work = WorkCounters::default();
+    let _scope = work.enter();
+    let counts = || {
+        [FormulaReads, ResultReads, FormulaWrites, ResultWrites].map(|kind| work.count(kind))
+    };
+    let id = literal(&db, 1);
+    assert_eq!(literal(&db, 1), id);
+    assert_eq!(counts(), [0, 0, 1, 1]);
+    db.load_cells()?;
+    assert!(db.formula(&id)?.is_some());
+    assert!(db.result(&id)?.is_some());
+    assert_eq!(counts(), [1, 1, 1, 1]);
+    db.cell_collect_garbage()?;
+    assert!(db.result(&id)?.is_none());
+    assert_eq!(counts(), [1, 1, 2, 2]);
+    Ok(())
+}
+
+#[test]
 fn nested_plan_records_missing_names_for_each_reader_snapshot() -> Result<()> {
     let db = Store::memory()?;
     let publish = || -> Result<_> {

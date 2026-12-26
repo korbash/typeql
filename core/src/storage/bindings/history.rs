@@ -640,6 +640,8 @@ mod tests {
             fields: BTreeMap::new(),
             branches: BTreeMap::new(),
             variants: BTreeMap::new(),
+            contract: None,
+            own_history: None,
             state_key: None,
         })
     }

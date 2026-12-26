@@ -26,11 +26,32 @@ impl Evaluator {
         fetch: &mut dyn ReadCells,
     ) -> Result<Completed> {
         use Operation::*;
+        if let Family { key, revision, .. } = &formula.operation {
+            let null = self.builtins.require("Null")?;
+            crate::semantic_plan::identity::validate_base_key(key, null)
+                .map_err(|error| format!("tq.family key: {error}"))?;
+            if revision.is_empty()? || !revision.disjoint(null)? {
+                return Err("tq.family revision must be a non-empty ordered type without Null".into());
+            }
+            crate::metrics::require_ordered(revision, "tq.family revision", &self.builtins)?;
+            return Completed::new(
+                Value::Composition { members: vec![], constraints: vec![] },
+                StaticType::Composition(vec![]),
+            );
+        }
         let inputs = declaration_inputs(formula, fetch)?;
         let (source, value) = inputs.first().ok_or("history requires a family")?;
         let source = *source;
         let null = self.builtins.require("Null")?;
         match &formula.operation {
+            FamilyHistory(_) => {
+                let d = history::Domain::from_family(source, fetch)?;
+                nominal(Type::Base(BaseIdentity::Declared(d.family)))
+            }
+            ObjectType => {
+                let d = history::Domain::from_family(source, fetch)?;
+                nominal(Type::Base(BaseIdentity::Declared(history::role(&d.family, "key"))))
+            }
             HistoryFamily(family) => {
                 let [(_, id), (_, revision)] = inputs.as_slice() else {
                     return Err("tq.history requires id and revision".into());
@@ -58,7 +79,11 @@ impl Evaluator {
                 nominal(Type::family_member(
                     d.family.clone(),
                     history::role(&d.family, &format!("branch:{label}")),
-                    set_type(value)?,
+                    if matches!(fetch.cell(&source)?.formula.operation, Family { .. }) {
+                        Type::Base(BaseIdentity::Declared(d.family))
+                    } else {
+                        set_type(value)?
+                    },
                 ))
             }
             HistoryBatch => nominal(history::Domain::from_family(source, fetch)?.batch_type()),
@@ -134,7 +159,18 @@ impl Evaluator {
                             "latest" if d.kind == HistoryKind::Known => {
                                 let states = history::source_history(source, fetch)?
                                     .ok_or("known keys without a history")?;
-                                Type::join_parts(vec![set_type(&fetch.cell(&states.cell)?.result)?, null.clone()])?
+                                let dtype = set_type(&fetch.cell(&states.cell)?.result)?;
+                                if d.contract.as_ref().is_none_or(|contract| contract.allows_waiting()) {
+                                    dtype.union(null)?
+                                } else {
+                                    dtype
+                                }
+                            }
+                            "version" if d.kind == HistoryKind::Known && d.contract.is_some() => {
+                                let integer = self.builtins.require("Integer")?;
+                                Type::join_parts(d.contract.as_ref().unwrap().versions.iter()
+                                    .map(|&v| integer.literal(&v.into()))
+                                    .collect::<Result<_>>()?)?
                             }
                             "key" => d.key_type(),
                             "revision" => d.revision.clone(),

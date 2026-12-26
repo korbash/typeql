@@ -104,6 +104,7 @@ impl Graph {
     /// is known. A case never deletes evidence from another instance or a
     /// memo hit. Walk each direct operand at most once in this scope.
     pub(crate) fn finish_read_scope(&mut self) -> Result<()> {
+        self.finish_families()?;
         let Some(scope) = self.pending_reads.last() else {
             return Ok(());
         };
