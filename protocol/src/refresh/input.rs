@@ -9,17 +9,15 @@ pub const VERSION_COLUMN: &str = "version";
 pub const PARAMS_COLUMN: &str = "params";
 
 /// Columns that a decoded delivery adds to the slots of its history: the
-/// first path of a row that fits no branch, otherwise NULL, and the label
-/// written by the loader. Diagnostics need it when a row has no branch.
+/// first path of a row that fits no branch, otherwise NULL, and a label
+/// for diagnostics. A family has no loader label on an undecoded row.
 pub const PROBLEM_COLUMN: &str = "_tq_problem";
 pub const LABEL_COLUMN: &str = "_tq_label";
 pub const MISFIT: &str = "the row fits no declared branch";
 
-/// Labels of the branches that are not live. Live labels are positive, and
-/// zero belongs to expected objects, which never arrive as rows. An input
-/// row marks a deletion with the same label. The error label is never
-/// written by a loader, it is assigned while decoding.
+/// Deletion is a state. Zero belongs to expected objects, never to rows.
 pub const DELETED: i64 = -1;
+/// The legacy error label. A family can declare any error label <= -2.
 pub const ERROR: i64 = -2;
 
 /// One physical column as the catalogue of the executor describes it.
@@ -75,8 +73,7 @@ impl Batch {
 }
 
 impl Definition {
-    /// The required columns of the input table with their logical types. Its
-    /// document is the only other one, and the only one with a NULL.
+    /// The required non-document columns with their logical types.
     pub fn input_columns(&self) -> Result<Vec<(&str, &str)>, String> {
         let history = self.history.as_ref().ok_or("missing history contract")?;
         let slot = |name: &str| {
@@ -89,12 +86,24 @@ impl Definition {
         let mut columns = vec![
             (BATCH_COLUMN, "int"),
             (REVISION_COLUMN, slot(&history.revision)?),
-            (VERSION_COLUMN, "int"),
         ];
+        if !history.family {
+            columns.push((VERSION_COLUMN, "int"));
+        }
         for name in &history.key {
             columns.push((name, slot(name)?));
         }
         Ok(columns)
+    }
+
+    /// Both validation and provisioning use this profile's document type.
+    /// Only a legacy deletion may arrive without a document.
+    pub fn input_document(&self, profile: SchemaProfile) -> Result<InputColumn, String> {
+        let history = self.history.as_ref().ok_or("missing history contract")?;
+        Ok(InputColumn {
+            ty: profile.document_type().into(),
+            nullable: !history.family,
+        })
     }
 
     /// Check the catalogue of the input table before reading any row. Other
@@ -124,14 +133,22 @@ impl Definition {
                 ));
             }
         }
-        let document = profile.document_type();
-        columns
+        let document = self.input_document(profile)?;
+        let column = columns
             .get(PARAMS_COLUMN)
-            .filter(|c| c.ty.eq_ignore_ascii_case(document))
-            .map(|_| ())
+            .filter(|c| c.ty.eq_ignore_ascii_case(&document.ty))
             .ok_or_else(|| {
-                format!("{source}: requires exact column {PARAMS_COLUMN} of type {document}")
-            })
+                format!(
+                    "{source}: requires exact column {PARAMS_COLUMN} of type {}",
+                    document.ty
+                )
+            })?;
+        if !document.nullable && column.nullable {
+            return Err(format!(
+                "{source}: requires NOT NULL column {PARAMS_COLUMN}"
+            ));
+        }
+        Ok(())
     }
 
     /// Batches pinned by a complete audit of one source, from its first one.

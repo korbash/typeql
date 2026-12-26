@@ -58,6 +58,8 @@ fn proposal() -> RefreshPlan {
     .to_vec();
     let branches = BTreeMap::from([(DELETED, BTreeMap::new()), (1, BTreeMap::new())]);
     d.history = Some(HistoryContract {
+        family: false,
+        targets: Vec::new(),
         identity: "family".into(),
         key: vec!["id".into()],
         revision: "revision".into(),
@@ -77,6 +79,22 @@ fn proposal() -> RefreshPlan {
     plan.seal();
     plan.validate().unwrap();
     plan
+}
+
+#[test]
+fn family_provisioning_uses_a_required_variant_without_a_loader_version() {
+    let mut d = proposal().definition;
+    let h = d.history.as_mut().unwrap();
+    h.family = true;
+    h.branches.remove(&DELETED);
+    h.branch_formulas.remove(&DELETED);
+    d.slots.iter_mut().find(|s| s.name == "V").unwrap().nullable = false;
+    d.validate().unwrap();
+    let input = super::super::provision::input(&d).unwrap();
+    assert!(!input.columns.contains_key("version"));
+    assert_eq!(input.columns["params"].ty, "VARIANT");
+    assert!(!input.columns["params"].nullable);
+    d.validate_input(&input.columns, SchemaProfile::Snowflake).unwrap();
 }
 
 fn bind(_revision: u64, input: &Input, status: &Status) -> std::result::Result<Proposal, String> {

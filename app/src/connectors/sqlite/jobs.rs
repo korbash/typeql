@@ -207,10 +207,11 @@ pub(super) fn check_row(
                 }
                 .into());
             }
-            // A row of a delivery names the label written by its loader. It
-            // can have no branch, and then its state has no version.
+            // Before decoding a family row has no version. Only a legacy
+            // history uses NULL in the stored version slot for deletion.
             let version = match row.get::<_, Option<i64>>("label") {
                 Ok(label) => label,
+                Err(_) if h.family => field(&h.version).and_then(|v| v.as_i64()),
                 Err(_) => field(&h.version).map(|v| v.as_i64().unwrap_or(DELETED)),
             };
             let path = row.get::<_, Option<String>>("path").ok().flatten();

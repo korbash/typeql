@@ -98,6 +98,8 @@ pub(in crate::server) fn spec(build: &Build, release: &str, layout: Layout) -> S
             .collect();
             let branches = BTreeMap::from([(typeql_protocol::refresh::DELETED, BTreeMap::new()), (1, BTreeMap::new())]);
             def.history = Some(typeql_protocol::refresh::HistoryContract {
+                family: false,
+                targets: Vec::new(),
                 identity: "items".into(),
                 key: vec!["id".into()],
                 revision: "revision".into(),

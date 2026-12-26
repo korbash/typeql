@@ -433,6 +433,8 @@ fn check(domain: &Domain, declared: &Declared<'_>, fetch: &mut dyn ReadCells) ->
     )?;
     Ok(Checked {
         contract: HistoryContract {
+            family: false,
+            targets: Vec::new(),
             identity,
             key,
             revision,

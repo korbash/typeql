@@ -2,6 +2,7 @@ use super::*;
 use std::collections::BTreeMap;
 
 mod facts;
+mod family;
 mod receipts;
 
 /// Empty batches and rows of every label share the one registry row.
@@ -155,6 +156,8 @@ fn a_pair_is_read_without_its_payload() {
 pub(crate) fn history(rows: u64) -> (RefreshPlan, RefreshReceipt) {
     let (mut plan, mut receipt) = ingest();
     let h = HistoryContract {
+        family: false,
+        targets: Vec::new(),
         identity: "family".into(),
         key: vec!["id".into()],
         revision: "revision".into(),

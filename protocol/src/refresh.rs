@@ -133,7 +133,7 @@ mod address;
 mod history;
 pub mod publish;
 pub use address::Address;
-pub use history::{HistoryContract, HistoryEvidence};
+pub use history::{family_reference_id, HistoryContract, HistoryEvidence, HistoryTarget};
 mod input;
 pub use input::{
     InputColumn, BATCH_COLUMN, DELETED, ERROR, LABEL_COLUMN, MISFIT, PARAMS_COLUMN, PROBLEM_COLUMN,
