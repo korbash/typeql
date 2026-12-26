@@ -23,21 +23,25 @@ Key rules:
   including in tuple roles and image projections. `x.id.type` distinguishes concrete
   types. `x.id.key[1]` reads a single primitive component. A named key also
   supports projections such as `x.id.key.sku`.
-  History states use `History(S)` and the stable key plus revision. The key image
-  and current facts share `KeyOf(S)` and the stable key alone.
-- A primary history has one input table of fixed shape: `_batch_id`, the key
-  columns, `revision`, `version` and a JSON document `params` (`VARIANT` in
-  Snowflake). The declared field types of a branch are the requirements on the
-  document. `version` is a positive live label or `-1` for deletion; `0` never
-  occurs in the input. There are no per-version tables, format registry,
-  content hash or schema-change policy. Errors are an ordinary declared branch
-  `S("error")` with its own fields, never an implicit remainder. A row that fits
-  no declared branch rejects the batch. Decoding must be unambiguous; when
-  declared formats can overlap, the author orders the attempts with
-  `input:with_inverse{...}`. See [the input format](docs/history-input.md).
-- For ordinary metrics, `f(null) = null` and `x ∉ A ⇒ f(x) = null`. A metric used as a dimension means
-  `Defined(f)`; `false`, `0` and `""` are values. `contains`/`is_null` are checks,
-  not metrics. Null grouping keys are dropped before aggregation.
+  A family has carriers `State(S)` (stable key and revision) and `Object(S)`
+  (stable key alone). Status, subsets and versions preserve identity.
+- `tq.family{name, key, revision, versions}` exposes `states` and `objects`.
+  Input has `_batch_id`, key columns, `revision` and a JSON object `params`
+  (`VARIANT` in Snowflake). The decoder picks the first matching declared
+  version in order. Optional deletion `-1` needs a singleton marker, followed
+  by one or more live formats (>0) and optional error formats (≤−2).
+  Optional final `0` permits referenced objects without their own states.
+  Check structural validity and uniqueness first, then references across the
+  whole batch. Never fall back to another format after a reference error.
+  See [history input](docs/history-input.md). Keep legacy `tq.history`
+  contracts isolated from `tq.family`.
+- Outside its exact domain a metric returns null. Ordinary reads are strict.
+  Membership checks are Boolean metrics within their domain, even on null.
+  `Defined(f)` keeps inputs with non-null results (`false`, `0`, `""` count).
+  Full images include null, `:image()` drops it. Preimages test membership
+  of the extended result. Preserve joint bindings and first-match case
+  semantics. Distinguish unknown from disproof and report budget exhaustion.
+  Drop null grouping keys before aggregation.
 - Independently declared roots are disjoint. `tq.dimension{key = T}` declares a root; `tq.dimension(T)` declares a subset of an eligible built-in or declared base and preserves fact identity. Subtyping is semantic:
   `A <: B ⇔ Empty(A ∩ ¬B)`. Without a provable narrowing the wider type stays.
 - `A | B` is set union, including filters, defined sets and images. Count
@@ -203,7 +207,10 @@ Key rules:
   search from proof that no implementation exists. Changing the default requires
   a separate decision after measurements (query cost draft §12).
 - The model is a graph of immutable cells: `CellId = hash(op, input cells,
-  literals)`, with no positions, UUIDs or ordinals. Names are the only mutable part.
+  literals)`, with only direct CellId inputs, no lookup paths, positions,
+  UUIDs or source ordinals. Resolve names in their defining scope. Preserve
+  the owner of borrowed signature parts. A stable signature alone never
+  permits reusing answers that depend on the body.
 - The only reverse structures are `cells.users` and `names.users`. No readiness
   flags, separate dependency graph, derived copy tables or JSON inside the core.
 - All saved Lua files under the project root are modules, excluding service
