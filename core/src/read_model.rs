@@ -273,14 +273,15 @@ impl PublishedModel {
     /// Only a missing object needs a range read for same-name metric domains.
     pub fn lookup_object(&self, namespace: &str, name: &str) -> Result<ObjectLookup, CoreError> {
         let store = self.reader()?;
-        if let Some(binding) = store.cell_get_name(&Key::object(namespace, name))? {
-            return Ok(ObjectLookup::Found(binding.cell));
+        if let Some(binding) = store.published_name(&Key::object(namespace, name))? {
+            return Ok(ObjectLookup::Found(store.resolved_id(&binding.cell)?));
         }
-        let mut domains: Vec<_> = store
-            .cell_metric_family(&namespace.into(), name)?
-            .into_iter()
-            .filter_map(|(key, _)| key.domain().copied())
-            .collect();
+        let mut domains = Vec::new();
+        for (key, binding) in store.cell_metric_family(&namespace.into(), name)? {
+            if store.available_publication(&key, &binding)? {
+                domains.extend(key.domain().copied());
+            }
+        }
         if domains.is_empty() {
             return Ok(ObjectLookup::Missing);
         }
@@ -295,9 +296,11 @@ impl PublishedModel {
                 let Ok(id) = cell.parse() else {
                     return Ok(Inspection::Cell(None));
                 };
+                let id = store.definition_id(id);
                 let Some(formula) = store.formula(&id)? else {
                     return Ok(Inspection::Cell(None));
                 };
+                let users = store.definition_users(&id)?;
                 return Ok(Inspection::Cell(Some(CellInspection {
                     formula: formula,
                     result: {
@@ -307,8 +310,8 @@ impl PublishedModel {
                             type_hash: cell.type_hash.get().map(|hash| hash.hex()),
                         }
                     },
-                    users: store.cell_users(&id)?,
-                    refcount: store.cell_refcount(&id)?,
+                    refcount: users.len() as u64,
+                    users,
                 })));
             }
             InspectTarget::Namespace { namespace, name } => {
@@ -321,6 +324,9 @@ impl PublishedModel {
         };
         let mut names: BTreeMap<String, Vec<NameCandidate>> = BTreeMap::new();
         for (key, binding) in rows {
+            if !store.available_publication(&key, &binding)? {
+                continue;
+            }
             let is_error = matches!(key, Key::Diagnostic { .. });
             let name = match &key {
                 Key::Diagnostic { name, .. }
@@ -333,7 +339,7 @@ impl PublishedModel {
                 .map(|site| &site.location)
                 .or(metadata.definition());
             names.entry(name).or_default().push(NameCandidate {
-                cell: binding.cell.to_string(),
+                cell: store.resolved_id(&binding.cell)?.to_string(),
                 location: InspectionLocation {
                     path: location.map(|place| place.path.clone()),
                     line: location.map(|place| place.line),
@@ -352,21 +358,20 @@ impl PublishedModel {
     }
 
     pub fn names(&self) -> Result<Vec<(InventoryScope, String, CellName)>, CoreError> {
-        Ok(self.reader()?
-            .cell_names()?
-            .into_iter()
-            .map(|(key, binding)| {
-                if let Some((namespace, name)) = inventory_member(&key) {
-                    (
-                        InventoryScope::Namespace(namespace.to_owned()),
-                        name,
-                        binding,
-                    )
-                } else {
-                    (InventoryScope::SystemKey(key), String::new(), binding)
-                }
-            })
-            .collect())
+        let store = self.reader()?;
+        let mut inventory = Vec::new();
+        for (key, mut binding) in store.cell_names()? {
+            if !store.available_publication(&key, &binding)? {
+                continue;
+            }
+            binding.cell = store.resolved_id(&binding.cell)?;
+            let (scope, name) = match inventory_member(&key) {
+                Some((namespace, name)) => (InventoryScope::Namespace(namespace.to_owned()), name),
+                None => (InventoryScope::SystemKey(key), String::new()),
+            };
+            inventory.push((scope, name, binding));
+        }
+        Ok(inventory)
     }
 
     /// One transient directory of displayable public declarations on this revision.
@@ -376,6 +381,7 @@ impl PublishedModel {
         let mut receivers = BTreeMap::<String, String>::new();
         for (key, binding) in store.cell_names()? {
             let Some((namespace, name)) = key.member() else { continue };
+            if !store.available_publication(&key, &binding)? { continue; }
             let namespace = namespace.as_str();
             let domain = key.domain().map(ToString::to_string);
             if domain.is_none() {
@@ -392,7 +398,7 @@ impl PublishedModel {
             let saved = typeql_protocol::protocol::SavedAddress {
                 namespace: namespace.to_owned(),
                 name: name.to_owned(),
-                cell: binding.cell.to_string(),
+                cell: store.resolved_id(&binding.cell)?.to_string(),
                 domain,
             };
             if saved.validate().is_ok() {
@@ -416,6 +422,7 @@ impl PublishedModel {
             let Some((scope, name)) = inventory_member(&key) else {
                 continue;
             };
+            if !store.available_publication(&key, &binding)? { continue; }
             let path = binding
                 .metadata
                 .definition()
@@ -426,7 +433,7 @@ impl PublishedModel {
             cells
                 .entry(module)
                 .or_default()
-                .insert(format!("{scope}::{name}"), binding.cell.to_string());
+                .insert(format!("{scope}::{name}"), store.resolved_id(&binding.cell)?.to_string());
         }
         Ok(cells)
     }
@@ -629,6 +636,9 @@ fn inspect_model(
                 .into_iter()
                 .filter(|(key, _)| key.member().is_some_and(|(_, member)| member == name));
             let (key, binding) = bindings.next().ok_or("unknown saved name")?;
+            if let Some(error) = store.registration_failure(&key, &binding)? {
+                return Err(error.into());
+            }
             if bindings.next().is_some() {
                 return Err("saved name has multiple declaration domains".into());
             }
@@ -643,7 +653,7 @@ fn inspect_model(
             if matches!(completed.r#type, StaticType::Metric(_)) {
                 let types = TypePresentation::current(store.names(), path)?;
                 let descriptor =
-                    binding_descriptor(&key, &binding.cell, &name, &binding.metadata, Some(path));
+                    binding_descriptor(store, &key, &binding.cell, &name, &binding.metadata, Some(path));
                 let packet = metric_packet(
                     store,
                     &types,
@@ -984,7 +994,7 @@ fn direct_doc(store: &Store, cell: &crate::storage::CellId) -> Result<Option<Str
     };
     let name = crate::storage::CellNameKey::metric(key.namespace.as_str(), key.name, key.domain);
     Ok(store
-        .cell_get_name(&name)?
+        .published_name(&name)?
         .and_then(|binding| binding.metadata.doc().map(str::to_owned)))
 }
 
@@ -1044,11 +1054,11 @@ fn open_saved(
     address.validate().map_err(CoreError::Invalid)?;
     let key = saved_name_key(&address)?;
     let candidate = store
-        .cell_get_name(&key)?
-        .filter(|candidate| candidate.cell.to_string() == address.cell)
+        .published_name(&key)?
+        .filter(|candidate| store.definition_id(candidate.cell).to_string() == address.cell)
         .ok_or("Сохранённое имя удалено или изменено. Откройте новую ссылку из редактора.")?;
     let formula = store
-        .formula(&candidate.cell)?
+        .formula(&store.resolved_id(&candidate.cell)?)?
         .ok_or("Сохранённая ячейка отсутствует")?;
     let completed = store.require_result(&candidate.cell)?;
     let (kind, result, domain) = match &completed.r#type {
@@ -1123,7 +1133,7 @@ fn open_saved(
                 Ok(Document {
                     link: Link {
                         name,
-                        semantic_id: Some(column.cell.to_string()),
+                        semantic_id: Some(store.definition_id(column.cell).to_string()),
                         saved: binding.saved_address(),
                         kind: Some(LinkKind::Metric),
                         definition: binding.definition.clone().map(Definition::from),
@@ -1387,7 +1397,7 @@ fn read_expression(
                 if sdk && !sdk_exports.contains(&name) {
                     continue;
                 }
-                let Some(candidate) = store.cell_get_name(&Key::object(&address, &name))? else {
+                let Some(candidate) = store.published_name(&Key::object(&address, &name))? else {
                     continue;
                 };
                 let completed = store.require_result(&candidate.cell)?;
@@ -1464,7 +1474,7 @@ fn read_expression(
             )
             .map(Some);
         }
-        let Some(candidate) = store.cell_get_name(&Key::object(&address, name))? else {
+        let Some(candidate) = store.published_name(&Key::object(&address, name))? else {
             return Ok(None);
         };
         (Key::object(&address, name), candidate.cell.clone())
@@ -1474,7 +1484,7 @@ fn read_expression(
         .cell_get_name(&key)?
         .into_iter()
         .find(|candidate| candidate.cell == cell)
-        .map(|candidate| binding_descriptor(&key, &cell, exported_name, &candidate.metadata, None));
+        .map(|candidate| binding_descriptor(store, &key, &cell, exported_name, &candidate.metadata, None));
     if let Some(formula) = store.formula(&cell)? {
         if let crate::storage::cell_operation::Operation::CodeExport(callable) = formula.operation {
             let Some(code) = store.module_callable(&callable)? else {
@@ -1542,6 +1552,7 @@ impl BindingView {
 }
 
 pub(crate) fn binding_descriptor(
+    store: &Store,
     key: &crate::storage::CellNameKey,
     cell: &crate::storage::CellId,
     effective: &str,
@@ -1553,7 +1564,7 @@ pub(crate) fn binding_descriptor(
         .expect("binding descriptor requires a namespace member");
     let domain = key.domain().map(ToString::to_string);
     BindingView {
-        cell: cell.to_string(),
+        cell: store.definition_id(*cell).to_string(),
         namespace: namespace.to_string(),
         domain,
         exported_name: exported_name.to_owned(),

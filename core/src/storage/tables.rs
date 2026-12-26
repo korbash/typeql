@@ -16,5 +16,6 @@ macro_rules! tables {
         $multi!(crate::storage::source::REGION_FILES);
         $normal!(crate::storage::FILES);
         $normal!(crate::storage::modules::MODULES);
+        $normal!(crate::storage::cells::EXPRESSIONS);
     };
 }

@@ -117,6 +117,7 @@ pub(super) fn member_view(
             store.selected_member_name(&application.formula, &selected)?
         {
             binding = Some(binding_descriptor(
+                store,
                 &key,
                 &selected,
                 name,

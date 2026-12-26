@@ -375,27 +375,7 @@ impl Evaluator {
                     return Err(format!("no namespace export {key}").into());
                 }
                 let (selected, value) = input(0)?;
-                if let (Value::Metric(plan), StaticType::Metric(dtype)) =
-                    (&value.value, &value.r#type)
-                {
-                    return Completed::new(
-                        Value::Metric(MetricPlan {
-                            expression: Expr::Input(selected.clone()),
-                            source: Source::Input(selected.clone()),
-                            ..plan.clone()
-                        }),
-                        StaticType::Metric(dtype.clone()),
-                    );
-                }
-                let (Value::Set { source, .. }, StaticType::Set(dtype)) =
-                    (&value.value, &value.r#type)
-                else {
-                    return Err("namespace value reference is not a dimension or metric".into());
-                };
-                static_set(
-                    dtype.clone(),
-                    source.as_ref().map(|_| Source::Input(selected.clone())),
-                )
+                Completed::named_reference(*selected, value)
             }
             Interface(interface) => {
                 let names = &interface.members;

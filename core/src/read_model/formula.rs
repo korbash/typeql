@@ -112,9 +112,22 @@ impl PublishedModel {
         };
         let binding = &declaration.binding;
         let store = self.reader()?;
+        // A shared definition carries no lexical spellings. Recover the
+        // reader by this exact declaration, never by reverse alias search.
+        let definition = binding.cell.parse()?;
+        let reader = if let Some(address) = binding.saved_address() {
+            let key = super::saved_name_key(&address)?;
+            let Some(name) = store.published_name(&key)?
+                .filter(|name| store.definition_id(name.cell) == definition) else {
+                return Ok(());
+            };
+            name.cell
+        } else {
+            definition
+        };
         declaration.formula = render(
             &store,
-            binding.cell.parse()?,
+            reader,
             &binding.namespace,
             FormulaView::Compact,
             1024,
@@ -389,7 +402,7 @@ impl Printer<'_> {
         declaration: CellName,
     ) -> String {
         let descriptor =
-            super::binding_descriptor(&key, &declaration.cell, name, &declaration.metadata, None);
+            super::binding_descriptor(self.store, &key, &declaration.cell, name, &declaration.metadata, None);
         // Expanded definitions can come from files that rename different
         // exports to the same spelling. Their local aliases are not shared.
         let suffix = if qualified

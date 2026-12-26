@@ -23,6 +23,10 @@ fn reselect(
 ) -> Result<CellFormula> {
     use crate::storage::{bindings::fact, CellInput, CellNameKey, ProjectName};
 
+    if matches!(formula.operation, Operation::Family { .. } | Operation::FamilyHistory(_) | Operation::FamilyChecks) {
+        return Graph::select_family(formula, &mut names, &mut fetch);
+    }
+
     if matches!(formula.operation, Operation::KnownKeys)
         && formula.inputs.iter().any(|i| matches!(i, CellInput::Name(CellNameKey::Project(ProjectName::Families))))
     {

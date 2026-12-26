@@ -300,14 +300,17 @@ impl WorkCounters {
     }
 
     /// Drain only cell observations after a request has completed. Ordinary
-    /// work counters remain cumulative. No scan of the input graph is needed.
+    /// work counters remain cumulative. Count only definitions in the saved
+    /// graph when the probe drains its trace, outside the measured request.
     pub fn take_cells(&self) -> CellWork {
         let Some(trace) = &self.cells else {
             return CellWork::default();
         };
         let mut phase = std::mem::take(&mut *trace.lock().unwrap());
         if let Some(graph) = phase.before.filter(|graph| !graph.is_empty()) {
-            phase.work.graph_before = Some(graph.len());
+            phase.work.graph_before = Some(
+                graph.values().filter(|cell| cell.resolved.get().is_none()).count(),
+            );
             phase.work.touched_before = Some(
                 phase
                     .affected

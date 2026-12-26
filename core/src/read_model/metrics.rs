@@ -273,12 +273,15 @@ fn candidate_metadata(
     key: &crate::storage::CellNameKey,
     cell: &crate::storage::CellId,
 ) -> Result<NameMetadata, CoreError> {
-    store
-        .cell_get_name(&key)?
-        .into_iter()
-        .find(|candidate| candidate.cell == *cell)
-        .map(|candidate| candidate.metadata)
-        .ok_or_else(|| "missing editor candidate".into())
+    if let Some(candidate) = store.cell_get_name(key)? {
+        if let Some(cause) = store.registration_failure(key, &candidate)? {
+            return Err(cause.into());
+        }
+        if candidate.cell == *cell {
+            return Ok(candidate.metadata);
+        }
+    }
+    Err("missing editor candidate".into())
 }
 
 pub(crate) fn selection_binding(
@@ -290,9 +293,11 @@ pub(crate) fn selection_binding(
 ) -> Result<BindingView, CoreError> {
     if let Some(key) = key {
         let metadata = candidate_metadata(store, key, cell)?;
-        return Ok(binding_descriptor(key, cell, name, &metadata, path));
+        return Ok(binding_descriptor(store, key, cell, name, &metadata, path));
     }
     Ok(BindingView {
+        // A local prepared field has no saved address to recover the
+        // original spelling from when rendering its body for hover.
         cell: cell.to_string(),
         namespace: String::new(),
         domain: None,
@@ -494,6 +499,7 @@ impl Reader<'_> {
                 .find(|candidate| candidate.cell == *cell)
             {
                 binding = Some(binding_descriptor(
+                    self.store,
                     key,
                     cell,
                     name,
@@ -582,13 +588,13 @@ impl Reader<'_> {
                     return Ok((table.domain(self.store)?, None));
                 }
                 let key = Key::object(&namespace, name);
-                let candidate = self.store.cell_get_name(&key)?.ok_or_else(|| {
+                let candidate = self.store.published_name(&key)?.ok_or_else(|| {
                     CoreError::UnavailableReference(
                         "saved object name is missing or ambiguous".into(),
                     )
                 })?;
                 let binding =
-                    binding_descriptor(&key, &candidate.cell, name, &candidate.metadata, None);
+                    binding_descriptor(self.store, &key, &candidate.cell, name, &candidate.metadata, None);
                 return Ok((candidate.cell, Some(binding)));
             }
             Reference::LocalDimension {
@@ -904,7 +910,7 @@ mod tests {
                 let key = crate::storage::CellNameKey::object("sample", name);
                 let selected = reader.cell_get_name(&key).unwrap().unwrap();
                 let binding =
-                    binding_descriptor(&key, &selected.cell, name, &selected.metadata, None);
+                    binding_descriptor(&reader, &key, &selected.cell, name, &selected.metadata, None);
                 let packet = metric_packet(
                     &reader,
                     &types,

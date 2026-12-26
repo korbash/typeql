@@ -106,7 +106,7 @@ impl Work {
             let cell = wave.current(&cell).clone();
             if self.pending.insert(cell.clone()) {
                 crate::interrupt::count_work(crate::interrupt::WorkKind::CellWaveVisits);
-                crate::interrupt::observe_cells(|trace| trace.touch(cell));
+                crate::interrupt::observe_cells(|trace| trace.touch(store.definition_id(cell)));
                 for user in store.cell_users(&cell)? {
                     match user {
                         User::Cell(child) => {
@@ -409,7 +409,7 @@ impl Store {
                     if self.cell(body).is_some_and(|body| matches!(
                         &body.formula.operation,
                         operation::Operation::Member(member)
-                            if member.path.as_ref().is_some_and(Vec::is_empty)
+                            if member.direct_application()
                     )))
         };
         if matches!(key, NameKey::Metric { .. })
@@ -453,7 +453,9 @@ impl Store {
         select: &mut impl FnMut(&Formula) -> Result<Formula>,
         complete: &mut impl FnMut(Formula) -> Result<CellId>,
     ) -> Result<BTreeSet<NameKey>> {
-        let mut keys = self.cell_name_dependents(keys.iter().cloned())?;
+        let mut keys = self.cell_name_dependents(keys.iter().flat_map(|key| {
+            std::iter::once(key.clone()).chain(key.subscriptions())
+        }))?;
         let mut changed = BTreeSet::new();
         // Name users cover both direct aliases and an exact metric slot that
         // was occupied when its existing declaration changed domain.
@@ -596,7 +598,7 @@ impl Store {
                             readers.insert(cell);
                         }
                         User::Name { key, .. } => pending.push(key),
-                        User::Module(_) => {}
+                        User::Module(_) | User::Resolution(_) => {}
                     }
                 }
             }

@@ -27,15 +27,17 @@ impl Graph {
             .filter(|name| !name.trim().is_empty())
             .ok_or("tq.family requires a nonempty name")?;
         let schema = |role: &str| {
-            self.declared_type(
+            self.syntax_cell(
                 option(role)
                     .and_then(LuaArgument::dimension)
                     .ok_or_else(|| format!("tq.family requires a dimension for {role}"))?
                     .clone(),
             )
         };
-        let key = schema("key")?;
-        let revision = schema("revision")?;
+        let key_cell = schema("key")?;
+        let revision_cell = schema("revision")?;
+        let key = self.set_type_at(&key_cell)?;
+        let revision = self.set_type_at(&revision_cell)?;
         let versions = match option("versions") {
             None => vec![1],
             Some(values) => {
@@ -66,7 +68,7 @@ impl Graph {
                 key,
                 revision,
             },
-            [],
+            [key_cell, revision_cell],
         ))?;
         if let Some(message) = self.error_message(&header)? {
             return Err(message.into());
@@ -145,6 +147,8 @@ impl Graph {
                 .clone()
                 .ok_or("family field requires a type")?,
         )?;
+        let mut alias = Self::field_reference(returns, None, &mut fetch)?
+            .map(|(key, wrapper)| (key, wrapper.is_some()));
         let target = logical::link_target(returns, &mut fetch)?;
         let mut dtype = self.set_type_at(&returns)?;
         let null = self.builtin_type("Null")?;
@@ -176,9 +180,35 @@ impl Graph {
                 );
             }
         }
-        let headers = cells(&fetch.cell(&d.cell)?.formula);
+        if target.is_none() && alias.is_none() && reads_names(returns, &mut fetch)? {
+            // A structured type (e.g. product{x=prices.Axis, y=Integer})
+            // has no single public alias. Give its existing type recipe a
+            // private name. A changed component then re-selects the field
+            // without making the type expression a target population.
+            let location = &declaration.location;
+            let owner = store.name_owner(Some(location))?;
+            let family = logical::family_label(&d.family).ok_or("missing family label")?;
+            let key = CellNameKey::Project(ProjectName::FamilyFieldType {
+                module: owner.declared_by.clone(),
+                family: family.into(),
+                field: name.clone(),
+                versions: versions.clone(),
+            });
+            store.cell_put_name(
+                &key,
+                &CellName {
+                    source: None,
+                    cell: returns,
+                    metadata: NameMetadata::new(
+                        owner,
+                        NameProvenance::LocalValidation(location.clone()),
+                    ),
+                },
+            )?;
+            alias = Some((key, false));
+        }
         let next = contract.extend(
-            &headers,
+            &fetch.cell(&d.cell)?.formula,
             Field {
                 name: name.clone(),
                 source,
@@ -187,6 +217,7 @@ impl Graph {
                 target: None,
             },
             target.map(|t| t.declaration),
+            alias,
         )?;
         let states = self.family_views(address, next)?;
         let domain = logical::domain(states, &mut fetch)?.ok_or("missing rebuilt history")?;
@@ -260,8 +291,8 @@ impl Graph {
                 continue;
             }
             let name = logical::family_label(&d.family).ok_or("missing family label")?;
-            for (shadowed, earlier) in contract.shadowed()? {
-                eprintln!("warning: family {name} version {shadowed} is unreachable because version {earlier} accepts every matching document");
+            for shadowed in contract.shadowed()? {
+                eprintln!("warning: family {name} version {shadowed} is unreachable because earlier versions accept every matching document");
             }
             let metadata = NameMetadata::new(
                 store.name_owner(Some(location))?,
@@ -285,19 +316,31 @@ impl Graph {
             }
             // These derived branch declarations serve storage contracts.
             // Keep them as a single validation root, separate from History.
-            let fields = d
-                .branches
-                .values()
-                .flat_map(|branch| branch.values())
-                .copied();
-            let helpers = d.variants.values().copied().chain(fields);
             self.keep_local_check(
-                complete(recipe(Operation::Composition(vec![]), helpers))?,
+                complete(Self::family_checks(d.cell, &mut store.fetch())?)?,
                 location,
             )?;
         }
         Ok(())
     }
+}
+
+fn reads_names(cell: CellId, fetch: &mut dyn ReadCells) -> Result<bool> {
+    let mut pending = vec![cell];
+    let mut seen = BTreeSet::new();
+    while let Some(cell) = pending.pop() {
+        if !seen.insert(cell) {
+            continue;
+        }
+        crate::interrupt::charge(1)?;
+        for input in &fetch.cell(&cell)?.formula.inputs {
+            match input {
+                CellInput::Cell(next) => pending.push(*next),
+                CellInput::Name(_) => return Ok(true),
+            }
+        }
+    }
+    Ok(false)
 }
 
 fn key_source(d: &logical::Domain, cell: CellId, fetch: &mut dyn ReadCells) -> Result<Vec<String>> {

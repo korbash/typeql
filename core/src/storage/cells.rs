@@ -13,6 +13,10 @@ mod name_key;
 mod names;
 pub use name_key::{NameKey, NameNamespace, ProjectName};
 mod codec;
+mod snapshot;
+mod expressions;
+pub(super) use expressions::EXPRESSIONS;
+use expressions::{alias_result, read_expression};
 pub(crate) mod operation;
 #[cfg(test)]
 mod storage_tests;
@@ -148,6 +152,9 @@ pub enum User {
     Cell(CellId),
     Module(String),
     Name { key: NameKey, declared_by: String },
+    /// A symbolic reader retains this definition. This is a lifetime edge,
+    /// never a reason to redirect other readers of the same definition.
+    Resolution(CellId),
 }
 #[derive(Clone, Debug, PartialEq, Serialize)]
 pub struct Formula {
@@ -208,6 +215,9 @@ pub(crate) type CellGraph = im::HashMap<CellId, Arc<Cell>>;
 pub(crate) struct Cell {
     pub formula: Formula,
     pub result: CellResult,
+    /// Present only on a builder expression, whose own address identifies
+    /// the lookup recipe and its subscriptions within a module snapshot.
+    pub(crate) resolved: OnceLock<CellId>,
     /// Hash of the exact signature, kept by the saved row.
     pub type_hash: OnceLock<crate::semantic_plan::TypeId>,
     pub source: OnceLock<crate::semantic_plan::source::ResolvedSource>,
@@ -241,6 +251,7 @@ impl Cell {
         Arc::new(Self {
             formula,
             result,
+            resolved: OnceLock::new(),
             type_hash: OnceLock::new(),
             source: OnceLock::new(),
             domains: Default::default(),
@@ -300,13 +311,14 @@ impl Name {
         }
     }
 
-    fn dependencies(&self) -> impl Iterator<Item = &NameKey> {
-        self.source.iter().chain(
-            self.metadata
-                .blocked_metric_key
-                .iter()
-                .filter(|key| self.source.as_ref() != Some(*key)),
-        )
+    fn dependencies(&self) -> impl Iterator<Item = NameKey> + '_ {
+        self.source
+            .iter()
+            .chain(self.metadata.blocked_metric_key.iter().filter(|key| {
+                self.source.as_ref() != Some(*key)
+            }))
+            .cloned()
+            .chain(self.source.as_ref().and_then(NameKey::registration_group))
     }
 }
 
@@ -466,36 +478,6 @@ impl Store {
         )
     }
 
-    /// Publish one complete immutable vertex and register its forward inputs.
-    pub(crate) fn save_cell(&self, formula: Formula, result: CellResult) -> Result<CellId> {
-        let id = formula.id()?;
-        result.validate_inputs(&formula)?;
-        if let Some(previous) = self.cell(&id) {
-            let inputs = self.input_cells(&formula)?;
-            if codec::body(&previous.result, &formula, &inputs)? != codec::body(&result, &formula, &inputs)?
-            {
-                return Err(crate::CoreError::Internal(format!(
-                    "attempt to change immutable cell {id} ({:?})",
-                    formula.operation
-                )));
-            }
-            return Ok(id);
-        }
-        let cell = Cell::new(formula, result);
-        let mut inputs = self.fetch();
-        crate::semantic_plan::source::cell_source(&cell, &mut inputs)?;
-        if matches!(cell.result.value, crate::semantic_plan::values::Value::Metric(_)) {
-            crate::invertibility::prepare(&id, &cell, &mut inputs)?;
-            crate::semantic_plan::subject::prepare(&id, &cell, &mut inputs)?;
-        }
-        let type_hash = crate::semantic_plan::domains::Domain::signature_id(&cell, &mut inputs)?;
-        let _ = cell.type_hash.set(type_hash);
-        self.save_formula(id, &cell.formula)?;
-        self.save_result(id, &cell)?;
-        self.graph.borrow_mut().insert(id, cell);
-        Ok(id)
-    }
-
     fn save_formula(&self, id: CellId, formula: &Formula) -> Result<()> {
         // No publishing a formula before the cells it references.
         for input in &formula.inputs {
@@ -535,60 +517,8 @@ impl Store {
             .collect()
     }
 
-    /// A result is written relative to its inputs, so inputs are read first.
     pub(super) fn load_cells(&self) -> Result<()> {
-        let graph = read!(self, tx, {
-            let results = tx.open_table(RESULTS).map_err(storage_error)?;
-            let mut formulas = std::collections::HashMap::new();
-            for row in tx.open_table(CELLS).map_err(storage_error)?.iter().map_err(storage_error)? {
-                let (id, formula) = row.map_err(storage_error)?;
-                crate::interrupt::count_work(crate::interrupt::WorkKind::FormulaReads);
-                formulas.insert(CellId(*id.value()), codec::read_formula(formula.value())?);
-            }
-            let mut graph = CellGraph::new();
-            let ids = formulas.keys().copied().collect::<Vec<_>>();
-            // A cell taken from `formulas` and absent from `graph` is open.
-            let mut open: Vec<(CellId, Formula, usize)> = Vec::new();
-            for id in ids {
-                open.extend(formulas.remove(&id).map(|formula| (id, formula, 0)));
-                while let Some((id, formula, next)) = open.last_mut() {
-                    if let Some(input) = formula.inputs.get(*next) {
-                        *next += 1;
-                        let Input::Cell(input) = input else { continue };
-                        if graph.contains_key(input) {
-                            continue;
-                        }
-                        let input = *input;
-                        let formula = formulas.remove(&input).ok_or_else(|| {
-                            crate::CoreError::Storage(format!(
-                                "cell {id} has a missing or cyclic input {input}"
-                            ))
-                        })?;
-                        open.push((input, formula, 0));
-                        continue;
-                    }
-                    let (id, formula, _) = open.pop().expect("open cell");
-                    let Some(result) = results.get(&id.0).map_err(storage_error)? else {
-                        return Err(missing_result(&id));
-                    };
-                    crate::interrupt::count_work(crate::interrupt::WorkKind::ResultReads);
-                    let inputs = formula
-                        .inputs
-                        .iter()
-                        .map(|input| match input {
-                            Input::Cell(id) => graph.get(id).cloned(),
-                            Input::Name(_) => None,
-                        })
-                        .collect::<Vec<_>>();
-                    let (type_hash, result) = codec::read_result(result.value(), &formula, &inputs)?;
-                    result.validate_inputs(&formula)?;
-                    let cell = Cell::new(formula, result);
-                    let _ = cell.type_hash.set(type_hash);
-                    graph.insert(id, cell);
-                }
-            }
-            Ok(graph)
-        })?;
+        let graph = self.restore_graph()?;
         *self.graph.borrow_mut() = graph;
         Ok(())
     }
@@ -597,7 +527,7 @@ impl Store {
     pub(crate) fn result_row(&self, id: &CellId) -> Result<Vec<u8>> {
         read!(self, tx, {
             let results = tx.open_table(RESULTS).map_err(storage_error)?;
-            let row = results.get(&id.0).map_err(storage_error)?;
+            let row = results.get(&self.resolved_id(id)?.0).map_err(storage_error)?;
             Ok(row.ok_or_else(|| missing_result(id))?.value().to_vec())
         })
     }

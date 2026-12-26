@@ -495,7 +495,9 @@ impl Domain {
         if let Operation::Family { name, key, revision } = &node.formula.operation {
             return Ok(Self {
                 cell: declaration,
-                family: state_root(name, declaration),
+                // A public type alias can point at the same schema under a
+                // different spelling. Only N, I and R identify the carrier.
+                family: state_root(name, recipe(node.formula.operation.clone(), []).id()?),
                 kind: Kind::History,
                 id: key.clone(),
                 revision: revision.clone(),
@@ -848,6 +850,18 @@ pub(crate) fn family_keys(
         }
         crate::interrupt::charge(1)?;
         let cell = fetch.cell(&next)?;
+        // A family decoder carries headers but never target populations.
+        // The layout of a link survives an image or case through its header.
+        if matches!(cell.formula.operation, Operation::Family { .. }) {
+            let header = Domain::from_family(next, fetch)?;
+            if let Some((_, _, owner)) = wanted.get_mut(&header.family) {
+                if owner.is_none_or(|(_, known)| !known) {
+                    let object = recipe(Operation::ObjectType, [next]).id()?;
+                    *owner = Some((object, true));
+                    missing -= 1;
+                }
+            }
+        }
         if matches!(
             cell.formula.operation,
             Operation::KnownKeys | Operation::ObjectType | Operation::Current | Operation::Image
@@ -911,7 +925,14 @@ pub(crate) fn history_key_metric<
             if !seen.insert(next) { continue; }
             crate::interrupt::charge(1)?;
             let cell = context.cell(&next)?;
-            if matches!(cell.formula.operation, Operation::KnownKeys) {
+            if matches!(cell.formula.operation, Operation::Family { .. }) {
+                if Domain::from_family(next, context)?.family == root {
+                    let object = context.complete(recipe(Operation::ObjectType, [next]))?;
+                    let key = context.complete(field(object, "id"))?;
+                    return context.apply_id_key(value, key).map(Some);
+                }
+            }
+            if matches!(cell.formula.operation, Operation::KnownKeys | Operation::ObjectType) {
                 if let Some(d) = domain(next, context)?.filter(|d| d.family == root) {
                     break d;
                 }
