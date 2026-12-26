@@ -123,12 +123,12 @@ tq.set_default_namespace(n)
 local prefix = string.rep("a", 56000)
 for i = 1, 24 do
     local name = "Probe_" .. i .. "_"
-    local D = tq.dimension()
+    local D = tq.dimension{key=tq.Integer}
     n[name] = D
-    D:declare("id", tq.Integer, {inverse = true})
+
     D:declare("value", tq.String)
     local t = D:materialized_as{database="main", table=name .. prefix}
-    t.ID = D.id
+    t.ID = D.id.key[1]
     t.VAL = D.value
     data[name .. prefix] = t
 end
@@ -184,14 +184,14 @@ local n = tq.namespace("devices")
 local db = tq.namespace("inventory")
 tq.use(n)
 tq.set_default_namespace(n)
-n.Sensor = tq.dimension()
-n.Sensor:declare("id", tq.Integer, {inverse=true})
+n.Sensor = tq.dimension{key=tq.Integer}
+
 n.Sensor:declare("low", tq.Integer | nil)
 n.Sensor:declare("high", tq.Integer | nil)
 for _,kind in ipairs{"input", "cache"} do
     local t = n.Sensor:materialized_as{database="LAB.TEST", table=kind,
         refresh=kind == "cache" and {mode="full"} or nil}
-    t.ID=n.Sensor.id
+    t.ID=n.Sensor.id.key[1]
     t.LOW=n.Sensor.low
     t.HIGH=n.Sensor.high
     db[kind]=t
@@ -199,13 +199,13 @@ end
 "#;
     let aliases = r#"
 for _,name in ipairs{"First", "Second"} do
-    local D=tq.dimension()
+    local D=tq.dimension{key=tq.Integer}
     n[name]=D
-    D:declare("id", tq.Integer, {inverse=true})
+
     D:declare("low", tq.Integer)
     D:declare("high", tq.Integer)
     local t=D:materialized_as{database="LAB.TEST", table="cache"}
-    t.ID=D.id
+    t.ID=D.id.key[1]
     t.LOW=D.low
     t.HIGH=D.high
     db[name]=t
@@ -269,25 +269,25 @@ local n = tq.namespace("instruments")
 local db = tq.namespace("inventory")
 tq.use(n)
 tq.set_default_namespace(n)
-n.Sensor = tq.dimension()
+n.Sensor = tq.dimension{key=tq.Integer}
 local Sensor = n.Sensor
-Sensor:declare("id", tq.Integer, {inverse=true})
+Sensor.identifier=Sensor.id.key[1]
 Sensor:declare("level", tq.Integer | nil)
 for _,name in ipairs{"incoming", "cache"} do
     local t = Sensor:materialized_as{
         database="main", table=name,
         refresh=name == "cache" and {mode="full"} or nil,
     }
-    t.ID = Sensor.id
+    t.ID = Sensor.id.key[1]
     t.LEVEL = Sensor.level
     db[name] = t
 end
-local Row = tq.dimension()
+local Row = tq.dimension{key=tq.Integer}
 n.Row = Row
-Row:declare("id", tq.Integer, {inverse=true})
+Row.identifier=Row.id.key[1]
 Row:declare("raw_level", tq.Integer | nil)
 local t = Row:materialized_as{database="main", table="cache"}
-t.ID = Row.id
+t.ID = Row.id.key[1]
 t.LEVEL = Row.raw_level
 db.readings = t
 n.Measured = Row:filter(Row.raw_level:is_not())
@@ -324,7 +324,7 @@ db.readings = t
     fs::write(
         fixture.0.join("report.lua"),
         r#"
-local n = tq.use("instruments", {only={"id","level"}})
+local n = tq.use("instruments", {only={"identifier","level"}})
 return n.Measured
 "#,
     )
@@ -350,7 +350,7 @@ return n.Measured
     let mut statement = db.prepare(query["sql"].as_str().unwrap()).unwrap();
     let mut rows = statement
         .query_map([], |r| {
-            Ok((r.get::<_, i64>("id")?, r.get::<_, i64>("level")?))
+            Ok((r.get::<_, i64>("identifier")?, r.get::<_, i64>("level")?))
         })
         .unwrap()
         .collect::<rusqlite::Result<Vec<_>>>()
@@ -385,6 +385,49 @@ fn explorer_is_a_separate_client_and_stop_closes_http_and_all_client_sessions() 
     // The database lock has actually been released, so the next generation works.
     fixture.success(&["--web-start"]);
     fixture.success(&["owner", "stop"]);
+}
+
+#[test]
+fn explorer_pins_the_snowflake_owner_path_across_web_launchers() {
+    let fixture = Fixture::new();
+    let first = fixture.0.join("owner-a.json");
+    let other = fixture.0.join("owner-b.json");
+    for path in [&first, &other] {
+        fs::write(path, "[]").unwrap();
+    }
+    let launch = |action: &str, path: Option<&std::path::Path>| {
+        let mut command = fixture.command();
+        for name in typeql_lsp::web::settings::ENVIRONMENT_VARIABLES {
+            command.env_remove(name);
+        }
+        if let Some(path) = path {
+            command.env("TYPEQL_SNOWFLAKE_OWNER", path);
+        }
+        let [result] =
+            crate::cli_output::run([command], &[action], Duration::from_secs(30)).unwrap();
+        result
+    };
+    let initial = launch("--web-start", Some(&first));
+    assert!(
+        initial.status.success(),
+        "{}",
+        String::from_utf8_lossy(&initial.stderr)
+    );
+    let owner = fixture.info()["pid"].clone();
+    assert_eq!(launch("--web-start", Some(&first)).stdout, initial.stdout);
+    for (action, path) in [("--web-start", None), ("--web", Some(other.as_path()))] {
+        let mismatch = launch(action, path);
+        assert!(!mismatch.status.success());
+        assert!(String::from_utf8_lossy(&mismatch.stderr).contains("--web-stop"));
+    }
+    let relative = launch("--web-start", Some(std::path::Path::new("owner-a.json")));
+    assert!(!relative.status.success());
+    assert!(String::from_utf8_lossy(&relative.stderr).contains("absolute path"));
+    assert!(launch("--web-stop", None).status.success());
+    let restarted = launch("--web-start", Some(&other));
+    assert!(restarted.status.success());
+    assert_ne!(restarted.stdout, initial.stdout);
+    assert_eq!(fixture.info()["pid"], owner);
 }
 
 #[test]
@@ -584,7 +627,7 @@ fn stale_tcp_discovery_is_never_contacted_and_socket_is_private() {
 fn http_uses_saved_files_and_exposes_no_environment() {
     let fixture = Fixture::new();
     // Queries read only the model (architecture §7): hover a model declaration.
-    let source = "\nlocal ns=tq.namespace('owner')\nns.Item=tq.dimension()\nns.Item:with_namespace(ns):declare('field',tq.String)\ntq.use(ns)\nlocal value=ns.Item.field\nreturn true\n";
+    let source = "\nlocal ns=tq.namespace('owner')\nns.Item=tq.dimension{key=tq.Integer}\nns.Item:with_namespace(ns):declare('field',tq.String)\ntq.use(ns)\nlocal value=ns.Item.field\nreturn true\n";
     fs::write(fixture.0.join("lua/demo/model.lua"), source).unwrap();
     let explorer: Value =
         serde_json::from_slice(&fixture.success(&["--web-start"]).stdout).unwrap();
@@ -713,12 +756,12 @@ fn cli_command_declarations_do_not_publish_after_owner_restart() {
     let fixture = Fixture::new();
     fs::write(
         fixture.0.join("lua/demo/model.lua"),
-        " tq.namespace('owner').Row=tq.dimension(); return true",
+        " tq.namespace('owner').Row=tq.dimension{key=tq.Integer}; return true",
     )
     .unwrap();
     fs::write(
         fixture.0.join("lua/demo/cli_only.lua"),
-        " tq.namespace('owner').CliOnly=tq.dimension(); it('runs', function() end); return true",
+        " tq.namespace('owner').CliOnly=tq.dimension{key=tq.Integer}; it('runs', function() end); return true",
     )
     .unwrap();
     let workspace = Workspace::load(&fixture.0).unwrap();
@@ -742,7 +785,7 @@ fn cli_command_declarations_do_not_publish_after_owner_restart() {
 #[test]
 fn explorer_hover_accepts_a_large_saved_snippet_and_rejects_a_stale_one() {
     let fixture = Fixture::new();
-    let model = "\nlocal ns=tq.namespace('owner')\nns.Item=tq.dimension()\nns.Item:with_namespace(ns):declare('field',tq.String)\ntq.use(ns)\nlocal value=ns.Item.field\nreturn true\n";
+    let model = "\nlocal ns=tq.namespace('owner')\nns.Item=tq.dimension{key=tq.Integer}\nns.Item:with_namespace(ns):declare('field',tq.String)\ntq.use(ns)\nlocal value=ns.Item.field\nreturn true\n";
     let source = format!("-- {}\n{model}", "large snippet ".repeat(6000));
     assert!(source.len() > 65_536);
     fs::write(fixture.0.join("lua/demo/model.lua"), &source).unwrap();
@@ -780,13 +823,13 @@ fn sql_max_lag_applies_to_one_compile_on_an_active_owner() {
         r#"
 local ns = tq.namespace("shop")
 tq.use(ns)
-ns.Item = tq.dimension()
+ns.Item = tq.dimension{key=tq.Integer}
 local Item = ns.Item:with_namespace(ns)
-Item:declare("id", tq.Integer, {inverse = true})
+Item.identifier = Item.id.key[1]
 local t = ns.Item:materialized_as {
     database = "main", table = "items", max_lag = tq.minutes(15),
 }
-t.ID = t.id
+t.ID = t.id.key[1]
 tq.namespace("dwh").ITEMS = t
 Item:require_storage()
 return Item
@@ -832,11 +875,11 @@ fn archived_measurements_survive_a_comment_edit_on_the_same_slice() {
     let source = r#"
 local ns = tq.namespace("shop")
 tq.use(ns)
-ns.Item = tq.dimension()
+ns.Item = tq.dimension{key=tq.Integer}
 local Item = ns.Item:with_namespace(ns)
-Item:declare("id", tq.Integer, {inverse = true})
+Item.identifier = Item.id.key[1]
 local t = ns.Item:materialized_as {database = "main", table = "items"}
-t.ID = t.id
+t.ID = t.id.key[1]
 tq.namespace("dwh").ITEMS = t
 return Item
 "#;

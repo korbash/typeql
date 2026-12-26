@@ -46,7 +46,7 @@ n[11] = P:case{{n[2], n[9]}}:max{by = p.g}:at(p.g)
 n[12] = p.e:not_()
 n[13] = p.y:sum{by = p.g}:at(p.g)
 n[14] = n[10]:eq(n[7])
-n[15] = p.x:lag{order_by = p.id}
+n[15] = p.x:lag{order_by = p.id.key[1]}
 n[16] = n[14]:and_(n[6])
 n[17] = n[7]:coalesce(n[15], 0)
 n[18] = n[13]:sum{by = p.g}:at(p.g)

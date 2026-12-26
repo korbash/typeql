@@ -20,7 +20,7 @@ fn base(engine: &Engine, flag: &str) -> Result<()> {
             ],
             "records":[
                 {"kind":"namespace","ref":"@typeql:fixture","name":"fixture","location":{"path":"fixture.lua","line":1}},
-                {"kind":"dimension","ref":"@typeql:d","name":"Deal","arguments":0},
+                {"kind":"dimension","ref":"@typeql:d","name":"Deal","arguments":1,"options":{"kind":"table","entries":{"s:key":{"dimension":{"$typeql_builtin":"Number"}}}}},
                 {"kind":"export","ref":"@typeql:deal","namespace":"@typeql:fixture","name":"Deal",
                     "value":"@typeql:d","location":{"path":"fixture.lua","line":1}},
                 {"kind":"field","ref":"@typeql:v","domain":"@typeql:d","name":"version","returns":"integer"},
@@ -209,7 +209,7 @@ fn invalid_predicates_are_rejected_without_storage_or_readers() -> Result<()> {
     append_fixture(
         &engine,
         proven_fixture(json!({"records":[
-            {"kind":"dimension","ref":"@typeql:other","name":"Other","arguments":0},
+            {"kind":"dimension","ref":"@typeql:other","name":"Other","arguments":1,"options":{"kind":"table","entries":{"s:key":{"dimension":{"$typeql_builtin":"Number"}}}}},
             {"kind":"field","ref":"@typeql:foreign","domain":"@typeql:other","name":"flag","returns":"boolean"},
             {"kind":"field","ref":"@typeql:parent","domain":"@typeql:d","name":"parent","returns":"@typeql:d"},
             {"kind":"member","ref":"@typeql:chained","receiver":"@typeql:parent","name":"flag","scope":{"namespace":"fixture"}},

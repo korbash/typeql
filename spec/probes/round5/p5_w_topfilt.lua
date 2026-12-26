@@ -11,7 +11,7 @@ local O = tq.file_namespace("output")
 
 s.V = Deal:filter(deal.amt:gt(15))
 local vv = s.V:with_namespace(s)
-local t = vv.tag:top{by = vv.amt:lag{order_by = vv.id}, limit = 2, other = "O"}
+local t = vv.tag:top{by = vv.amt:lag{order_by = vv.id.key[1]}, limit = 2, other = "O"}
 local I = t:image{"tag"}
 I.n = s.V:count{by = t}
 return I

@@ -115,21 +115,18 @@ pub(in crate::sql) fn reader_violations(
         }
         if required.has_product_type() {
             failures.push((
-                crate::sql::document::invalid(column(name)?, required, table.documents.get(name).copied())?,
+                crate::sql::document::invalid(column(name)?, required, table.documents.get(name))?,
                 Sql::text(format!("{label}: invalid stored product for {name}")),
             ));
         } else if let Some(test) = history::refinement(&mut rows, &untrusted, name, required)? {
             tests.push((name, test));
         }
     }
-    // Only the reader's explicit row inverse limits its promises. Rebuild
-    // it on the very same nullable carriers as the checks, before assuming
-    // anything about the selected variant (including its required fields).
-    let selectors = if table.representation.row_inverse.is_empty() {
-        Vec::new()
-    } else {
-        rows.row_conditions(table)?
-    };
+    // The row condition (explicit or derived from the stored set's filter)
+    // limits the reader's promises to the facts it keeps. Rebuild it on the
+    // very same nullable carriers as the checks, before assuming anything
+    // about the selected variant (including its required fields).
+    let selectors = rows.row_conditions(table)?;
     let mut selected = None;
     if !tests.is_empty() || !selectors.is_empty() {
         let sql = row_scalars(

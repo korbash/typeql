@@ -15,24 +15,24 @@ local shop = tq.namespace("shop")
 tq.use(shop)
 tq.set_default_namespace(shop)
 local dwh = tq.namespace("dwh")
-shop.Deal = tq.dimension()
+shop.Deal = tq.dimension{key=tq.Integer}
 local Deal = shop.Deal
-Deal:declare("id", tq.Integer, {inverse = true})
+
 Deal:declare("status", tq.String)
 shop.Paid = Deal:filter(Deal.status:eq("paid"))
 
 local d = Deal:materialized_as{database="main", table="DEALS", max_lag=tq.minutes(5)}
-d.ID = Deal.id
+d.ID = Deal.id.key[1]
 d.STATUS = Deal.status
 dwh.DEALS = d
 local p = shop.Paid:materialized_as{database="main", table="PAID", max_lag=tq.minutes(10)}
-p.ID = Deal.id
+p.ID = Deal.id.key[1]
 dwh.PAID = p
 "#;
 
 const SECOND_COPY: &str = r#"
 local q = shop.Paid:materialized_as{database="main", table="PAID_B", max_lag=tq.minutes(10)}
-q.ID = Deal.id
+q.ID = Deal.id.key[1]
 dwh.PAID_B = q
 "#;
 
@@ -402,7 +402,7 @@ fn distinct_coverage_sources_retain_independent_verdicts() {
         true,
         r#"
 local a = Deal:materialized_as{database="main", table="DEALS_A"}
-a.ID = Deal.id
+a.ID = Deal.id.key[1]
 a.STATUS = Deal.status
 dwh.DEALS_A = a
 "#,

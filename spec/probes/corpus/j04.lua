@@ -7,7 +7,7 @@ local base = tq.use("probe_support").build(s, dwh)
 local O = tq.file_namespace("output")
 local D, d = base("D", tq.Integer, {b = tq.Bool | nil}, {{ID = 1, B = true}, {ID = 2, B = false}, {ID = 3}})
 local out = D:with_namespace(O)
-out.id = d.id
+out.identifier = d.id.key[1]
 out.p = tq.tuple{flag = d.b, one = d.b:is_not()}
 out.q = tq.tuple(d.b, d.b, tq.unit)
 return out

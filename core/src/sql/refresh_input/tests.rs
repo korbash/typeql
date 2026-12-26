@@ -29,7 +29,6 @@ pub(super) fn contract() -> Changes {
             database: "raw".into(),
             table: "stream".into(),
         },
-        on_schema_change: Default::default(),
     }
 }
 
@@ -41,13 +40,6 @@ pub(super) fn scalar(db: &Connection, sql: &str) -> i64 {
 pub(super) fn query(db: &Connection, jobs: &[Job]) -> std::result::Result<(), String> {
     for job in jobs {
         match &job.role {
-            JobRole::PairCandidates => {
-                db.execute_batch(&format!(
-                    "CREATE TEMP TABLE _tq_pair_candidates AS {}",
-                    job.sql
-                ))
-                .unwrap();
-            }
             JobRole::Check | JobRole::PairCheck(_) => {
                 let violation = db
                     .query_row(&job.sql, [], |r| {

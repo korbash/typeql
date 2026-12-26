@@ -16,7 +16,7 @@ tq.namespace("promise_probes").build = function(kind)
     {ID=3, X=20, DIVISOR=2, DATE_TEXT="2026-03-01", NUMBER_TEXT="7"},
   })
   local out = Fact:with_namespace(tq.file_namespace("output"))
-  out.id = f.id
+  out.identifier = f.id.key[1]
   if kind == "operations" then
     out.date = f.date_text:to_date()
     out.number = f.number_text:to_number()
@@ -27,7 +27,7 @@ tq.namespace("promise_probes").build = function(kind)
     out.number = f.raw_number:is(tq.String(tq.Number))
     out.divisor = f.raw_divisor:is(tq.NonZeroNumber)
   else
-    out.date = Fact:case{{f.id:eq(1), f.raw_date:to_date()}}
+    out.date = Fact:case{{f.id.key[1]:eq(1), f.raw_date:to_date()}}
     out.number = f.raw_number:to_number()
     out.ratio = f.x / f.raw_divisor
   end

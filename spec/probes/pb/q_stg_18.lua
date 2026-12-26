@@ -39,7 +39,7 @@ n[4] = q2:eq(J2)
 n[5] = p.y:eq(p.x)
 n[6] = (n[1] * 2)
 n[7] = p.b:choose(n[1], p.x)
-n[8] = n[6]:lag{partition_by = p.g, order_by = p.id}
+n[8] = n[6]:lag{partition_by = p.g, order_by = p.id.key[1]}
 n[9] = p.c:eq(n[5])
 n[10] = (n[7] * 3)
 n[11] = n[9]:choose(q, n[2])

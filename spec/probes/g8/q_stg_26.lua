@@ -45,7 +45,7 @@ n[10] = P:case{{n[7], q2}, {n[1], q}}
 n[11] = n[8]:or_(n[2])
 n[12] = n[6]:coalesce(n[6], 0)
 n[13] = n[11]:choose(n[6], n[3])
-n[14] = n[12]:lag{order_by = p.id}
+n[14] = n[12]:lag{order_by = p.id.key[1]}
 n[15] = n[11]:choose(n[8], p.b)
 n[16] = n[3]:gt(1)
 n[17] = P:case{{n[1], n[14]}, default = n[3]}
@@ -57,7 +57,7 @@ n[22] = n[16]:not_()
 n[23] = n[14]:sum{by = p.g}:at(p.g)
 n[24] = (n[3] * 2)
 n[25] = P:case{{p.b, q}, {n[16], n[20]}}
-n[26] = n[23]:lag{order_by = p.id}
+n[26] = n[23]:lag{order_by = p.id.key[1]}
 out.o1 = n[22]
 out.o2 = n[26]
 out.o3 = n[25]

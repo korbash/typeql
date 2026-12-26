@@ -82,7 +82,13 @@ fn history_requires_all_structural_roles_payload_and_reference_keys() {
         "status",
         "amount",
     ] {
-        let suffix = format!(" = H.{role}");
+        let field = match role {
+            "id" => "key.id.key[1]",
+            "batch.id" => "batch.batch_id",
+            "buyer.id" => "buyer.id.key[1]",
+            field => field,
+        };
+        let suffix = format!(" = H.{field}");
         let missing = history
             .lines()
             .filter(|line| !line.ends_with(&suffix))
@@ -121,7 +127,7 @@ fn state_bindings_are_exact_for_read_only_tables_and_writers() {
         }
         let copies = model.replace(
             "users.id =",
-            "users.A = U.id\nusers.B = U.revision\nusers.id =",
+            "users.A = U.key.id.key[1]\nusers.B = U.revision\nusers.id =",
         );
         p.write("shop.lua", Some(&copies));
         assert_eq!(

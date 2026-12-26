@@ -4,7 +4,7 @@ use super::*;
 use crate::{
     datum::Datum,
     semantic_plan::{
-        domains::Domain,
+        domains::{Decision, Domain},
         evaluation::FilterAssumptions,
         subject::{self, Term},
     },
@@ -44,6 +44,7 @@ pub(super) fn validate_catalog_rows(
     evidence: &mut TypeEvidence<'_>,
     domain: CellId,
     rows: &[Row],
+    mut singleton_scope: Option<Vec<CellId>>,
     members: &[(String, CellId)],
     slots: &[(String, CellId)],
     types: &BTreeMap<String, Type>,
@@ -52,6 +53,24 @@ pub(super) fn validate_catalog_rows(
     if rows.is_empty() {
         return Ok(());
     }
+    // One possible nominal fact. Like the read, use the explicit inverse
+    // when given, otherwise the stored dimension's chain of filters.
+    if let Some(scope) = &mut singleton_scope {
+        if scope.is_empty() {
+            let mut cell = domain;
+            while let Some((parent, predicate)) =
+                subject::filter_inputs(fetch.read(&cell)?.0, fetch)?
+            {
+                scope.push(predicate);
+                cell = parent;
+            }
+        }
+        if scope.is_empty() {
+            return Err("a catalog with an empty local key may contain at most one row".into());
+        }
+    }
+    let mut possible = 0;
+    let mut matched = 0;
     let mut constants = BTreeMap::new();
     for (label, expression) in slots {
         if !matches!(
@@ -72,7 +91,7 @@ pub(super) fn validate_catalog_rows(
         if let Some(field) = fact::conditional_field(*metric, fetch)? {
             conditions.push((name, fetch.cell(&field)?));
         } else if let Some(field) = fact::direct_field(*metric, fetch)? {
-            if required.contains(&field) {
+            if singleton_scope.is_some() || required.contains(&field) {
                 arguments.push((name, field));
             }
             if crate::invertibility::invertibility(&field, fetch)?.is_some() {
@@ -97,7 +116,7 @@ pub(super) fn validate_catalog_rows(
                 return Err(format!("catalog value does not belong to column {name}").into());
             }
         }
-        if conditions.is_empty() {
+        if conditions.is_empty() && singleton_scope.is_none() {
             continue;
         }
 
@@ -122,6 +141,18 @@ pub(super) fn validate_catalog_rows(
             }
             facts.insert(subject, literal)?;
         }
+        if let Some(scope) = &singleton_scope {
+            let mut selected = Decision::Proved;
+            for &predicate in scope {
+                selected = selected.and(evidence.condition_decision(predicate, &facts, fetch)?);
+            }
+            if selected != Decision::Disproved {
+                possible += 1;
+            }
+            if selected == Decision::Proved {
+                matched += 1;
+            }
+        }
         for (name, field) in &conditions {
             let Some(bound) = evidence.conditional_bound(&field.formula, &facts, fetch)? else {
                 return Err(
@@ -142,6 +173,14 @@ pub(super) fn validate_catalog_rows(
             }
         }
     }
+    if matched > 1 {
+        return Err(
+            "a catalog with an empty local key may contain at most one qualifying row".into(),
+        );
+    }
+    if possible > 1 {
+        return Err("cannot prove that at most one catalog row matches the empty local key".into());
+    }
     // A declared inverse for a catalog column promises distinct literals.
     for (name, leaf) in inverses {
         let (formula, value) = fetch.read(&leaf)?;
@@ -155,7 +194,8 @@ pub(super) fn validate_catalog_rows(
             let value = observed(row, &constants, name)
                 .ok_or_else(|| format!("catalog cannot check inverse for column {name}"))?;
             if !value.is_null() && !seen.insert(value) {
-                let metric = format!("{}.{}", dtype.domain.presentation()?, key.name);
+                let label = crate::semantic_plan::identity::metric_label(&key.name);
+                let metric = format!("{}.{label}", dtype.domain.presentation()?);
                 return Err(format!(
                     "значение {value} колонки {name} повторяется в записях каталога, а {metric} объявлена inverse = true"
                 )

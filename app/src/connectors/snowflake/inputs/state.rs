@@ -1,7 +1,7 @@
 //! Commit each journal delta. Reconcile the entire database only during an audit.
 use super::*;
 
-type Layout = BTreeMap<String, SchemaColumn>;
+type Layout = BTreeMap<String, InputColumn>;
 
 pub(super) fn companion(a: &Address, suffix: &str) -> Address {
     Address {
@@ -62,13 +62,12 @@ pub(in super::super) fn layouts(d: &Definition) -> Result<Vec<(Address, Layout)>
             ("PUBLISHED_AT", "TIMESTAMP_TZ"),
             ("BREAKING", "BOOLEAN"),
             ("ROWS", "NUMBER(38,0)"),
-            ("CONTENT_HASH", "VARCHAR"),
         ]
         .into_iter()
         .map(|(name, ty)| {
             (
                 name.to_owned(),
-                SchemaColumn {
+                InputColumn {
                     ty: ty.to_owned(),
                     nullable: false,
                 },
@@ -194,30 +193,24 @@ fn verify_contents(db: &Db, d: &Definition, saved: Option<&Archive>) -> Result<(
     if d.history.is_some() {
         let catalog = table(&companion(&d.address, "__typeql_batches"));
         if let Some(routes) = db.inline.as_ref().filter(|_| d.view) {
-            // Check the small membership index against immutable receipts,
-            // including zero-row parts and duplicate or unexpected mappings.
+            // Check the small membership index against immutable receipts.
             let source = lit(&d.input.as_ref().ok_or("missing history input")?.scan());
-            let mut parts = vec![];
+            let mut accepted = vec![];
             for run in &archive.writes {
-                for batch in &run
-                    .bound()?
-                    .history
-                    .as_ref()
-                    .ok_or("missing recorded delivery")?
-                    .batches
-                {
-                    for part in &batch.parts {
-                        parts.push((batch.batch_id, part.schema_version));
-                    }
+                for interval in &run.bound()?.intervals {
+                    accepted.extend(interval.batches.iter().map(|b| b.batch_id));
                 }
             }
-            parts.sort_unstable();
-            let rows=db.query(&format!("SELECT BATCH_ID,SCHEMA_VERSION FROM {} WHERE SOURCE={source} ORDER BY BATCH_ID,SCHEMA_VERSION",routes.parts()?))?;
-            if !rows.into_iter().eq(parts
+            accepted.sort_unstable();
+            let rows = db.query(&format!(
+                "SELECT BATCH_ID FROM {} WHERE SOURCE={source} ORDER BY BATCH_ID",
+                routes.accepted()?
+            ))?;
+            if !rows
                 .into_iter()
-                .map(|(b, s)| vec![Some(b.to_string()), Some(s.to_string())]))
+                .eq(accepted.into_iter().map(|id| vec![Some(id.to_string())]))
             {
-                return Err("refresh: changed Snowflake part membership".into());
+                return Err("refresh: changed list of accepted Snowflake batches".into());
             }
         }
         // A release audit compares all confirmed headers in one read per
@@ -226,7 +219,7 @@ fn verify_contents(db: &Db, d: &Definition, saved: Option<&Archive>) -> Result<(
             Some(
                 db.query(&format!(
                     r#"SELECT GENERATION,BATCH_ID,LOWER(TO_VARCHAR(BREAKING)),
-                TO_VARCHAR(DATE_PART(epoch_nanosecond,PUBLISHED_AT)),"ROWS",CONTENT_HASH
+                TO_VARCHAR(DATE_PART(epoch_nanosecond,PUBLISHED_AT)),"ROWS"
                 FROM {catalog} ORDER BY BATCH_ID"#
                 ))?
                 .into_iter(),
@@ -244,13 +237,6 @@ fn verify_contents(db: &Db, d: &Definition, saved: Option<&Archive>) -> Result<(
             for batch in &input.batches {
                 let at = u128::from(batch.published_at) * 1_000_000_000
                     + u128::from(batch.published_at_nanos);
-                let hash = run
-                    .bound()?
-                    .history
-                    .as_ref()
-                    .and_then(|r| r.batches.iter().find(|b| b.batch_id == batch.batch_id))
-                    .ok_or("missing recorded delivery")?
-                    .content_hash();
                 if let Some(rows) = &mut headers {
                     let expected = [
                         input.to.generation.clone(),
@@ -258,7 +244,6 @@ fn verify_contents(db: &Db, d: &Definition, saved: Option<&Archive>) -> Result<(
                         batch.breaking.to_string(),
                         at.to_string(),
                         batch.rows.to_string(),
-                        hash,
                     ]
                     .map(Some);
                     if rows.next().as_deref() != Some(expected.as_slice()) {
@@ -266,7 +251,7 @@ fn verify_contents(db: &Db, d: &Definition, saved: Option<&Archive>) -> Result<(
                     }
                     continue;
                 }
-                let sql=format!("SELECT COUNT(*) FROM {catalog} WHERE \"ROWS\"={} AND CONTENT_HASH={} AND GENERATION={} AND BATCH_ID={} AND PUBLISHED_AT=TO_TIMESTAMP_TZ({at},9) AND BREAKING={}",batch.rows,lit(&hash),lit(&input.to.generation),batch.batch_id,batch.breaking);
+                let sql=format!("SELECT COUNT(*) FROM {catalog} WHERE \"ROWS\"={} AND GENERATION={} AND BATCH_ID={} AND PUBLISHED_AT=TO_TIMESTAMP_TZ({at},9) AND BREAKING={}",batch.rows,lit(&input.to.generation),batch.batch_id,batch.breaking);
                 if scalar(db, &sql)? != "1" {
                     return Err("refresh: changed Snowflake batch reference".into());
                 }

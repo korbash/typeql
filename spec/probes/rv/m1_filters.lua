@@ -5,7 +5,7 @@ local f1 = s.F1:with_namespace(s)
 s.F2 = s.F1:filter(f1.d2:to_date():gt(jan2))
 local f2 = s.F2:with_namespace(s)
 local out = s.F2:with_namespace(O)
-out.id = f2.id
+out.identifier = f2.id.key[1]
 out.a = f2.d1:to_date()
 out.b = f2.d2:to_date()
 return out

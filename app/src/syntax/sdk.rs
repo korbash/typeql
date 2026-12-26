@@ -182,6 +182,18 @@ fn fallback(source: &str, statement: Node<'_>) -> Option<String> {
         .then(|| text(source, name))
 }
 
+fn preceding_docs(source: &str, node: Node<'_>) -> Option<String> {
+    let mut docs = source[..node.start_byte()]
+        .lines()
+        .rev()
+        .skip_while(|line| line.trim().is_empty())
+        .take_while(|line| line.trim_start().starts_with("---"))
+        .map(|line| line.trim_start().trim_start_matches('-').trim_start())
+        .collect::<Vec<_>>();
+    docs.reverse();
+    (!docs.is_empty()).then(|| docs.join("\n"))
+}
+
 fn callable_syntax(source: &str, node: Node<'_>) -> Option<CallableSyntax> {
     let params = node.child_by_field_name("parameters")?;
     let mut parameters = named_children(params)
@@ -198,15 +210,6 @@ fn callable_syntax(source: &str, node: Node<'_>) -> Option<CallableSyntax> {
     let variadic = named_children(params)
         .iter()
         .any(|n| n.kind() == "vararg_expression");
-    let prefix = &source[..node.start_byte()];
-    let mut docs = prefix
-        .lines()
-        .rev()
-        .skip_while(|line| line.trim().is_empty())
-        .take_while(|line| line.trim_start().starts_with("---"))
-        .map(|line| line.trim_start().trim_start_matches('-').trim_start())
-        .collect::<Vec<_>>();
-    docs.reverse();
     let fallbacks = node
         .child_by_field_name("body")
         .into_iter()
@@ -219,7 +222,7 @@ fn callable_syntax(source: &str, node: Node<'_>) -> Option<CallableSyntax> {
         parameters,
         vararg: variadic,
         fallbacks,
-        description: (!docs.is_empty()).then(|| docs.join("\n")),
+        description: preceding_docs(source, node),
     })
 }
 
@@ -350,6 +353,11 @@ fn resolve(
             // The second argument names the API in native diagnostics.
             if args.named_child_count() == 2 && args.named_child(1)?.kind() == "string" {
                 let mut descriptor = callable(source, args.named_child(0)?, path, name)?;
+                // Public docs precede the export, outside the native wrapper.
+                if let Some(export) = ancestor_of_kind(value, "assignment_statement") {
+                    descriptor.description =
+                        preceding_docs(source, export).or(descriptor.description);
+                }
                 // Native file access wrappers inject the path; it is not a
                 // public argument and does not require inspecting a closure.
                 let injected: &[&str] = if wrapper == "file_default" {

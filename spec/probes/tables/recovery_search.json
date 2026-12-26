@@ -1,0 +1,603 @@
+[
+ {
+  "database": "fixture",
+  "name": "RS_ROOT",
+  "fields": [
+   {
+    "name": "ID",
+    "kind": "integer"
+   }
+  ],
+  "rows": [
+   {
+    "ID": 1
+   },
+   {
+    "ID": 2
+   }
+  ]
+ },
+ {
+  "database": "fixture",
+  "name": "RS_EVENT",
+  "fields": [
+   {
+    "name": "ID",
+    "kind": "integer"
+   },
+   {
+    "name": "ROOT",
+    "kind": "integer"
+   },
+   {
+    "name": "V",
+    "kind": "integer"
+   },
+   {
+    "name": "G",
+    "kind": "boolean"
+   },
+   {
+    "name": "F1",
+    "kind": "boolean"
+   },
+   {
+    "name": "F2",
+    "kind": "boolean"
+   },
+   {
+    "name": "F3",
+    "kind": "boolean"
+   },
+   {
+    "name": "F4",
+    "kind": "boolean"
+   },
+   {
+    "name": "F5",
+    "kind": "boolean"
+   },
+   {
+    "name": "F6",
+    "kind": "boolean"
+   },
+   {
+    "name": "F7",
+    "kind": "boolean"
+   },
+   {
+    "name": "F8",
+    "kind": "boolean"
+   },
+   {
+    "name": "F9",
+    "kind": "boolean"
+   },
+   {
+    "name": "F10",
+    "kind": "boolean"
+   },
+   {
+    "name": "F11",
+    "kind": "boolean"
+   },
+   {
+    "name": "F12",
+    "kind": "boolean"
+   },
+   {
+    "name": "F13",
+    "kind": "boolean"
+   },
+   {
+    "name": "F14",
+    "kind": "boolean"
+   }
+  ],
+  "rows": [
+   {
+    "ID": 1,
+    "ROOT": 1,
+    "V": 10,
+    "G": true,
+    "F1": true,
+    "F2": true,
+    "F3": true,
+    "F4": true,
+    "F5": true,
+    "F6": true,
+    "F7": true,
+    "F8": true,
+    "F9": true,
+    "F10": true,
+    "F11": true,
+    "F12": true,
+    "F13": true,
+    "F14": true
+   },
+   {
+    "ID": 2,
+    "ROOT": 1,
+    "V": 20,
+    "G": false,
+    "F1": true,
+    "F2": true,
+    "F3": true,
+    "F4": true,
+    "F5": true,
+    "F6": true,
+    "F7": true,
+    "F8": true,
+    "F9": true,
+    "F10": true,
+    "F11": true,
+    "F12": true,
+    "F13": true,
+    "F14": true
+   },
+   {
+    "ID": 3,
+    "ROOT": 2,
+    "V": 5,
+    "G": true,
+    "F1": true,
+    "F2": false,
+    "F3": true,
+    "F4": false,
+    "F5": true,
+    "F6": false,
+    "F7": true,
+    "F8": false,
+    "F9": true,
+    "F10": false,
+    "F11": true,
+    "F12": false,
+    "F13": true,
+    "F14": false
+   },
+   {
+    "ID": 4,
+    "ROOT": 2,
+    "V": 7,
+    "G": false,
+    "F1": false,
+    "F2": false,
+    "F3": false,
+    "F4": false,
+    "F5": false,
+    "F6": false,
+    "F7": false,
+    "F8": false,
+    "F9": false,
+    "F10": false,
+    "F11": false,
+    "F12": false,
+    "F13": false,
+    "F14": false
+   }
+  ]
+ },
+ {
+  "database": "fixture",
+  "name": "RS_S1",
+  "fields": [
+   {
+    "name": "ID",
+    "kind": "integer"
+   },
+   {
+    "name": "ROOT",
+    "kind": "integer"
+   },
+   {
+    "name": "G",
+    "kind": "boolean"
+   }
+  ],
+  "rows": [
+   {
+    "ID": 1,
+    "ROOT": 1,
+    "G": true
+   },
+   {
+    "ID": 2,
+    "ROOT": 1,
+    "G": false
+   },
+   {
+    "ID": 3,
+    "ROOT": 2,
+    "G": true
+   }
+  ]
+ },
+ {
+  "database": "fixture",
+  "name": "RS_S2",
+  "fields": [
+   {
+    "name": "ID",
+    "kind": "integer"
+   },
+   {
+    "name": "ROOT",
+    "kind": "integer"
+   }
+  ],
+  "rows": [
+   {
+    "ID": 1,
+    "ROOT": 1
+   },
+   {
+    "ID": 3,
+    "ROOT": 2
+   }
+  ]
+ },
+ {
+  "database": "fixture",
+  "name": "RS_EVENT_1",
+  "fields": [
+   {
+    "name": "ID",
+    "kind": "integer"
+   },
+   {
+    "name": "ROOT",
+    "kind": "integer"
+   }
+  ],
+  "rows": [
+   {
+    "ID": 1,
+    "ROOT": 1
+   },
+   {
+    "ID": 2,
+    "ROOT": 1
+   },
+   {
+    "ID": 3,
+    "ROOT": 2
+   }
+  ]
+ },
+ {
+  "database": "fixture",
+  "name": "RS_EVENT_2",
+  "fields": [
+   {
+    "name": "ID",
+    "kind": "integer"
+   },
+   {
+    "name": "ROOT",
+    "kind": "integer"
+   }
+  ],
+  "rows": [
+   {
+    "ID": 1,
+    "ROOT": 1
+   },
+   {
+    "ID": 2,
+    "ROOT": 1
+   }
+  ]
+ },
+ {
+  "database": "fixture",
+  "name": "RS_EVENT_3",
+  "fields": [
+   {
+    "name": "ID",
+    "kind": "integer"
+   },
+   {
+    "name": "ROOT",
+    "kind": "integer"
+   }
+  ],
+  "rows": [
+   {
+    "ID": 1,
+    "ROOT": 1
+   },
+   {
+    "ID": 2,
+    "ROOT": 1
+   },
+   {
+    "ID": 3,
+    "ROOT": 2
+   }
+  ]
+ },
+ {
+  "database": "fixture",
+  "name": "RS_EVENT_4",
+  "fields": [
+   {
+    "name": "ID",
+    "kind": "integer"
+   },
+   {
+    "name": "ROOT",
+    "kind": "integer"
+   }
+  ],
+  "rows": [
+   {
+    "ID": 1,
+    "ROOT": 1
+   },
+   {
+    "ID": 2,
+    "ROOT": 1
+   }
+  ]
+ },
+ {
+  "database": "fixture",
+  "name": "RS_EVENT_5",
+  "fields": [
+   {
+    "name": "ID",
+    "kind": "integer"
+   },
+   {
+    "name": "ROOT",
+    "kind": "integer"
+   }
+  ],
+  "rows": [
+   {
+    "ID": 1,
+    "ROOT": 1
+   },
+   {
+    "ID": 2,
+    "ROOT": 1
+   },
+   {
+    "ID": 3,
+    "ROOT": 2
+   }
+  ]
+ },
+ {
+  "database": "fixture",
+  "name": "RS_EVENT_6",
+  "fields": [
+   {
+    "name": "ID",
+    "kind": "integer"
+   },
+   {
+    "name": "ROOT",
+    "kind": "integer"
+   }
+  ],
+  "rows": [
+   {
+    "ID": 1,
+    "ROOT": 1
+   },
+   {
+    "ID": 2,
+    "ROOT": 1
+   }
+  ]
+ },
+ {
+  "database": "fixture",
+  "name": "RS_EVENT_7",
+  "fields": [
+   {
+    "name": "ID",
+    "kind": "integer"
+   },
+   {
+    "name": "ROOT",
+    "kind": "integer"
+   }
+  ],
+  "rows": [
+   {
+    "ID": 1,
+    "ROOT": 1
+   },
+   {
+    "ID": 2,
+    "ROOT": 1
+   },
+   {
+    "ID": 3,
+    "ROOT": 2
+   }
+  ]
+ },
+ {
+  "database": "fixture",
+  "name": "RS_EVENT_8",
+  "fields": [
+   {
+    "name": "ID",
+    "kind": "integer"
+   },
+   {
+    "name": "ROOT",
+    "kind": "integer"
+   }
+  ],
+  "rows": [
+   {
+    "ID": 1,
+    "ROOT": 1
+   },
+   {
+    "ID": 2,
+    "ROOT": 1
+   }
+  ]
+ },
+ {
+  "database": "fixture",
+  "name": "RS_EVENT_9",
+  "fields": [
+   {
+    "name": "ID",
+    "kind": "integer"
+   },
+   {
+    "name": "ROOT",
+    "kind": "integer"
+   }
+  ],
+  "rows": [
+   {
+    "ID": 1,
+    "ROOT": 1
+   },
+   {
+    "ID": 2,
+    "ROOT": 1
+   },
+   {
+    "ID": 3,
+    "ROOT": 2
+   }
+  ]
+ },
+ {
+  "database": "fixture",
+  "name": "RS_EVENT_10",
+  "fields": [
+   {
+    "name": "ID",
+    "kind": "integer"
+   },
+   {
+    "name": "ROOT",
+    "kind": "integer"
+   }
+  ],
+  "rows": [
+   {
+    "ID": 1,
+    "ROOT": 1
+   },
+   {
+    "ID": 2,
+    "ROOT": 1
+   }
+  ]
+ },
+ {
+  "database": "fixture",
+  "name": "RS_EVENT_11",
+  "fields": [
+   {
+    "name": "ID",
+    "kind": "integer"
+   },
+   {
+    "name": "ROOT",
+    "kind": "integer"
+   }
+  ],
+  "rows": [
+   {
+    "ID": 1,
+    "ROOT": 1
+   },
+   {
+    "ID": 2,
+    "ROOT": 1
+   },
+   {
+    "ID": 3,
+    "ROOT": 2
+   }
+  ]
+ },
+ {
+  "database": "fixture",
+  "name": "RS_EVENT_12",
+  "fields": [
+   {
+    "name": "ID",
+    "kind": "integer"
+   },
+   {
+    "name": "ROOT",
+    "kind": "integer"
+   }
+  ],
+  "rows": [
+   {
+    "ID": 1,
+    "ROOT": 1
+   },
+   {
+    "ID": 2,
+    "ROOT": 1
+   }
+  ]
+ },
+ {
+  "database": "fixture",
+  "name": "RS_EVENT_13",
+  "fields": [
+   {
+    "name": "ID",
+    "kind": "integer"
+   },
+   {
+    "name": "ROOT",
+    "kind": "integer"
+   }
+  ],
+  "rows": [
+   {
+    "ID": 1,
+    "ROOT": 1
+   },
+   {
+    "ID": 2,
+    "ROOT": 1
+   },
+   {
+    "ID": 3,
+    "ROOT": 2
+   }
+  ]
+ },
+ {
+  "database": "fixture",
+  "name": "RS_EVENT_14",
+  "fields": [
+   {
+    "name": "ID",
+    "kind": "integer"
+   },
+   {
+    "name": "ROOT",
+    "kind": "integer"
+   }
+  ],
+  "rows": [
+   {
+    "ID": 1,
+    "ROOT": 1
+   },
+   {
+    "ID": 2,
+    "ROOT": 1
+   }
+  ]
+ }
+]

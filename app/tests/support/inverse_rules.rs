@@ -27,9 +27,9 @@ fn schema(model: &Model) -> Value {
 const DEALS: &str = r#"
 
 local deals=tq.namespace('deals')
-deals.Deal=tq.dimension()
+deals.Deal=tq.dimension{key=tq.String}
 local deal=deals.Deal:with_namespace(deals)
-deal:declare('id',tq.String,{inverse=true})
+deal.identifier=deal.id.key[1]
 deal:declare('amount',tq.Number)
 tq.use(deals)
 local dwh=tq.namespace('dwh')
@@ -51,7 +51,7 @@ fn deals_fixture(sql: &str, columns: Value, rows: Value, expected: Value) -> Val
 
 #[test]
 fn rule_five_inverts_multiplication_by_a_literal() {
-    let model = deals("t.DEAL_ID=t.id\nt.AMOUNT_CENTS=t.amount*100");
+    let model = deals("t.DEAL_ID=t.id.key[1]\nt.AMOUNT_CENTS=t.amount*100");
     let report = model.rebuild();
     assert_eq!(report["errors"], json!([]), "{report}");
     let sql = compile(&model);
@@ -59,14 +59,14 @@ fn rule_five_inverts_multiplication_by_a_literal() {
         &sql,
         json!([{"name":"DEAL_ID","kind":"string"},{"name":"AMOUNT_CENTS","kind":"number"}]),
         json!([{"DEAL_ID":"a","AMOUNT_CENTS":250},{"DEAL_ID":"b","AMOUNT_CENTS":null}]),
-        json!([{"id":"a","amount":2.5},{"id":"b","amount":null}]),
+        json!([{"identifier":"a","amount":2.5},{"identifier":"b","amount":null}]),
     );
     assert_eq!(sql_execution::check(&fixture, false), 1);
 }
 
 #[test]
 fn rule_five_inverts_offsets_negation_and_their_composition() {
-    let model = deals("t.DEAL_ID=t.id\nt.SHIFTED=(-t.amount+5)*2");
+    let model = deals("t.DEAL_ID=t.id.key[1]\nt.SHIFTED=(-t.amount+5)*2");
     let report = model.rebuild();
     assert_eq!(report["errors"], json!([]), "{report}");
     let sql = compile(&model);
@@ -75,25 +75,25 @@ fn rule_five_inverts_offsets_negation_and_their_composition() {
         json!([{"name":"DEAL_ID","kind":"string"},{"name":"SHIFTED","kind":"number"}]),
         // (-amount + 5) * 2 = 4 for amount 3.
         json!([{"DEAL_ID":"a","SHIFTED":4}]),
-        json!([{"id":"a","amount":3}]),
+        json!([{"identifier":"a","amount":3}]),
     );
     assert_eq!(sql_execution::check(&fixture, false), 1);
 }
 
 #[test]
 fn division_names_the_operation_and_with_inverse_recovers_it() {
-    let failing = deals("t.DEAL_ID=t.id\nt.AMOUNT=t.amount/100");
+    let failing = deals("t.DEAL_ID=t.id.key[1]\nt.AMOUNT=t.amount/100");
     assert_errors(
         &failing.rebuild(),
         &["Deal.amount: колонка AMOUNT хранит amount / 100; у деления нет обратной, задайте :with_inverse"],
     );
-    let rounded = deals("t.DEAL_ID=t.id\nt.AMOUNT=t.amount:round()");
+    let rounded = deals("t.DEAL_ID=t.id.key[1]\nt.AMOUNT=t.amount:round()");
     assert_errors(
         &rounded.rebuild(),
         &["Deal.amount: колонка AMOUNT хранит round(amount); у round нет обратной, задайте :with_inverse"],
     );
     let model =
-        deals("t.DEAL_ID=t.id\nt.AMOUNT=(t.amount/100):with_inverse(function(v) return v*100 end)");
+        deals("t.DEAL_ID=t.id.key[1]\nt.AMOUNT=(t.amount/100):with_inverse(function(v) return v*100 end)");
     let report = model.rebuild();
     assert_eq!(report["errors"], json!([]), "{report}");
     let sql = compile(&model);
@@ -101,7 +101,7 @@ fn division_names_the_operation_and_with_inverse_recovers_it() {
         &sql,
         json!([{"name":"DEAL_ID","kind":"string"},{"name":"AMOUNT","kind":"number"}]),
         json!([{"DEAL_ID":"a","AMOUNT":2.5}]),
-        json!([{"id":"a","amount":250}]),
+        json!([{"identifier":"a","amount":250}]),
     );
     assert_eq!(sql_execution::check(&fixture, false), 1);
 }
@@ -111,7 +111,7 @@ fn an_explicit_inverse_composes_with_rule_five() {
     // The column stores (amount / 100) * 10; rule 5 undoes `* 10`, the
     // explicit inverse undoes the division.
     let model = deals(
-        "t.DEAL_ID=t.id\nt.AMOUNT=(t.amount/100):with_inverse(function(v) return v*100 end)*10",
+        "t.DEAL_ID=t.id.key[1]\nt.AMOUNT=(t.amount/100):with_inverse(function(v) return v*100 end)*10",
     );
     let report = model.rebuild();
     assert_eq!(report["errors"], json!([]), "{report}");
@@ -120,7 +120,7 @@ fn an_explicit_inverse_composes_with_rule_five() {
         &sql,
         json!([{"name":"DEAL_ID","kind":"string"},{"name":"AMOUNT","kind":"number"}]),
         json!([{"DEAL_ID":"a","AMOUNT":25}]),
-        json!([{"id":"a","amount":250}]),
+        json!([{"identifier":"a","amount":250}]),
     );
     assert_eq!(sql_execution::check(&fixture, false), 1);
     let tables = schema(&model);
@@ -130,27 +130,27 @@ fn an_explicit_inverse_composes_with_rule_five() {
             {"field":"amount","rule":"with_inverse","source":"dwh.DEALS","columns":["AMOUNT"],
              "row_key":["DEAL_ID"],
              "premises":["правило 5: amount / 100 * 10","amount / 100: with_inverse"]},
-            {"field":"id","rule":"direct read","source":"dwh.DEALS","columns":["DEAL_ID"],
+            {"field":"id.key","rule":"direct read","source":"dwh.DEALS","columns":["DEAL_ID"],
              "row_key":["DEAL_ID"],"premises":[]}])
     );
 }
 
 #[test]
 fn with_inverse_checks_its_input_and_result_types() {
-    let two_inputs = deals("t.DEAL_ID=t.id\nt.AMOUNT=(t.amount+t.id:to_number()):with_inverse(function(v) return v end)");
+    let two_inputs = deals("t.DEAL_ID=t.id.key[1]\nt.AMOUNT=(t.amount+t.id.key[1]:to_number()):with_inverse(function(v) return v end)");
     assert_errors(
         &two_inputs.rebuild(),
         &["with_inverse: у формулы должен быть ровно один вход-метрика; остальное — литералы"],
     );
     let wrong_type = deals(
-        "t.DEAL_ID=t.id\nt.AMOUNT=(t.amount/100):with_inverse(function(v) return v:to_string() end)",
+        "t.DEAL_ID=t.id.key[1]\nt.AMOUNT=(t.amount/100):with_inverse(function(v) return v:to_string() end)",
     );
     assert_errors(
         &wrong_type.rebuild(),
         &["with_inverse: обратная должна вернуть Number, а возвращает String"],
     );
     let other_metric = deals(
-        "t.DEAL_ID=t.id\nt.AMOUNT=(t.amount/100):with_inverse(function(v) return t.amount end)",
+        "t.DEAL_ID=t.id.key[1]\nt.AMOUNT=(t.amount/100):with_inverse(function(v) return t.amount end)",
     );
     assert_errors(
         &other_metric.rebuild(),
@@ -161,7 +161,7 @@ fn with_inverse_checks_its_input_and_result_types() {
 #[test]
 fn a_key_with_an_explicit_inverse_stays_a_row_key() {
     let model = deals(
-        "t.CODE=(t.id..'-x'):with_inverse(function(c) return c:split_part('-x',1) end)\nt.AMOUNT=t.amount",
+        "t.CODE=(t.id.key[1]..'-x'):with_inverse(function(c) return c:split_part('-x',1) end)\nt.AMOUNT=t.amount",
     );
     let report = model.rebuild();
     assert_eq!(report["errors"], json!([]), "{report}");
@@ -174,19 +174,19 @@ fn a_key_with_an_explicit_inverse_stays_a_row_key() {
         &sql,
         json!([{"name":"CODE","kind":"string"},{"name":"AMOUNT","kind":"number"}]),
         json!([{"CODE":"a-x","AMOUNT":1},{"CODE":"bc-x","AMOUNT":2}]),
-        json!([{"id":"a","amount":1},{"id":"bc","amount":2}]),
+        json!([{"identifier":"a","amount":1},{"identifier":"bc","amount":2}]),
     );
     assert_eq!(sql_execution::check(&fixture, false), 1);
     let tables = schema(&model);
     assert_eq!(
         tables[0]["row_key"],
         json!({"rule":"injective metric","columns":["CODE"],
-            "premises":["Deal.id: inverse = true","id .. \"-x\": with_inverse"]})
+            "premises":["Deal.id.key: inverse = true","id.key .. \"-x\": with_inverse"]})
     );
     assert_eq!(
         tables[0]["recoveries"][0]["fields"][1],
-        json!({"field":"id","rule":"with_inverse","source":"dwh.DEALS","columns":["CODE"],
-            "row_key":["CODE"],"premises":["id .. \"-x\": with_inverse"]})
+        json!({"field":"id.key","rule":"with_inverse","source":"dwh.DEALS","columns":["CODE"],
+            "row_key":["CODE"],"premises":["id.key .. \"-x\": with_inverse"]})
     );
 }
 
@@ -194,24 +194,24 @@ fn a_key_with_an_explicit_inverse_stays_a_row_key() {
 const PARTIES: &str = r#"
 
 local ns=tq.namespace('parties')
-ns.User=tq.dimension(); ns.Bot=tq.dimension(); ns.Order=tq.dimension()
-local user=ns.User:with_namespace(ns);user:declare('id',tq.Number,{inverse=true})
-local bot=ns.Bot:with_namespace(ns);bot:declare('id',tq.Number,{inverse=true})
+ns.User=tq.dimension{key=tq.Number}; ns.Bot=tq.dimension{key=tq.Number}; ns.Order=tq.dimension{key=tq.Number}
+local user=ns.User:with_namespace(ns);
+local bot=ns.Bot:with_namespace(ns);
 ns.Actor=tq.one_of{ns.User,ns.Bot}
-ns.Actor:with_namespace(ns).key=ns.Actor:case{{ns.Actor:is(ns.User),user.id},{ns.Actor:is(ns.Bot),bot.id}}
+ns.Actor:with_namespace(ns).key=ns.Actor:case{{ns.Actor:is(ns.User),user.id.key[1]},{ns.Actor:is(ns.Bot),bot.id.key[1]}}
 local order=ns.Order:with_namespace(ns)
-order:declare('id',tq.Number,{inverse=true})
+
 order:declare('party',ns.Actor|nil)
 tq.use(ns)
 local dwh=tq.namespace('dwh')
 local u=ns.User:materialized_as{database='main',table='USERS'}
-u.ID=u.id
+u.ID=u.id.key[1]
 dwh.USERS=u
 local b=ns.Bot:materialized_as{database='main',table='BOTS'}
-b.ID=b.id
+b.ID=b.id.key[1]
 dwh.BOTS=b
 local o=ns.Order:materialized_as{database='main',table='ORDERS'}
-o.ORDER_ID=o.id
+o.ORDER_ID=o.id.key[1]
 o.PARTY_ID=o.party.key
 DISCRIMINATOR
 dwh.ORDERS=o
@@ -220,7 +220,7 @@ ns.Bot:require_storage{from={dwh.BOTS}}
 ns.Order:require_storage{from={dwh.ORDERS}}
 local shown=tq.file_namespace('shown')
 local view=ns.Order:with_namespace(shown)
-view.id=order.id;view.user=order.party:is(ns.User);view.bot=order.party:is(ns.Bot)
+view.identifier=order.id.key[1];view.user=order.party:is(ns.User);view.bot=order.party:is(ns.Bot)
 return ns.Order:with_namespace(shown)
 "#;
 
@@ -248,10 +248,11 @@ fn rule_six_recovers_a_union_reference_from_a_case_discriminator() {
         .find(|table| table["table"] == "ORDERS")
         .expect("ORDERS");
     assert_eq!(
-        orders["recoveries"][0]["fields"][1],
+        orders["recoveries"][0]["fields"].as_array().unwrap().iter()
+            .find(|f| f["field"] == "party").expect("party field").clone(),
         json!({"field":"party","rule":"reference","source":"dwh.ORDERS",
             "columns":["PARTY_ID","PARTY_KIND"],"row_key":["ORDER_ID"],
-            "premises":["User.id: inverse = true","Bot.id: inverse = true",
+            "premises":["User.id.key: inverse = true","Bot.id.key: inverse = true",
                 "различитель ветви: PARTY_KIND",
                 "правило 6: case{{party:is(User), \"user\"}, {party:is(Bot), \"bot\"}}"]})
     );
@@ -267,8 +268,8 @@ fn rule_six_recovers_a_union_reference_from_a_case_discriminator() {
                  {"ORDER_ID":3,"PARTY_ID":7,"PARTY_KIND":"user"},
                  {"ORDER_ID":4,"PARTY_ID":null,"PARTY_KIND":null}]}],
         "queries":[{"name":"discriminated parties","sql":sql,"parameters":[],"expected":[
-            {"id":1,"user":true,"bot":false},{"id":2,"user":false,"bot":true},
-            {"id":3,"user":false,"bot":false},{"id":4,"user":false,"bot":false}]}]});
+            {"identifier":1,"user":true,"bot":false},{"identifier":2,"user":false,"bot":true},
+            {"identifier":3,"user":false,"bot":false},{"identifier":4,"user":false,"bot":false}]}]});
     assert_eq!(sql_execution::check(&fixture, false), 1);
 }
 
@@ -285,7 +286,7 @@ fn rule_six_case_column_discriminates_the_row_key_of_a_union_table() {
     };
     assert_errors(
         &Model::new(&[("demo/model.lua", &actors(""))]).rebuild(),
-        &["ключ строки ACTORS не выведен: Bot | User имеют пересекающиеся ID; нужен различитель ветви или key"],
+        &["table main.ACTORS: ключ строки ACTORS не выведен: Bot | User имеют пересекающиеся ID; нужен различитель ветви или key"],
     );
     let report = Model::new(&[(
         "demo/model.lua",
@@ -300,9 +301,9 @@ fn rule_six_case_column_discriminates_the_row_key_of_a_union_table() {
 const ROBUX: &str = r#"
 
 local payments=tq.namespace('payments')
-payments.Robux=tq.dimension()
+payments.Robux=tq.dimension{key=tq.String}
 local robux=payments.Robux:with_namespace(payments)
-robux:declare('id',tq.String,{inverse=true})
+robux.identifier=robux.id.key[1]
 robux:declare('amount',tq.Number)
 robux:declare('method',tq.value(tq.String,'giftcard')|tq.value(tq.String,'superpass')|tq.value(tq.String,'withdrawal'))
 robux:declare('code',tq.String|nil)
@@ -310,22 +311,22 @@ tq.use(payments)
 local Robux=payments.Robux
 local dwh=tq.namespace('dwh')
 local g=Robux:filter(Robux.method:eq('giftcard')):materialized_as{database='main',table='GIFTCARDS'}
-g.ID=g.id
+g.ID=g.id.key[1]
 g.AMOUNT=g.amount
 dwh.GIFTCARDS=g
 local s=Robux:filter(Robux.method:eq('superpass')):materialized_as{database='main',table='SUPERPASSES'}
-s.ID=s.id
+s.ID=s.id.key[1]
 s.AMOUNT=s.amount
 dwh.SUPERPASSES=s
 local w=Robux:filter(Robux.method:eq('withdrawal')):materialized_as{database='main',table='WITHDRAWALS'}
-w.ID=w.id
+w.ID=w.id.key[1]
 w.AMOUNT=w.amount
 @WCOLUMNS@
 dwh.WITHDRAWALS=w
-Robux:with_namespace(payments:only{'id','amount','method'}):require_storage{from={@PARTS@}}
+Robux:with_namespace(payments:only{'identifier','amount','method'}):require_storage{from={@PARTS@}}
 local shown=tq.file_namespace('shown')
 local view=Robux:with_namespace(shown)
-view.id=robux.id;view.amount=robux.amount;view.method=robux.method
+view.identifier=robux.id.key[1];view.amount=robux.amount;view.method=robux.method
 return Robux:with_namespace(shown)
 "#;
 
@@ -348,9 +349,9 @@ fn robux_fixture(sql: &str, withdrawals: Value) -> Value {
          {"name":"AMOUNT","kind":"number"}],"rows":[{"ID":"s1","AMOUNT":20}]},
         withdrawals],
         "queries":[{"name":"robux parts","sql":sql,"parameters":[],"expected":[
-            {"id":"g1","amount":10,"method":"giftcard"},
-            {"id":"s1","amount":20,"method":"superpass"},
-            {"id":"w1","amount":30,"method":"withdrawal"}]}]})
+            {"identifier":"g1","amount":10,"method":"giftcard"},
+            {"identifier":"s1","amount":20,"method":"superpass"},
+            {"identifier":"w1","amount":30,"method":"withdrawal"}]}]})
 }
 
 #[test]
@@ -374,8 +375,9 @@ fn rule_seven_assembles_three_parts_and_derives_the_row_condition() {
     let partition = format!("части {parts} разбивают Robux по литералам Robux.method");
     let rows = "dwh.WITHDRAWALS: строки выведены из фильтра хранимого множества";
     assert_eq!(
-        tables[0]["recoveries"][0]["fields"][2],
-        json!({"field":"method","rule":"parts","source":parts,"columns":[],"row_key":[],
+        tables[0]["recoveries"][0]["fields"].as_array().unwrap().iter()
+            .find(|f| f["field"] == "method").expect("method recovery"),
+        &json!({"field":"method","rule":"parts","source":parts,"columns":[],"row_key":[],
             "premises":[partition,"dwh.GIFTCARDS: part filter","dwh.SUPERPASSES: part filter",
                 "dwh.WITHDRAWALS: part filter",rows]})
     );
@@ -435,9 +437,9 @@ fn a_table_inverse_cannot_read_an_unused_column() {
 
 const ITEM_SCHEMA: &str = r#"
 local n=tq.namespace('base')
-n.Item=tq.dimension()
+n.Item=tq.dimension{key=tq.Integer}
 local item=n.Item:with_namespace(n)
-item:declare('id',tq.Integer,{inverse=true})
+item.identifier=item.id.key[1]
 item:declare('tag',tq.Integer|nil)
 "#;
 
@@ -446,7 +448,7 @@ fn item_table(bindings: &str) -> String {
         "local n=tq.use('base')
 local db=tq.namespace('store')
 local t=n.Item:materialized_as{{database='fixture',table='ITEM'}}
-t.ID=n.Item.id
+t.ID=n.Item.id.key[1]
 {bindings}
 db.Item=t
 n.Item:require_storage{{from={{db.Item}}}}
@@ -468,7 +470,7 @@ fn publication_resolves_a_table_inverse_in_either_module_order() {
                     "fields":[{"name":"ID","kind":"integer"},{"name":"TAG","kind":"integer"}],
                     "rows":[{"ID":1,"TAG":null},{"ID":2,"TAG":3}]}],
                 "queries": [{"name":predicate,"sql":compile(&model),"parameters":[],
-                    "expected":[{"id":1,"tag":null}]}]
+                    "expected":[{"identifier":1,"tag":null}]}]
             });
             assert_eq!(sql_execution::check(&fixture, false), 1);
         }
@@ -531,7 +533,7 @@ tq.namespace('helpers').create=function(marker)
   assert(rawequal(tq.unused,marker))
   local t=n.Item:materialized_as{database='fixture',table='ITEM'}
   local item=n.Item:with_namespace(n)
-  t.ID=item.id
+  t.ID=item.id.key[1]
   t.TAG=item.tag
   t.EXTRA=tq.unused
   t.SPARE=marker
@@ -566,14 +568,14 @@ fn logical_cells(report: &Value, prefix: &str) -> Value {
 #[test]
 fn changing_an_inverse_or_a_table_keeps_the_logical_cells() {
     let model =
-        deals("t.DEAL_ID=t.id\nt.AMOUNT=(t.amount/100):with_inverse(function(v) return v*100 end)");
+        deals("t.DEAL_ID=t.id.key[1]\nt.AMOUNT=(t.amount/100):with_inverse(function(v) return v*100 end)");
     let before = model.rebuild();
     assert_eq!(before["errors"], json!([]), "{before}");
     let changed = model.save(
         "demo/model.lua",
         &DEALS.replace(
             "COLUMNS",
-            "t.DEAL_ID=t.id\nt.AMOUNT=(t.amount/100):with_inverse(function(v) return 100*v end)\nt.RAW=tq.unused",
+            "t.DEAL_ID=t.id.key[1]\nt.AMOUNT=(t.amount/100):with_inverse(function(v) return 100*v end)\nt.RAW=tq.unused",
         ),
     );
     assert_eq!(changed["errors"], json!([]), "{changed}");
@@ -589,7 +591,7 @@ fn changing_an_inverse_or_a_table_keeps_the_logical_cells() {
     // metric's cell.
     let published = |inverse: &str| {
         DEALS
-            .replace("tq.use(deals)", &format!("deal.code=(deal.id..'-x'):with_inverse(function(c) return {inverse} end)\ntq.use(deals)"))
+            .replace("tq.use(deals)", &format!("deal.code=(deal.id.key[1]..'-x'):with_inverse(function(c) return {inverse} end)\ntq.use(deals)"))
             .replace("COLUMNS", "t.CODE=t.code\nt.AMOUNT=t.amount")
     };
     let first = model.save("demo/model.lua", &published("c:split_part('-x',1)"));
@@ -627,13 +629,13 @@ fn rule_five_on_integers_keeps_the_type_and_rejects_zero() {
 
 local s=tq.namespace('s')
 tq.use(s)
-s.Deal=tq.dimension()
+s.Deal=tq.dimension{{key=tq.Integer}}
 local Deal=s.Deal
-Deal:with_namespace(s):declare('id',tq.Integer,{{inverse=true}})
+Deal:with_namespace(s).identifier=Deal:with_namespace(s).id.key[1]
 Deal:with_namespace(s):declare('amount',tq.Integer)
 local dwh=tq.namespace('dwh')
 local t=Deal:materialized_as{{database='dwh',table='DEALS'}}
-t.ID=t.id
+t.ID=t.id.key[1]
 t.X={column}
 dwh.DEALS=t
 Deal:require_storage{{from={{dwh.DEALS}}}}
@@ -646,12 +648,12 @@ return Deal
         (
             "t.amount*100",
             json!([{"ID":1,"X":300},{"ID":2,"X":250}]),
-            json!([{"id":1,"amount":3},{"id":2,"amount":null}]),
+            json!([{"identifier":1,"amount":3},{"identifier":2,"amount":null}]),
         ),
         (
             "t.amount*0.5",
             json!([{"ID":1,"X":3.5},{"ID":2,"X":1.25}]),
-            json!([{"id":1,"amount":7},{"id":2,"amount":null}]),
+            json!([{"identifier":1,"amount":7},{"identifier":2,"amount":null}]),
         ),
     ] {
         let model = model(column);

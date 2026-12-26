@@ -29,7 +29,7 @@
 даёт `Day`. Нарушение обещания может привести к ошибке выполнения.
 Подробнее о [константах и пустых значениях](lua-values.md).
 
-Независимые корни `tq.dimension()` попарно не пересекаются. Уточнения
+Независимые корни `tq.dimension{key = tq.String}` попарно не пересекаются. Уточнения
 `Integer` и `Hour` сохраняют факты родительского типа. Так же устроены
 [подмножества](dimensions-and-images.md#какие-dimensions-допускают-declare),
 объявленные через `tq.dimension(T)`.
@@ -43,11 +43,10 @@ tq.use(grid)
 tq.set_default_namespace(grid)
 
 local function catalog(name, a, b)
-  local D = tq.dimension()
+  local D = tq.dimension{key = tq.String}
   grid[name] = D
-  D:declare("id", tq.String, {inverse = true})
   local rows = tq.catalog{schema = D, rows = {{id = a}, {id = b}}}
-  rows.id = D.id
+  rows.id = D.id.key[1]
   grid[name .. "Rows"] = rows
   return D
 end
@@ -68,7 +67,7 @@ return tq.product{country = Countries, channel = Channels}
 встретившиеся пары. Если компонент `null` недопустим по смыслу отчёта, нужно
 отфильтровать исходные факты до построения кортежа.
 
-В библиотечном кубе свёрнутый день имеет значение `tq.unit` и тип оси
+В библиотечном кубе `tq.use("std").cube` свёрнутый день имеет значение `tq.unit` и тип оси
 `tq.Day | tq.Unit`. Выходная SQL-проекция показывает `all`. Строка `"all"`,
 `null` и факт `tq.unit` различаются при сравнении и группировке.
 

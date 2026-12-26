@@ -17,7 +17,7 @@ local E, e = base("E", tq.Integer, {at = tq.Time | nil, d = tq.Day | nil}, {
   {ID = 4}})
 
 local out = E:with_namespace(O)
-out.id = e.id
-out.v = e.d:to_year():to_number():lag{order_by = e.id}
-out.r = e.id:row_number{partition_by = e.at:to_year():to_number(), order_by = e.id}
+out.identifier = e.id.key[1]
+out.v = e.d:to_year():to_number():lag{order_by = e.id.key[1]}
+out.r = e.id.key[1]:row_number{partition_by = e.at:to_year():to_number(), order_by = e.id.key[1]}
 return out

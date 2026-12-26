@@ -1,7 +1,7 @@
 use super::*;
 
 mod candidates;
-mod history;
+pub(crate) mod history;
 mod profiles;
 
 #[test]
@@ -87,7 +87,6 @@ fn ingest() -> (RefreshPlan, RefreshReceipt) {
         contract: "contract".into(),
         catalogs: Default::default(),
         input: Some(address("raw")),
-        on_schema_change: SchemaPolicy::default(),
         mode: Mode::Ingest,
         every: None,
         max_lag: None,
@@ -115,7 +114,6 @@ fn ingest() -> (RefreshPlan, RefreshReceipt) {
         read_equations: vec![],
         order_independent: false,
         migration: Migration::default(),
-        schema_changes: vec![],
         schedule: None,
         mode: Mode::Ingest,
         action: Action::Ingest,
@@ -125,7 +123,6 @@ fn ingest() -> (RefreshPlan, RefreshReceipt) {
     };
     plan.seal();
     let discovery = Discovery {
-        history: None,
         version: VERSION,
         plan_id: plan.plan_id.clone(),
         scope: scope.clone(),

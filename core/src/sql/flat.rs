@@ -736,7 +736,13 @@ impl TypeLayout {
         match self {
             Self::Reference { base, .. } => Some(base),
             Self::Optional(inner) => inner.nominal_root(),
-            Self::Union(parts) => parts.iter().find_map(|part| part.nominal_root()),
+            // A bare payload is safe only when every alternative has the
+            // same origin. Taking the first reference made this order-dependent.
+            Self::Union(parts) => {
+                let (first, rest) = parts.split_first()?;
+                let root = first.nominal_root()?;
+                rest.iter().all(|part| part.nominal_root() == Some(root)).then_some(root)
+            }
             _ => None,
         }
     }
@@ -2087,6 +2093,8 @@ fn operation(
             Value::Scalar(value, existing) => Value::Scalar(value, existing.or(Some(physical))),
             value => value,
         }),
+        // The planner has checked that only presence tests read it.
+        ValueOp::MissingKey => get(0),
         ValueOp::LookupDemand => Err(invalid("lookup demand was not resolved before lowering")),
         ValueOp::WindowResult => Ok(get(0)?.map_leaves(|value| Sql::value(op, [value]))),
         ValueOp::Product(shape) => {
@@ -2520,7 +2528,7 @@ fn operation(
 
 enum Tree {
     Select(Select, Vec<(String, Value)>),
-    Union(Vec<Tree>, bool),
+    Union(Vec<Tree>),
 }
 
 fn projection_type(query: &Query, position: usize) -> Option<usize> {
@@ -2584,12 +2592,11 @@ impl Tree {
                 }
                 Ok(select.query())
             }
-            Self::Union(inputs, all) => Ok(Query::union(
+            Self::Union(inputs) => Ok(Query::union(
                 inputs
                     .into_iter()
                     .map(|input| input.emit(layout))
                     .collect::<Result<Vec<_>>>()?,
-                all,
             )),
         }
     }
@@ -2738,6 +2745,25 @@ impl TypeLayout {
     }
 }
 
+/// Every column of an input as it is laid out.
+fn carried(alias: &str, schema: &Schema) -> Vec<Sql> {
+    schema
+        .iter()
+        .flat_map(|(name, layout)| match layout {
+            Layout::Null | Layout::Scalar(_) => {
+                vec![Sql::column(alias, name, layout.scalar_carrier(), true).aliased(name)]
+            }
+            Layout::Flat(slots) => slots.columns
+                .iter()
+                .map(|slot| {
+                    let name = slot.column(name);
+                    Sql::column(alias, &name, slot.physical(), true).aliased(&name)
+                })
+                .collect(),
+        })
+        .collect()
+}
+
 #[derive(Default)]
 struct LookupStages {
     ctes: Vec<(String, Query)>,
@@ -2820,23 +2846,10 @@ impl LookupStages {
                 .then_some(matched)
         });
         if !projected.is_empty() || witness.is_some() {
-            let mut projection = metadata
+            let schema = metadata
                 .ok_or_else(|| invalid("aligned lookup target has no schema"))?
-                .0
-                .iter()
-                .flat_map(|(name, layout)| match layout {
-                    Layout::Null | Layout::Scalar(_) => {
-                        vec![Sql::column(&alias, name, layout.scalar_carrier(), true).aliased(name)]
-                    }
-                    Layout::Flat(slots) => slots.columns
-                        .iter()
-                        .map(|slot| {
-                            let name = slot.column(name);
-                            Sql::column(&alias, &name, slot.physical(), true).aliased(&name)
-                        })
-                        .collect(),
-                })
-                .collect::<Vec<_>>();
+                .0;
+            let mut projection = carried(&alias, schema);
             projection.extend(
                 projected
                     .into_iter()
@@ -2854,6 +2867,23 @@ impl LookupStages {
             keys: result,
             inner,
         })
+    }
+
+    /// The first relation of a full join, with a column that tells a missing
+    /// row from a present one where its layout does not.
+    fn witnessed(&mut self, from: &mut From, scopes: &Scope<'_>) -> Result<()> {
+        let alias = from.alias.clone().ok_or_else(|| invalid("full join input has no alias"))?;
+        let Some((schema, Some(matched))) = scopes.relations.get(alias.as_str()) else {
+            return Ok(());
+        };
+        if schema.iter().any(|(_, layout)| layout.needs_match_column()) {
+            let mut projection = carried(&alias, schema);
+            projection.push(Sql::bool(true).aliased(matched));
+            let mut input = Select::new(projection);
+            input.from = Some(from.clone());
+            from.relation = self.stage("lookup_input", input);
+        }
+        Ok(())
     }
 
     fn project_probes(&mut self, select: &mut Select, values: &mut [(String, Value)]) -> Result<()> {
@@ -2965,11 +2995,11 @@ fn lower(
                 select
                     .from
                     .iter()
-                    .map(|from| (from, false))
+                    .map(|from| (from, select.from_may_be_absent()))
                     .chain(select.joins.iter().map(|join| {
                         (
                             join.target(),
-                            matches!(join, JoinClause::Equal { inner: false, .. }),
+                            matches!(join, JoinClause::Equal { inner: false, .. } | JoinClause::Full { .. }),
                         )
                     })),
                 schemas,
@@ -2986,6 +3016,29 @@ fn lower(
                     JoinClause::Cross(_) | JoinClause::Role(_) | JoinClause::On { .. } => join.clone(),
                     JoinClause::Equal { target, keys, inner } => {
                         stages.keys(keys.clone(), target.clone(), *inner, &scopes)?
+                    }
+                    JoinClause::Full { target, keys } => {
+                        if select.joins.len() != 1 {
+                            return Err(invalid("a full join has exactly two inputs"));
+                        }
+                        // The keys are compared on rows that are there.
+                        let mut present = scope(
+                            select.from.iter().map(|from| (from, false)).chain([(target, true)]),
+                            schemas,
+                            roles,
+                            layouts,
+                        );
+                        for key in keys {
+                            record_reads(&key.probe, &mut present.reads)?;
+                        }
+                        let joined = stages.keys(keys.clone(), target.clone(), false, &present)?;
+                        let JoinClause::Equal { target, keys, .. } = joined else {
+                            return Err(invalid("a full join was not aligned"));
+                        };
+                        if let Some(from) = &mut output.from {
+                            stages.witnessed(from, &scopes)?;
+                        }
+                        JoinClause::Full { target, keys }
                     }
                     JoinClause::Temporal { .. } => return Err(invalid("temporal lookup was not aligned")),
                 };
@@ -3047,7 +3100,7 @@ fn lower(
                 .collect();
             Ok((Tree::Select(output, values), layout))
         }
-        Node::Union { inputs, all } => {
+        Node::Union { inputs } => {
             let mut children = Vec::new();
             let mut branches = Vec::new();
             for input in inputs {
@@ -3056,7 +3109,7 @@ fn lower(
                 children.push(node);
             }
             let layout = union_schema(inputs, &branches, roles, layouts)?;
-            Ok((Tree::Union(children, *all), layout))
+            Ok((Tree::Union(children), layout))
         }
     }
 }
@@ -3109,6 +3162,31 @@ pub(in crate::sql) fn normalize(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_a_common_nominal_origin_can_elide_a_type_tag() {
+        use crate::semantic_plan::identity::NominalDeclKey;
+        let scalar = Arc::new(TypeLayout::Scalar { carrier: PhysicalType::Int, literal: None });
+        let origin = |name: &str| BaseIdentity::Declared(NominalDeclKey {
+            namespace: "objects".into(),
+            name: name.into(),
+        });
+        let reference = |name| Arc::new(TypeLayout::Reference {
+            base: origin(name),
+            key: scalar.clone(),
+        });
+        let left = reference("Left");
+        for right in [reference("Right"), scalar.clone()] {
+            for parts in [vec![left.clone(), right.clone()], vec![right.clone(), left.clone()]] {
+                let union = TypeLayout::Union(parts);
+                assert!(union.carries_nominal_sort());
+                assert_eq!(union.nominal_root(), None);
+            }
+        }
+        let same = TypeLayout::Union(vec![left.clone(), Arc::new(TypeLayout::Optional(left))]);
+        assert!(!same.carries_nominal_sort());
+        assert_eq!(same.nominal_root(), Some(&origin("Left")));
+    }
 
     #[test]
     fn staged_probes_rewrite_each_shared_leaf_once_per_stage() {

@@ -64,7 +64,9 @@ impl Planner<'_> {
                     }
                 }
                 let source = arg(0)?.physical();
-                if target == PhysicalType::Text && source == PhysicalType::Date {
+                if target == PhysicalType::Text && matches!(source, PhysicalType::Date | PhysicalType::Variant) {
+                    // A cast on a flat union selects a payload of that kind.
+                    // to_string() must instead format each present scalar.
                     super::display::text_of(arg(0)?.clone())?
                 } else {
                     scalar::model_cast(arg(0)?, source, target, None)?
@@ -138,10 +140,22 @@ impl Planner<'_> {
             ScalarOp::Tuple | ScalarOp::FactKey => {
                 return defect(format!("call {name} as a scalar"))
             }
-            ScalarOp::Function => match Call::from_semantic(name) {
-                Some(call) => Sql::call(call, args.clone()),
-                None => return defect(format!("call {name} without SQL syntax")),
-            },
+            ScalarOp::Function => {
+                let Some(function) = Call::from_semantic(name) else {
+                    return defect(format!("call {name} without SQL syntax"));
+                };
+                let result = Sql::call(function, args);
+                // Rounding a DECFLOAT can leave its SQL carrier decimal.
+                // Refine the rounded value before it enters a tuple or a
+                // shared key, while the proof of integrality is available.
+                if result.physical() == PhysicalType::Decimal
+                    && crate::semantics::integer_operation(call, literal(1).and_then(|v| v.as_f64()))
+                {
+                    scalar::refine(&result, PhysicalType::Decimal, PhysicalType::Int, None)?
+                } else {
+                    result
+                }
+            }
         })
     }
 }

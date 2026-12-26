@@ -8,9 +8,9 @@ local User, user, Bot, bot, Svc, svc, Deal, deal, ref = W.User, W.user, W.Bot, W
 local W2 = tq.use("probe_w2").build(s, dwh)
 local T, t = W2.T, W2.t
 local O = tq.file_namespace("output")
-local e = deal.id:gt(0)
-for i = 1, 300 do e = e:and_(deal.id:ne(1000 + i)) end
+local e = deal.id.key[1]:gt(0)
+for i = 1, 300 do e = e:and_(deal.id.key[1]:ne(1000 + i)) end
 local out = Deal:with_namespace(O)
-out.id = deal.id
+out.identifier = deal.id.key[1]
 out.big = e
 return out

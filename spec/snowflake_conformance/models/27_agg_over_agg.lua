@@ -9,7 +9,7 @@ local U, u = base("U", tq.Integer, {city = tq.String | nil}, {
 local Deal, deal = base("Deal", tq.Integer, {uid = tq.Integer | nil, amt = tq.Integer}, {
   {ID = 10, UID = 1, AMT = 1}, {ID = 11, UID = 1, AMT = 2}, {ID = 12, UID = 2, AMT = 4},
   {ID = 13, UID = 3, AMT = 8}, {ID = 14, UID = 4, AMT = 16}, {ID = 15, AMT = 32}})
-local buyer = u.id:inverse(deal.uid)
+local buyer = u.id.key[1]:inverse(deal.uid)
 u.ndeals = Deal:count{by = buyer}
 u.spent = deal.amt:sum{by = buyer}
 -- histogram: number of users by their deal count (users with no deals have null -> dropped)

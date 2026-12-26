@@ -14,6 +14,6 @@ local nums = A:filter(a.kind:eq("num"))
 local big = nums:filter(nums:with_namespace(s).p:to_number():gt(5))
 s.Big = big
 local out = s.Big:with_namespace(O)
-out.id = a.id
+out.identifier = a.id.key[1]
 out.p = a.p
 return out

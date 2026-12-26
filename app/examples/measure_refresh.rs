@@ -89,7 +89,6 @@ impl Project {
             .env("TYPEQL_EDITOR_BRIDGE", "0")
             .env_remove("TYPEQL_ROOT")
             .env_remove("TYPEQL_STORE_FILE")
-            .env_remove("TYPEQL_REFRESH_SCHEMA_APPROVALS")
             .env_remove("TYPEQL_REFRESH_SCOPE")
             .env_remove("TYPEQL_REFRESH_PAUSED_AT")
             .env_remove("TYPEQL_REFRESH_FAIL")

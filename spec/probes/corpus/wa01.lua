@@ -10,5 +10,5 @@ local T, t = W2.T, W2.t
 local O = tq.file_namespace("output")
 
 local out = tq.Unit:with_namespace(O)
-out.u = deal.tag:lag{order_by = deal.id}:uniq()
+out.u = deal.tag:lag{order_by = deal.id.key[1]}:uniq()
 return out

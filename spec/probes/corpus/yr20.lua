@@ -17,7 +17,7 @@ local E, e = base("E", tq.Integer, {at = tq.Time | nil, d = tq.Day | nil}, {
   {ID = 4}})
 
 local out = E:with_namespace(O)
-out.id = e.id
+out.identifier = e.id.key[1]
 out.a = e.at:to_year():to_number()
 out.d = e.d:to_year():to_number()
 out.m = e.d:to_month():to_year():to_number()

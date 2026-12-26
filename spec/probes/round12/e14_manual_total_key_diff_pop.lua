@@ -6,8 +6,8 @@ tq.set_default_namespace(s)
 local W = tq.use("probe_w9").build(s, dwh)
 local P, p, Cal, cal, Num, num = W.P, W.p, W.Cal, W.cal, W.Num, W.num
 local O = tq.file_namespace("output")
-local function cn(k) return cal.id:inverse(k):with_namespace(s) end
-local function nn(k) return num.id:inverse(k):with_namespace(s) end
+local function cn(k) return cal.id.key[1]:inverse(k):with_namespace(s) end
+local function nn(k) return num.id.key[1]:inverse(k):with_namespace(s) end
 local N1, N2, N3 = nn(p.d), nn(p.c), nn(p.v)
 local function mcube(roles, levels, measures)
   local branches = {}
@@ -26,17 +26,9 @@ local function mcube(roles, levels, measures)
     branches[#branches + 1] = rows
   end
   local rows = tq.one_of(branches)
-  local function project(name)
-    local cases = {}
-    for i, b in ipairs(branches) do cases[i] = {rows:is(b), b[name]} end
-    rows[name] = rows:case(cases)
-  end
-  for _, r in ipairs(roles) do project(r) end
-  project('level')
-  for name in pairs(measures) do project(name) end
   return rows
 end
 local M = {cnt = function(v, key) return v:count{by = key} end, sm = function(v, key) return v.v:sum{by = key} end}
 
 local F = P:filter(N1.name:is_not())
-return mcube({"kk"}, {{src = P, roles = {}}, {src = F, roles = {"kk"}, keys = function(v) return {kk = v.id:gt(2):choose("big", "small")} end}}, M)
+return mcube({"kk"}, {{src = P, roles = {}}, {src = F, roles = {"kk"}, keys = function(v) return {kk = v.id.key[1]:gt(2):choose("big", "small")} end}}, M)

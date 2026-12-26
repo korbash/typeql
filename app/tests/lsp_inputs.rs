@@ -32,7 +32,7 @@ fn saved_model_inputs(check_completion: bool, helper_namespace: bool) {
         fs::create_dir_all(root.join("demo")).unwrap();
         let absent = "\nif false then\nlocal absent=tq.file_namespace()\nlocal value=absent.Item\nend\nreturn true\n";
         fs::write(root.join("demo/empty.lua"), absent).unwrap();
-        fs::write(root.join("demo/helper.lua"), "\ntq.namespace('file_helper').item=function() local ns=tq.file_namespace();ns.Item=tq.dimension();return ns end\n").unwrap();
+        fs::write(root.join("demo/helper.lua"), "\ntq.namespace('file_helper').item=function() local ns=tq.file_namespace();ns.Item=tq.dimension{key=tq.Integer};return ns end\n").unwrap();
         fs::write(
             root.join("typeql.json"),
             json!({"library":sdk}).to_string(),
@@ -43,7 +43,7 @@ fn saved_model_inputs(check_completion: bool, helper_namespace: bool) {
             "padding".repeat(40000),
             r#"
 
-local ns=tq.namespace('inputs');ns.Item=tq.dimension();ns.Item:with_namespace(ns):declare('field',tq.String,{doc='Saved field documentation'});ns.Item:with_namespace(ns):declare('number_field',tq.Number)
+local ns=tq.namespace('inputs');ns.Item=tq.dimension{key=tq.Integer};ns.Item:with_namespace(ns):declare('field',tq.String,{doc='Saved field documentation'});ns.Item:with_namespace(ns):declare('number_field',tq.Number)
 tq.use('inputs');tq.use('inputs',{rename={field='renamed'}});local model=ns.Item;tq.namespace('file:demo/model')
 local file=tq.file_namespace()
 file.Item=ns.Item
@@ -469,7 +469,16 @@ return true
                     3
                 );
             }
-            assert_eq!(result(41), result(9));
+            // The same namespace under a loop variable: one description, each
+            // at its own token.
+            assert_eq!(result(41)["contents"], result(9)["contents"]);
+            assert!(!result(41)["contents"].is_null(), "{}", result(41));
+            assert_eq!(
+                [result(41), result(9)].map(|hover| hover["range"]["start"]["line"].as_u64()),
+                ["local short_value=short.Item", "local model=ns.Item"].map(|needle| {
+                    Some(model[..model.find(needle).unwrap()].matches('\n').count() as u64)
+                })
+            );
             assert_eq!(result(39), &json!({"isIncomplete":false,"items":[]}));
             assert_eq!(
                 result(47),
@@ -542,10 +551,24 @@ return true
                 replies.iter().find(|r| r["id"] == 13).unwrap()["result"],
                 replies.iter().find(|r| r["id"] == 20).unwrap()["result"]
             );
-            assert_eq!(
-                replies.iter().find(|r| r["id"] == 14).unwrap()["result"],
-                replies.iter().find(|r| r["id"] == 21).unwrap()["result"]
-            );
+            // Two aliases of one namespace: one description, each at its own token.
+            let hover = |id: u64| &replies.iter().find(|r| r["id"] == id).unwrap()["result"];
+            assert_eq!(hover(14)["contents"], hover(21)["contents"]);
+            for (id, declaration, token) in [
+                (14, "local file_value=file_alias.Item", "file_alias"),
+                (21, "local first_value=file.Item", "file"),
+            ] {
+                let start = model.find(declaration).unwrap();
+                let line = model[..start].matches('\n').count();
+                let column = "local ".len() + declaration["local ".len()..].find('=').unwrap() + 1;
+                assert_eq!(
+                    hover(id)["range"],
+                    json!({
+                        "start":{"line":line,"character":column},
+                        "end":{"line":line,"character":column + token.len()}
+                    })
+                );
+            }
             let definition = &replies.iter().find(|r| r["id"] == 22).unwrap()["result"];
             assert!(!definition.is_null(), "{definition}");
             assert_eq!(

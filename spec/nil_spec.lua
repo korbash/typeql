@@ -4,13 +4,25 @@ local symbolic=require('typeql.dimensions.core')
 local ns=tq.namespace('NilSemantics')
 tq.use(ns)
 local function row(name)
-  ns[name]=tq.dimension()
+  ns[name]=tq.dimension{key = tq.Integer}
   local Row=ns[name]
   local receiver=Row:with_namespace(tq.namespace('NilSemantics.'..name))
   receiver:declare('nil_amount',tq.Number|nil)
   return receiver
 end
 describe('Lua nil semantics',function()
+  it('keeps the null fact when a check is published and applied',function()
+    local A=tq.Empty|nil
+    ns.OnlyNull=A
+    local out=ns.OnlyNull:with_namespace(ns)
+    local p=A:is()
+    out.is_missing=p
+    for _,check in ipairs{p,out.is_missing,p:at(nil),out.is_missing:at(nil)} do
+      check:as_type(tq.True)
+    end
+    A:is_not():as_type(tq.False)
+    out.is_missing:defined():count():as_type(tq.Integer)
+  end)
   it('uses nil as the only public null spelling and as a nullable type operand',function()
     expect.raises_exact('tq.null is not part of the API',function() local absent=tq.null end)
     expect.raises_exact('tq.Null is not part of the API',function() local absent=tq.Null end)
@@ -19,7 +31,7 @@ describe('Lua nil semantics',function()
     expect.truthy(symbolic.sets.is(nullable))
   end)
   it('preserves first middle and trailing nil operands and distinguishes omitted arguments',function()
-    ns.NilRow=tq.dimension()
+    ns.NilRow=tq.dimension{key = tq.Integer}
     local Row=ns.NilRow
     expect.raises_exact('source metric requires a declared result dimension',function() return Row:with_namespace(ns):declare('omitted') end)
     Row:with_namespace(ns):declare('nil_amount',tq.Number|nil)

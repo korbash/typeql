@@ -26,10 +26,9 @@ const IDS: &str = include_str!("../../../tests/fixtures/data_cost/id.lua");
 const DATA: &str = include_str!("../../../tests/fixtures/data_cost/clean.json");
 const EXTRA: &str = r#"
 local n=tq.use("unrelated")
-n.Tag=tq.dimension()
-n.Tag:with_namespace(n):declare("id",tq.Integer,{inverse=true})
+n.Tag=tq.dimension{key=tq.Integer}
 local t=n.Tag:materialized_as{database="dwh",table="TAGS"}
-t.ID=t.id
+t.ID=t.id.key[1]
 n.TAGS=t
 "#;
 
@@ -348,7 +347,7 @@ fn verify(
     let mut rows = stmt
         .query_map([], |r| {
             Ok((
-                r.get::<_, i64>("id")?,
+                r.get::<_, i64>("identifier")?,
                 r.get::<_, Option<String>>("country")?,
             ))
         })
@@ -468,7 +467,7 @@ fn the_receipt_counter_changes_the_winner_and_revalidates_both_alternatives() {
     let mut stmt = db.prepare(&sql(&ids)).unwrap();
     assert_eq!(stmt.column_count(), 1);
     let mut rows = stmt
-        .query_map([], |r| r.get::<_, i64>("id"))
+        .query_map([], |r| r.get::<_, i64>("identifier"))
         .unwrap()
         .collect::<Result<Vec<_>, _>>()
         .unwrap();
@@ -486,19 +485,19 @@ fn covering_read_survives_unknown_counts_and_freshness_rejects_a_lagging_copy() 
 local n=tq.namespace("lab")
 tq.use(n)
 tq.set_default_namespace(n)
-n.Gauge=tq.dimension()
+n.Gauge=tq.dimension{key=tq.Integer}
 local g=n.Gauge
-g:declare("id",tq.Integer,{inverse=true})
+g.identifier = g.id.key[1]
 g:declare("scale",tq.Integer | nil)
 local keys=g:materialized_as{database="dwh",table="A_KEYS"}
-keys.ID=g.id
+keys.ID=g.id.key[1]
 n.AKeys=keys
 local cache=g:materialized_as{database="dwh",table="B_CACHE",max_lag=tq.minutes(30)}
-cache.ID=g.id
+cache.ID=g.id.key[1]
 cache.SCALE=g.scale
 n.BCache=cache
 local live=g:materialized_as{database="dwh",table="C_LIVE",max_lag=tq.minutes(1)}
-live.ID=g.id
+live.ID=g.id.key[1]
 live.SCALE=g.scale
 n.CLive=live
 return g
@@ -533,7 +532,7 @@ return g
             .prepare(&sql(plan))
             .unwrap()
             .query_map([], |r| {
-                Ok((r.get::<_, i64>("id")?, r.get::<_, Option<i64>>("scale")?))
+                Ok((r.get::<_, i64>("identifier")?, r.get::<_, Option<i64>>("scale")?))
             })
             .unwrap()
             .collect::<Result<Vec<_>, _>>()
@@ -659,7 +658,7 @@ fn stage_plan(model: &Model, stored: bool) -> Box<CompiledProjection> {
     let mut rows = stmt
         .query_map([], |r| {
             Ok((
-                r.get::<_, i64>("id")?,
+                r.get::<_, i64>("identifier")?,
                 r.get::<_, Option<f64>>("a_sum")?,
                 r.get::<_, i64>("z_count")?,
                 if stored {

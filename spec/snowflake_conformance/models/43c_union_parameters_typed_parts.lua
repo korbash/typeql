@@ -4,10 +4,10 @@ tq.use(model)
 local tables = tq.namespace("tables")
 local text_key = tq.product{branch = tq.value(tq.String, "text"), native = tq.String}
 local number_key = tq.product{branch = tq.value(tq.String, "number"), native = tq.Integer}
-model.Row = tq.dimension()
+model.Row = tq.dimension{key = tq.String}
 local row = model.Row:with_namespace(model)
-row:declare("ref", text_key | number_key, {inverse = true})
-row:declare("label", tq.String)
+row:declare("ref", text_key | number_key)
+row.label = row.id.key[1]
 local text = tq.catalog{schema = model.Row:filter(row.ref:is(text_key)), rows = {
   {ID = "alpha", LABEL = "alpha"},
 }}

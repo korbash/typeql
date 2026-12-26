@@ -31,7 +31,7 @@ pub(super) fn model() -> String {
 const KNOWN: &str = r#"
 local known = identity.Deal:materialized_as{
     database="dwh", table="KNOWN_DEALS", refresh={mode="incremental"}}
-known.ID = identity.Deal.id
+known.ID = identity.Deal.id.key[1]
 known.N = H:count{by=H.key}
 dwh.KNOWN_DEALS = known
 "#;
@@ -204,7 +204,7 @@ fn the_next_delivery_can_reference_a_just_accepted_key() {
     c.raw
         .execute("INSERT INTO USERS_V1 VALUES(2, 14, 1, 'Buyer 14')", [])
         .unwrap();
-    producer::manifest(&c.raw, "USERS", 2, false, &[1]);
+    producer::manifest(&c.raw, "USERS", 2, false);
     let preview = c.preview("USER_HISTORY");
     assert_eq!(
         preview.request.discovery.unwrap().intervals[0].to.version,
@@ -315,7 +315,7 @@ fn repeated_pairs_leave_the_previous_cut_intact() {
         for witness in [
             "repeated history pair",
             "raw.DEALS",
-            "new_id=17",
+            "id=[17]",
             "new_revision=",
             "old_batch=",
             "old_version=",
@@ -375,7 +375,7 @@ fn successive_definition_changes_preserve_all_source_observations() {
 }
 
 #[test]
-fn an_id_projected_from_current_is_partial_on_previously_known_keys() {
+fn a_field_of_the_current_set_is_partial_on_previously_known_keys() {
     let source = model().replace(
         "shop.User = history.User:current()",
         r#"
@@ -383,16 +383,16 @@ local live = tq.namespace("live")
 shop:with_fields_in(live).User = history.User:current()
 local keys = identity.User:materialized_as{
     database="dwh", table="KNOWN_USERS", refresh={mode="incremental"}}
-keys.ID = identity.User.id
-keys.LIVE_ID = identity.User:with_namespace(live).id
+keys.ID = identity.User.id.key[1]
+keys.LIVE_NAME = identity.User:with_namespace(live).name
 dwh.KNOWN_USERS = keys
 "#,
     );
     let c = raw(&source);
-    let read = || rows(&c.dwh, "SELECT ID,LIVE_ID FROM KNOWN_USERS WHERE ID=7");
+    let read = || rows(&c.dwh, "SELECT ID,LIVE_NAME FROM KNOWN_USERS WHERE ID=7");
     c.run("USER_HISTORY", &[]);
     c.run("KNOWN_USERS", &[]);
-    assert_eq!(read(), [vec![Integer(7), Integer(7)]]);
+    assert_eq!(read(), [vec![Integer(7), Text("Buyer 7".into())]]);
     publish(&c, "USERS", 2, false, &[Deleted(7, 2)]);
     c.run("USER_HISTORY", &[]);
     c.run("KNOWN_USERS", &[]);
@@ -400,8 +400,8 @@ dwh.KNOWN_USERS = keys
     c.raw
         .execute("INSERT INTO USERS_V1 VALUES(3,7,3,'Back')", [])
         .unwrap();
-    producer::manifest(&c.raw, "USERS", 3, false, &[1]);
+    producer::manifest(&c.raw, "USERS", 3, false);
     c.run("USER_HISTORY", &[]);
     c.run("KNOWN_USERS", &[]);
-    assert_eq!(read(), [vec![Integer(7), Integer(7)]]);
+    assert_eq!(read(), [vec![Integer(7), Text("Back".into())]]);
 }

@@ -9,10 +9,10 @@ local W2 = tq.use("probe_w2").build(s, dwh)
 local T, t = W2.T, W2.t
 local O = tq.file_namespace("output")
 
-s.F = Deal:filter(deal.amt:lag{order_by = deal.id}:gt(25))
+s.F = Deal:filter(deal.amt:lag{order_by = deal.id.key[1]}:gt(25))
 local fv = s.F:with_namespace(s)
 local out = tq.Unit:with_namespace(O)
 out.c = s.F:count()
 out.s = fv.amt:sum()
-out.l = fv.amt:lag{order_by = fv.id}:sum()
+out.l = fv.amt:lag{order_by = fv.id.key[1]}:sum()
 return out

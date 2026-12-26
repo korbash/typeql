@@ -40,7 +40,7 @@ n[5] = (p.y + p.y)
 n[6] = p.y:eq(p.x)
 n[7] = (n[5] + p.y)
 n[8] = q:coalesce(q2, D0)
-n[9] = n[7]:lag{partition_by = p.g, order_by = p.id}
+n[9] = n[7]:lag{partition_by = p.g, order_by = p.id.key[1]}
 n[10] = n[3]:or_(n[3])
 n[11] = q:coalesce(q2, D0)
 n[12] = P:case{{n[1], q}, {n[2], q}}

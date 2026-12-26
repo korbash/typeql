@@ -13,9 +13,9 @@ s.V = Deal:filter(deal.isu)
 local vv = s.V:with_namespace(s)
 s.W = s.V:filter(vv.amt:gt(15))
 local ww = s.W:with_namespace(s)
-local u = user.id:inverse(ww.aid:lag{order_by = ww.id})
+local u = user.id.key[1]:inverse(ww.aid:lag{order_by = ww.id.key[1]})
 local out = s.W:with_namespace(O)
-out.id = ww.id
+out.identifier = ww.id.key[1]
 out.n = u:with_namespace(s).name
 out.c = s.W:count{by = u}:at(u)
 return out

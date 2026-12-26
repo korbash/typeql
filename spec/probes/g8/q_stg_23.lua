@@ -45,7 +45,7 @@ n[10] = p.y:gt(1)
 n[11] = n[1]:to_month()
 n[12] = n[6]:eq(p.b)
 n[13] = (p.x - p.x)
-n[14] = p.y:lag{order_by = p.id}
+n[14] = p.y:lag{order_by = p.id.key[1]}
 n[15] = n[4]:and_(n[5])
 n[16] = n[15]:choose(p.b, n[6])
 n[17] = n[16]:coalesce(n[15])

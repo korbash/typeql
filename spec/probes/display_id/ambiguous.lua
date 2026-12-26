@@ -7,6 +7,6 @@ local user = probes.users(fields, storage, "uid", "distinct")
 local visit, out = probes.report(fields, storage, output, "uid")
 local other = tq.namespace("other_ids")
 tq.use(other)
-fields.User:with_namespace(other).id = user.uid + 1000
+fields.User:with_namespace(other).identifier = user.uid + 1000
 out.ref = visit.user
 return out

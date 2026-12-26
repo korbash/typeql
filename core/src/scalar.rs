@@ -38,16 +38,98 @@ impl From<StorageKind> for LogicalScalar<'_> {
 /// Mixed physical kinds and identities requiring another storage
 /// implementation have no implicit document encoding.
 pub(crate) fn validate_document_layout(dtype: &Type) -> Result<()> {
-    let null = Type::builtin(BuiltinKind::Null);
-    let fields = dtype
-        .product_layout(&null)?
-        .ok_or("expected a fixed product layout")?;
-    for field in fields.iter() {
-        if ScalarKind::logical(&field.dtype)? == ScalarKind::Variant {
-            validate_document_layout(&field.dtype)?;
+    validate_document_keys(dtype, None)
+}
+
+/// Resolve the same logical paths used by readers and writers. A mapped key
+/// must neither shadow a sibling's default name nor rename an array index.
+pub(crate) fn validate_document_keys(
+    dtype: &Type,
+    format: Option<&crate::model::DocumentFormat>,
+) -> Result<()> {
+    use crate::model::{DocumentFormat, DocumentPath};
+    use std::collections::BTreeSet;
+
+    fn walk(dtype: &Type, path: &DocumentPath<'_>, remaining: &mut BTreeSet<&str>) -> Result<()> {
+        let fields = dtype
+            .product_layout(&Type::builtin(BuiltinKind::Null))?
+            .ok_or("expected a fixed product layout")?;
+        let mut siblings = BTreeSet::new();
+        for field in fields.iter() {
+            let (name, child) = path.child(&field.name);
+            if !child.path.is_empty() {
+                if remaining.remove(child.path.as_str())
+                    && field
+                        .name
+                        .as_bytes()
+                        .first()
+                        .is_some_and(u8::is_ascii_digit)
+                {
+                    return Err(format!("cannot rename array position {}", child.path).into());
+                }
+                if !siblings.insert(name) {
+                    return Err(
+                        format!("duplicate JSON object key {name} at {}", child.path).into(),
+                    );
+                }
+            }
+            if ScalarKind::logical(&field.dtype)? == ScalarKind::Variant {
+                walk(&field.dtype, &child, remaining)?;
+            }
         }
+        Ok(())
+    }
+
+    let mut remaining = match format {
+        Some(DocumentFormat::Mapped(_, names)) => {
+            if names.is_empty() || names.values().any(|key| !crate::semantics::identifier(key)) {
+                return Err("expected JSON keys to be physical identifiers".into());
+            }
+            names.keys().map(String::as_str).collect()
+        }
+        _ => BTreeSet::new(),
+    };
+    walk(dtype, &DocumentPath::new(format), &mut remaining)?;
+    if let Some(unknown) = remaining.first() {
+        return Err(format!("unknown JSON role path {unknown}").into());
     }
     Ok(())
+}
+
+/// Every logical path at which a document of this type can have a key.
+pub(crate) fn document_paths(
+    dtype: &Type,
+    path: &mut Vec<String>,
+    paths: &mut std::collections::BTreeSet<String>,
+) -> Result<()> {
+    let fields = dtype
+        .product_layout(&Type::builtin(BuiltinKind::Null))?
+        .ok_or("expected a fixed product layout")?;
+    for field in fields.iter() {
+        path.push(field.name.clone());
+        paths.insert(path.join("."));
+        if ScalarKind::logical(&field.dtype)? == ScalarKind::Variant {
+            document_paths(&field.dtype, path, paths)?;
+        }
+        path.pop();
+    }
+    Ok(())
+}
+
+/// Durations share the numeric SQL carrier, but their values are not
+/// members of Number. Remove refinements within the correct primitive.
+pub(crate) fn numeric_carrier(clean: &Type) -> Result<Type> {
+    for kind in [
+        BuiltinKind::Number,
+        BuiltinKind::Duration,
+        BuiltinKind::CalendarDuration,
+    ] {
+        let base = Type::builtin(kind);
+        if clean.subtype(&base)? {
+            return Ok(base);
+        }
+    }
+    Ok(Type::builtin(BuiltinKind::Number))
 }
 
 /// An incoming scalar, before the table's row predicate and refinements.
@@ -62,11 +144,13 @@ pub(crate) fn row_carrier(declared: &Type) -> Result<Option<Type>> {
     let base = match ScalarKind::logical(declared)? {
         ScalarKind::Text => Type::builtin(BuiltinKind::String),
         ScalarKind::Int => Type::refined(Type::builtin(BuiltinKind::Number), Predicate::Integer),
-        ScalarKind::Decimal | ScalarKind::Double => Type::builtin(BuiltinKind::Number),
+        ScalarKind::Decimal | ScalarKind::Double => numeric_carrier(&clean)?,
         ScalarKind::Bool => Type::builtin(BuiltinKind::Bool),
         ScalarKind::Variant => return Ok(None),
         _ => match clean.finite_literals() {
-            Some(parts) => parts.into_iter().try_fold(Type::empty(), |set, (ty, _)| set.union(&ty))?,
+            Some(parts) => parts
+                .into_iter()
+                .try_fold(Type::empty(), |set, (ty, _)| set.union(&ty))?,
             None => clean,
         },
     };

@@ -10,8 +10,6 @@
 //! (`values::cell`): the rows carry the part and the stage, and the result
 //! never depends on the select being built, so each node of the formula DAG
 //! is translated once per rows.
-#[cfg(test)]
-mod alternatives;
 mod apply;
 mod calls;
 mod conditions;
@@ -22,7 +20,9 @@ pub(super) use data_tests::{compile_test, row_scalars, Untrusted, Wrap};
 mod display;
 mod guard;
 mod history;
+mod image_key;
 mod lookups;
+mod operands;
 mod parts;
 mod pipeline;
 mod reads;
@@ -42,7 +42,6 @@ mod values;
 
 use super::relation::{From, Query, Select};
 use super::{scalar::PhysicalType, CompiledQuery, ResultColumn, ResultColumnType, Sql};
-use crate::dimension_display::DisplayFormulas;
 use crate::interrupt::Phase;
 use crate::lua_boundary::DeclarationLocation;
 use crate::semantic_plan::values::Completed;
@@ -109,6 +108,18 @@ pub(super) fn defect<T>(what: impl Into<String>) -> Result<T> {
 }
 
 impl Failure {
+    /// What a failed recovery pass could not serve and where, for comparing
+    /// the passes of a search (`QueryRecoveries::retry`).
+    fn place(&self) -> Option<String> {
+        match self {
+            Self::Unsupported(form, location) => Some(format!("unsupported {form} {location:?}")),
+            Self::NoStorage { message, population, definition } => {
+                Some(format!("no storage {message} {population} {definition:?}"))
+            }
+            _ => None,
+        }
+    }
+
     fn into_error(self) -> crate::CoreError {
         match self {
             Self::Unsupported(form, location) => {
@@ -160,14 +171,11 @@ pub(crate) fn compile(
     max_lag: Option<u64>,
     options: Option<Planning<'_>>,
     view: View<'_>,
-    formulas: std::result::Result<DisplayFormulas, crate::CoreError>,
     temporary: LocalCells,
 ) -> std::result::Result<CompiledQuery, crate::CoreError> {
     let _planning = Phase::Planning.enter();
-    // A display error follows ordinary M1–M3 diagnostic ordering. The
-    // experimental search deadline must not mask that diagnosis.
     let statistics = match options {
-        Some(Planning::Cost(options)) if formulas.is_ok() => Some(crate::statistics::QueryStatistics::new(options)),
+        Some(Planning::Cost(options)) => Some(crate::statistics::QueryStatistics::new(options)),
         _ => None,
     };
     let mut query = QueryContext::projection(store, max_lag, statistics.as_ref());
@@ -175,31 +183,24 @@ pub(crate) fn compile(
         query.dialect = pin.profile;
         query.release = Some(pin);
     }
-    reuse::compile(query, plans, &view, formulas, temporary).map_err(Failure::into_error)
+    reuse::compile(query, plans, &view, temporary).map_err(Failure::into_error)
 }
 
 fn compile_view(
     request: QueryContext<'_>,
     view: &View<'_>,
-    formulas: std::result::Result<DisplayFormulas, crate::CoreError>,
     temporary: &mut LocalCells,
 ) -> Result<reuse::Plan> {
-    let (formulas, display_error) = match formulas {
-        Ok(formulas) => (formulas, None),
-        Err(error) => (DisplayFormulas::default(), Some(error)),
-    };
     let mode = request.mode;
     if request.statistics.is_some() && mode.forced.is_none() && !mode.every {
         return search::plan(request, |attempt| {
-            compile_attempt(attempt, view, &formulas, None, temporary, mode)
+            compile_attempt(attempt, view, temporary, mode)
         });
     }
     QueryRecoveries::plan(request, |attempt, mode| {
         compile_attempt(
             attempt,
             view,
-            &formulas,
-            display_error.clone(),
             temporary,
             mode,
         )
@@ -209,8 +210,6 @@ fn compile_view(
 fn compile_attempt(
     attempt: &Attempt<'_>,
     view: &View<'_>,
-    formulas: &DisplayFormulas,
-    display_error: Option<crate::CoreError>,
     projection: &LocalCells,
     mode: materializations::Mode,
 ) -> Result<reuse::Plan> {
@@ -218,18 +217,15 @@ fn compile_attempt(
         attempt,
         view.root,
         view.columns,
-        formulas,
         projection,
         mode,
         |temporary, reader_conditions, decisions| {
             plan(
                 attempt,
                 temporary,
-                formulas,
                 reader_conditions,
                 decisions,
                 view,
-                display_error.clone(),
             )
         },
     )
@@ -241,7 +237,6 @@ fn with_decisions<T>(
     attempt: &Attempt<'_>,
     root: &CellId,
     columns: &[(String, Option<CellId>)],
-    formulas: &DisplayFormulas,
     projection: &LocalCells,
     mode: materializations::Mode,
     mut build: impl FnMut(
@@ -259,28 +254,12 @@ fn with_decisions<T>(
         let temporary = &mut projection.clone();
         let demand_phase = Phase::Demand.enter();
         let mut evaluator = crate::semantic_plan::evaluation::Evaluator::new(&attempt.store().sdk_types())?;
-        // The restricted source may have its own recovery. Removing that
-        // filter changes which record must supply the stage's operands.
-        // An unsupported optional proof can fall back to the full input. Keep
-        // resource, cancellation and engine failures visible to the request.
-        let (reader_conditions, demand) = match conditions::collect(
-            attempt,
-            temporary,
-            &mut evaluator,
-            root,
-            columns,
-            formulas,
-            whole,
-            late,
-        ) {
-            Ok(collected) => collected,
-            Err(crate::CoreError::Invalid(_) | crate::CoreError::Semantic(_)) => {
-                attempt.misses(1);
-                crate::interrupt::count_work(crate::interrupt::WorkKind::MaterializationMisses);
-                Default::default()
-            }
-            Err(error) => return Err(error.into()),
-        };
+        // A failure of the demand pass is a failure of the request: planning
+        // on without the collected conditions and demand would silently
+        // build another query. What the pass cannot prove is its result
+        // (a whole stage, an unattributed read), never an error.
+        let (reader_conditions, demand) =
+            conditions::collect(attempt, temporary, &mut evaluator, root, columns, whole, late)?;
         drop(demand_phase);
         let choice_phase = Phase::Choice.enter();
         let decisions =
@@ -305,7 +284,6 @@ pub(crate) struct View<'a> {
 fn planner<'a>(
     attempt: &'a Attempt<'a>,
     temporary: &'a BTreeMap<CellId, Arc<crate::storage::GraphCell>>,
-    formulas: &'a DisplayFormulas,
     reader_conditions: &'a HashMap<scope::StageInput, conditions::Restricted>,
     decisions: &'a materializations::Decisions,
     diagnostic_path: Option<&str>,
@@ -314,7 +292,6 @@ fn planner<'a>(
     Ok(Planner {
         attempt,
         store,
-        display_formulas: formulas,
         diagnostic_path: diagnostic_path.unwrap_or("").to_owned(),
         untrusted: None,
         fetch: CellOverlay {
@@ -330,6 +307,7 @@ fn planner<'a>(
         reader_conditions,
         population_facts: HashMap::new(),
         population_sources: HashMap::new(),
+        derived_sets: Default::default(),
         restricted_inputs: 0,
         outer_conditions: Vec::new(),
         outer_facts: HashMap::new(),
@@ -340,6 +318,7 @@ fn planner<'a>(
         role_ids: HashMap::new(),
         stages: Vec::new(),
         stage_indices: HashMap::new(),
+        last_states: HashMap::new(),
         served_stages: HashMap::new(),
         pending_images: HashMap::new(),
         group_key_reads: HashMap::new(),
@@ -386,11 +365,9 @@ fn planner<'a>(
 fn plan(
     attempt: &Attempt<'_>,
     temporary: &BTreeMap<CellId, Arc<crate::storage::GraphCell>>,
-    formulas: &DisplayFormulas,
     reader_conditions: &HashMap<scope::StageInput, conditions::Restricted>,
     decisions: &materializations::Decisions,
     view: &View<'_>,
-    display_error: Option<crate::CoreError>,
 ) -> Result<reuse::Plan> {
     let _phase = Phase::Translation.enter();
     let View {
@@ -403,13 +380,12 @@ fn plan(
     let mut planner = planner(
         attempt,
         temporary,
-        formulas,
         reader_conditions,
         decisions,
         diagnostic_path,
     )?;
     let translated = planner
-        .display(root, columns, places, population_place, display_error)
+        .display(root, columns, places, population_place)
         .and_then(|(mut query, columns)| Ok((planner.finish(&mut query)?, query, columns)));
     // A missing demand can hide a viable branch even if translation fails.
     attempt.misses(planner.materialization_misses);
@@ -501,7 +477,6 @@ fn compile_metrics_for(
             columns.push((name, Some(id)));
         }
         let places = vec![None; columns.len()];
-        let formulas = DisplayFormulas::prepare(store, plans, root, &columns, None, &mut temporary);
         let view = View {
             root,
             columns: &columns,
@@ -509,14 +484,13 @@ fn compile_metrics_for(
             population_place: None,
             diagnostic_path: None,
         };
-        compile(store, plans, max_lag, options.map(Planning::Cost), view, formulas, temporary)
+        compile(store, plans, max_lag, options.map(Planning::Cost), view, temporary)
     })
 }
 
 pub(super) struct Planner<'a> {
     attempt: &'a Attempt<'a>,
     store: &'a Store,
-    display_formulas: &'a DisplayFormulas,
     diagnostic_path: String,
     untrusted: Option<&'a data_tests::Untrusted>,
     fetch: CellOverlay<'a>,
@@ -539,6 +513,8 @@ pub(super) struct Planner<'a> {
     /// columns; their CTEs are built when the query is finished.
     stages: Vec<stages::Stage>,
     stage_indices: HashMap<StageKey, usize>,
+    // The full latest-state stage is independent of every outer key probe.
+    last_states: HashMap<(CellId, CellId, CellId), (super::relation::RelationRef, layout::Value)>,
     /// The stage read from the tables of a record, by the population key of
     /// the record's set (an image, or `Unit`): one per record.
     served_stages: HashMap<String, usize>,
@@ -548,6 +524,7 @@ pub(super) struct Planner<'a> {
     /// of reads of restricted stages.
     population_facts: HashMap<String, Arc<crate::semantic_plan::evaluation::FilterAssumptions>>,
     population_sources: HashMap<String, rows::PremiseSource>,
+    derived_sets: rows::DerivedSets,
     /// Stage inputs built with a reader restriction (a probe metric).
     restricted_inputs: u64,
     /// While a filter predicate is planned on the rows of a population (by
@@ -602,7 +579,7 @@ pub(super) struct Planner<'a> {
     joined_reads: HashMap<RowsId, std::collections::BTreeSet<String>>,
     /// The rows of a lookup population keep a relation per part. Each
     /// relation supplies all the metrics read by that lookup path.
-    metric_populations: HashMap<(String, Option<CellId>), Vec<usize>>,
+    metric_populations: HashMap<String, Vec<usize>>,
     metric_parts: Vec<apply::MetricPart>,
     /// The translation of each cell on each rows.
     values: HashMap<TranslationKey, Value>,
@@ -901,7 +878,6 @@ impl Planner<'_> {
         columns: &[(String, Option<CellId>)],
         places: &[Option<DeclarationLocation>],
         population_place: Option<&DisplayedPopulation>,
-        display_error: Option<crate::CoreError>,
     ) -> Result<(Query, Vec<ResultColumn>)> {
         // Population failures describe the displayed set before any column
         // is read. A column's location would misattribute their cause.
@@ -937,9 +913,6 @@ impl Planner<'_> {
                     }
                     (failure, _) => failure,
                 })?;
-        if let Some(error) = display_error {
-            return Err(error.into());
-        }
         // The request lists the parameters of the columns before those of
         // the population.
         let population_parameters = std::mem::take(&mut self.parameters);
@@ -957,6 +930,7 @@ impl Planner<'_> {
                 // where it is declared.
                 let shown = self
                     .shown(root, column, &scope)
+                    .and_then(|value| self.require_key(&value).map(|()| value))
                     .map_err(|failure| match failure {
                         Failure::Unsupported(ref form, _) | Failure::Defect(ref form, _) => {
                             let form = match &context {
@@ -1061,25 +1035,26 @@ impl Planner<'_> {
                 .any(|(projection, _)| projection[index].nullable());
             carriers.push((physical, nullable));
         }
-        let mut result_columns = columns
-            .iter()
-            .zip(&carriers)
-            .map(|((name, _), &(physical, nullable))| ResultColumn {
+        // The declared nullability of a result column is a fact about its
+        // logical type alone: physical storage does not change types. What
+        // the SQL of a part proves about its own expression stays with that
+        // expression (`carriers`) and never becomes a declaration.
+        let null = crate::semantic_plan::Type::builtin(
+            crate::semantic_plan::identity::BuiltinKind::Null,
+        );
+        let mut result_columns = Vec::new();
+        for ((name, column), &(physical, _)) in columns.iter().zip(&carriers) {
+            let cell = self.fetch.cell(column.as_ref().unwrap_or(root))?;
+            let declared = match (&cell.result.r#type, column) {
+                (crate::semantic_plan::values::StaticType::Set(dtype), None) => dtype,
+                _ => value_type(&cell.result)?,
+            };
+            result_columns.push(ResultColumn {
                 name: name.clone(),
-                kind: match physical {
-                    PhysicalType::Bool => ResultColumnType::Bool,
-                    PhysicalType::Int => ResultColumnType::Integer,
-                    PhysicalType::Decimal => ResultColumnType::Number,
-                    PhysicalType::Double => ResultColumnType::Double,
-                    PhysicalType::Text => ResultColumnType::String,
-                    PhysicalType::Date => ResultColumnType::Day,
-                    PhysicalType::Timestamp => ResultColumnType::DateTime,
-                    PhysicalType::Time => ResultColumnType::Time,
-                    PhysicalType::Variant => ResultColumnType::Variant,
-                },
-                nullable,
-            })
-            .collect::<Vec<_>>();
+                kind: physical.into(),
+                nullable: !declared.disjoint(&null)?,
+            });
+        }
         if result_columns.is_empty() {
             result_columns.push(ResultColumn {
                 name: "__row".into(),
@@ -1127,7 +1102,7 @@ impl Planner<'_> {
         match selects.len() {
             1 => Ok((selects.pop().expect("one select"), result_columns)),
             _ => {
-                let rows = self.cte(&Query::union(selects, true), "rows")?;
+                let rows = self.cte(&Query::union(selects), "rows")?;
                 if let super::relation::RelationRef::Cte(name) = &rows {
                     self.display_parts = Some(name.clone());
                 }
@@ -1200,7 +1175,7 @@ impl Planner<'_> {
                     }
                 }
                 let shown = self.metric_as(formula, value, rows, &dtype)?;
-                self.displayed(shown, declared, rows)
+                self.displayed(shown, declared)
             }
         }?;
         // A projection may be moved below WHERE by later relational work.
@@ -1385,6 +1360,18 @@ impl Planner<'_> {
             }
         }
         let reachable = reads.into_inner();
+        let live = stages.iter().filter(|(name, _)| reachable.contains(name)).map(|(_, query)| query);
+        for query in live.chain([&*root]) {
+            let mut checked = Ok(());
+            query.visit_selects(&mut |select| {
+                for value in select.expressions() {
+                    if checked.is_ok() {
+                        checked = self.require_key(value);
+                    }
+                }
+            });
+            checked?;
+        }
         if let Some(selected) = catalogs {
             self.reads.collect_catalogs(&reachable, selected);
         }

@@ -8,8 +8,8 @@ local G, g = W.G, W.g
 local O = tq.file_namespace("output")
 local Cal, cal = W.Cal, W.cal
 local out = G:with_namespace(O)
-out.id = g.id
+out.identifier = g.id.key[1]
 local key = G:case{{g.ok, g.ds:to_date()}}
-out.n = cal.id:inverse(key):with_namespace(s).name
-out.t = tq.tuple(cal.id:inverse(key):with_namespace(s).name, g.id)
+out.n = cal.id.key[1]:inverse(key):with_namespace(s).name
+out.t = tq.tuple(cal.id.key[1]:inverse(key):with_namespace(s).name, g.id.key[1])
 return out

@@ -6,7 +6,7 @@ use crate::{
     semantic_plan::{source, subject, values::Value, Expr},
     storage::CellId,
 };
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
 impl Planner<'_> {
     /// Follow the resolved population as well as each stored expression:
@@ -71,8 +71,7 @@ impl Planner<'_> {
             return Ok(true);
         }
         let mut terms = Vec::new();
-        let mut state_keys = BTreeSet::new();
-        let mut revisions = BTreeSet::new();
+        let mut state_order = BTreeMap::new();
         for expression in partition.iter().chain(order) {
             let Expr::Input(id) = expression else {
                 continue;
@@ -88,29 +87,26 @@ impl Planner<'_> {
             if self.store.invertibility(id)?.is_some() {
                 return Ok(true);
             }
-            // H.key carries the entire ID even when it has multiple roles.
-            // Both structural projections must apply on this population.
-            // Neither a revision by itself nor a related fact's key can
-            // establish an order among states of different facts.
+            // Require every component and the revision on the same population.
+            // A whole H.key or H.id supplies all its ID roles at once.
             if let Some((owner, path)) = crate::history::projection(*id, &mut fetch)? {
                 if matches!(owner.kind, crate::history::Kind::History)
                     && input.filters_from(&source::for_cell(&owner.cell, &mut fetch)?)?
                 {
-                    match path.as_slice() {
-                        [field] if field == "key" || field == "id" => {
-                            state_keys.insert(owner.family);
-                        }
-                        [field] if field == "revision" => {
-                            revisions.insert(owner.family);
-                        }
-                        _ => {}
+                    let missing = state_order
+                        .entry(owner.family.clone())
+                        .or_insert(crate::storage::bindings::history::key_paths(&owner)?);
+                    if path == ["key"] || path == ["id"] {
+                        missing.retain(|p| p[0] != "id");
+                    } else {
+                        missing.retain(|p| *p != path);
+                    }
+                    if missing.is_empty() {
+                        return Ok(true);
                     }
                 }
             }
             terms.push(subject::term(id, &mut fetch)?);
-        }
-        if !state_keys.is_disjoint(&revisions) {
-            return Ok(true);
         }
 
         // A declared composite key can distinguish rows even if no single

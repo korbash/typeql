@@ -10,7 +10,7 @@ local Bot, bot = base("Bot", tq.Integer, {kind_name = tq.String}, {
   {ID = 42, KIND_NAME = "b42"}, {ID = 9007199254740992, KIND_NAME = "bbig"}})
 O:with_fields_in(O).Actors = tq.one_of{User, Bot}
 local out = O.Actors:with_namespace(O)
-out.aid = out:case{{out:is(User), user.id}, {out:is(Bot), bot.id}}
+out.aid = out:case{{out:is(User), user.id.key[1]}, {out:is(Bot), bot.id.key[1]}}
 out.email = user.email
 out.kind = bot.kind_name
 out.is_bot = out:is(Bot)

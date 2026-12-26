@@ -6,7 +6,7 @@ local C = base("C", tq.Integer, {}, {{ID = 100}, {ID = 200}})
 ns.Product = ((A * B) | (A * C)) * C
 local P = ns.Product
 local out = P:with_namespace(tq.file_namespace("output"))
-out.first = P[1].id
+out.first = P[1].id.key[1]
 out.from_b = P[2]:is(B)
-out.third = P[3].id
+out.third = P[3].id.key[1]
 return out

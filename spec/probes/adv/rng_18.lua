@@ -33,7 +33,7 @@ local m = tq.value(tq.Day, "2026-01-02")
 local t, u = {}, {}
 for i = 1, n do t[i] = r["d" .. i]:to_date():eq(m); u[i] = r["e" .. i]:to_date():eq(m) end
 local out = R:with_namespace(tq.file_namespace("output"))
-out.id = r.id
+out.identifier = r.id.key[1]
 local function T(i) return t[(i - 1) % n + 1] end
 local function U(i) return u[(i - 1) % n + 1] end
 local function chain(i, A)

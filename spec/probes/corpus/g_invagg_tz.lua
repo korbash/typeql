@@ -8,7 +8,7 @@ local G, g = W.G, W.g
 local O = tq.file_namespace("output")
 local Cal, cal = W.Cal, W.cal
 local key = G:case{{g.ok, g.at:to_timezone(g.zone):to_day()}}
-local ref = cal.id:inverse(key)
+local ref = cal.id.key[1]:inverse(key)
 local out = tq.Unit:with_namespace(O)
 out.c = G:count{by = ref}:count()
 out.f = ref:count()

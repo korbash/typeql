@@ -5,10 +5,10 @@ tq.use(fields)
 tq.set_default_namespace(fields)
 local base = tq.use("probe_support").build(fields, storage)
 local rows, row = base("rows", tq.Integer, {live = tq.Bool}, {{ID = 1, LIVE = true}, {ID = 2, LIVE = false}})
-local value = row.id:gt(0)
+local value = row.id.key[1]:gt(0)
 for _ = 1, 32 do value = value:and_(value) end
 local out = rows:with_namespace(tq.file_namespace("output"))
-out.id = row.id
+out.identifier = row.id.key[1]
 local subset = rows:filter(value)
 out.selected = rows:is(subset)
 return out

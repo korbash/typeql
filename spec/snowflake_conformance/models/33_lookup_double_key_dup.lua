@@ -12,8 +12,8 @@ local A, a = base("A", tq.Integer, {p = tq.String}, {
   {ID = 1, P = "9007199254740992"},
   {ID = 2, P = "9007199254740993"},
 })
-local ref = dt.id:inverse(a.p:to_number())
+local ref = dt.id.key[1]:inverse(a.p:to_number())
 local out = A:with_namespace(O)
-out.id = a.id
+out.identifier = a.id.key[1]
 out.label = ref.label
 return out

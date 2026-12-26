@@ -8,7 +8,7 @@ local User, user, Bot, bot, Svc, svc, Deal, deal, ref = W.User, W.user, W.Bot, W
 local O = tq.file_namespace("output")
 local v = deal.isu:choose(deal.aid, deal.amt / 2)
 local out = Deal:with_namespace(O)
-out.id = deal.id
-out.u = user.id:inverse(v)
-out.n = user.id:inverse(v).name
+out.identifier = deal.id.key[1]
+out.u = user.id.key[1]:inverse(v)
+out.n = user.id.key[1]:inverse(v).name
 return out

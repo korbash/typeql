@@ -22,6 +22,7 @@ impl Planner<'_> {
             let mut seen = HashSet::new();
             for member in inputs {
                 crate::interrupt::planning_charge(1)?;
+                self.remember_derived(member)?;
                 // The enclosing recipe already checked all input edges.
                 let cell = match member {
                     Source::Input(id) => Some(self.fetch().cell(id)?),
@@ -429,57 +430,10 @@ impl Planner<'_> {
     }
 }
 
-/// Independently declared roots are disjoint by definition. Send only
-/// shared roots and unknown carriers to the ordinary set solver. One
-/// unknown carrier should add a single scan, not all pairs of known roots.
-fn compare_candidates<'a>(
-    domains: impl Iterator<Item = &'a Type>,
-    mut compare: impl FnMut(usize, usize) -> Result<bool>,
-) -> Result<bool> {
-    let mut by_root = HashMap::<_, Vec<usize>>::new();
-    let mut unknown = Vec::new();
-    let mut considered = Vec::new();
-    for (i, domain) in domains.enumerate() {
-        let mut visit = |j| {
-            crate::interrupt::planning_charge(1)?;
-            compare(i, j)
-        };
-        match domain.nominal_roots() {
-            Some(roots) => {
-                for root in roots {
-                    let candidates = by_root.entry(root).or_default();
-                    for &j in candidates.iter() {
-                        if considered[j] != i && !visit(j)? {
-                            return Ok(false);
-                        }
-                        considered[j] = i;
-                    }
-                    candidates.push(i);
-                }
-                for &j in &unknown {
-                    if !visit(j)? {
-                        return Ok(false);
-                    }
-                }
-            }
-            None => {
-                for j in 0..i {
-                    if !visit(j)? {
-                        return Ok(false);
-                    }
-                }
-                unknown.push(i);
-            }
-        }
-        considered.push(i);
-    }
-    Ok(true)
-}
-
 fn disjoint(members: &[Member]) -> Result<bool> {
-    compare_candidates(members.iter().map(|member| &member.domain), |i, j| {
-        Ok(members[i].domain.disjoint(&members[j].domain)?)
-    })
+    Ok(Type::compare_candidates(members.iter().map(|member| &member.domain), |i, j| {
+        members[i].domain.disjoint(&members[j].domain)
+    })?)
 }
 
 struct Coverage {
@@ -492,7 +446,7 @@ impl Coverage {
     /// incomparable/disjoint bases, moving containing bases before subsets.
     fn compare(domains: &[Type]) -> Result<Option<Self>> {
         let mut subset = HashSet::new();
-        if !compare_candidates(domains.iter(), |i, j| {
+        if !Type::compare_candidates(domains.iter(), |i, j| {
             let (own, other) = (&domains[i], &domains[j]);
             if own.disjoint(other)? {
                 return Ok(true);
@@ -842,7 +796,6 @@ mod tests {
             )?);
         }
         let temporary = Default::default();
-        let formulas = Default::default();
         let conditions = HashMap::from([(
             StageInput::Group("unrelated aggregate".into()),
             Restricted {
@@ -855,7 +808,6 @@ mod tests {
         let mut planner = crate::sql::planner::planner(
             &context,
             &temporary,
-            &formulas,
             &conditions,
             &decisions,
             None,

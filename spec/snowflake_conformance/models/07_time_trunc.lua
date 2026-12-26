@@ -11,7 +11,7 @@ local A, a = base("A", tq.Integer, {ts = tq.String, b = tq.Bool}, {
 })
 local t = a.ts:to_datetime()
 local out = A:with_namespace(O)
-out.id = a.id
+out.identifier = a.id.key[1]
 out.t = t
 out.day = t:to_day()
 out.month = t:to_month()

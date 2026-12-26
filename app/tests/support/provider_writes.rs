@@ -16,7 +16,6 @@ pub(super) fn counters(
         ("new_cells", cells),
         ("writes", writes),
         ("deleted_cells", deleted),
-        ("factory_calls", 0),
         ("constructor_calls", 0),
     ] {
         assert_eq!(attempt[field], expected, "{field}: {attempt}");

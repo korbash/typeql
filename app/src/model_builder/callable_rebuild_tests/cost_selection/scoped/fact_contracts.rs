@@ -7,15 +7,14 @@ local n = tq.namespace("shop")
 local w = tq.namespace("dwh")
 tq.use(n)
 tq.set_default_namespace(n)
-n.Deal = tq.dimension()
+n.Deal = tq.dimension{key=tq.Number}
 local Deal = n.Deal
-Deal:declare("id", tq.Number, {inverse = true})
 Deal:declare("tier", tq.Number | nil)
 local eligible = Deal.tier:gte(2)
 Deal:declare("discount", tq.Number, {when = eligible})
 Deal:declare("gift", tq.String | nil, {when = eligible})
 local d = Deal:materialized_as{database = "dwh", table = "DEALS"}
-d.ID = Deal.id
+d.ID = Deal.id.key[1]
 d.TIER = Deal.tier
 d.CACHED = eligible
 d.DISCOUNT = Deal.discount
@@ -50,13 +49,12 @@ fn checking_a_product_never_parses_a_variant_string_as_a_second_document() {
     let source = r#"
 local n=tq.namespace("instrument")
 local w=tq.namespace("dwh")
-local R=tq.dimension()
+local R=tq.dimension{key=tq.Integer}
 n.Record=R
 local E=n.Record:with_namespace(n)
-E:declare("id",tq.Integer,{inverse=true})
 E:declare("doc",tq.product{units=tq.String(tq.Integer)})
 local t=n.Record:materialized_as{database="dwh",table="MEASUREMENTS",key={"K"}}
-t.K=E.id
+t.K=E.id.key[1]
 t.DOC=E.doc
 w.Measurements=t
 "#;
@@ -98,15 +96,14 @@ local n=tq.namespace("instrument")
 local w=tq.namespace("dwh")
 tq.use(n)
 tq.set_default_namespace(n)
-n.Reading=tq.dimension()
+n.Reading=tq.dimension{key=tq.Integer}
 local R=n.Reading
-R:declare("id",tq.Integer,{inverse=true})
 R:declare("detail",tq.product{
     code=tq.Integer,
     info=tq.product{units=tq.String(tq.Integer), rate=tq.String(tq.Number)|nil}
 })
 local t=R:materialized_as{database="dwh",table="MEASUREMENTS",json={DOC="text"}}
-t.ID=R.id
+t.ID=R.id.key[1]
 t.DOC=R.detail
 t:with_inverse(function(r) return r:filter(r.DOC.code:eq(1)) end)
 w.Measurements=t
@@ -259,16 +256,15 @@ fn conditional_reference_checks_presence_even_for_valid_foreign_keys() {
         .replace(
             "local d = Deal:materialized_as",
             r#"
-n.User = tq.dimension()
+n.User = tq.dimension{key=tq.Number}
 local User = n.User
-User:declare("id", tq.Number, {inverse = true})
 local u = User:materialized_as{database = "dwh", table = "USERS"}
-u.ID = User.id
+u.ID = User.id.key[1]
 w.USERS = u
 Deal:declare("buyer", User, {when = eligible})
 local d = Deal:materialized_as"#,
         )
-        .replace("w.DEALS = d", "d.BUYER_ID = Deal.buyer.id\nw.DEALS = d");
+        .replace("w.DEALS = d", "d.BUYER_ID = Deal.buyer.id.key[1]\nw.DEALS = d");
     let (_project, model) = table_model(&source);
     let db = deals();
     db.execute_batch(
@@ -294,7 +290,7 @@ fn an_alternative_publication_cannot_hide_a_violation() {
     let source = format!(
         r#"{DEALS}
 local a = Deal:materialized_as{{database = "dwh", table = "ALTERNATE"}}
-a.ID = Deal.id
+a.ID = Deal.id.key[1]
 a.TIER = Deal.tier
 a.DISCOUNT = Deal.discount
 a.GIFT = Deal.gift
@@ -340,16 +336,15 @@ local n = tq.namespace("shop")
 local w = tq.namespace("dwh")
 tq.use(n)
 tq.set_default_namespace(n)
-n.Deal = tq.dimension()
+n.Deal = tq.dimension{key=tq.Number}
 local D = n.Deal
-D:declare("id", tq.Number, {inverse = true})
 D:declare("flag", tq.Bool | nil)
 D:declare("fee", tq.Number, {when = D.flag:is(nil)})
 local all = D:materialized_as{database = "dwh", table = "DEALS"}
-all.ID = D.id
+all.ID = D.id.key[1]
 w.DEALS = all
 local extra = D:materialized_as{database = "dwh", table = "FEES", optional = true}
-extra.ID = D.id
+extra.ID = D.id.key[1]
 extra.FLAG = D.flag
 extra.FEE = D.fee
 w.FEES = extra
@@ -452,12 +447,12 @@ fn an_alias_of_the_optional_table_cannot_certify_missing_facts() {
 #[test]
 fn partially_applicable_when_must_not_disappear_from_the_manifest() {
     let source = DEALS.replace(
-        "d.ID = Deal.id",
+        "d.ID = Deal.id.key[1]",
         r#"
 n.Child = tq.dimension(Deal)
 local Child = n.Child
 Child:declare("fee", tq.Number, {when = Deal.tier:gte(2)})
-d.ID = Deal.id
+d.ID = Deal.id.key[1]
 d.FEE = Deal.fee"#,
     );
     let (_project, model) = table_model(&source);

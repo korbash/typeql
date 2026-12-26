@@ -1,16 +1,15 @@
 //! Explicit live test on a dedicated, pre-provisioned S6 database. Only the
 //! server's isolated role is used here. The owner provisions the registries,
-//! grants and guard, then the restricted loader stages one user in USERS_11.
+//! grants and guard, then the restricted loader stages one user in SOURCE.USERS.
 //! No private models, credentials or administrator commands in this fixture.
 //!
 //! Follow docs/typeql-server-snowflake.md with CONTROL as the service schema,
 //! SOURCE.BATCHES as registry, and the OUTPUT tables for MODEL below. Use a
 //! TQ_S6_<12 to 32 hex digits> database and its <database>_SERVER role with
-//! policy "synthetic". Register SOURCE.USERS with generation fingerprint(address).
-//! Format 10 is Deleted on USERS_10. Format 11 adds NAME VARCHAR NOT NULL to
-//! USERS_11. Use NUMBER(38,0) for all three required input columns. The sole
-//! draft is a single version 1 row for batch 1. Neither part starts published.
-//! The live test retains the manifest and receipt so a rerun exercises recovery.
+//! policy "synthetic". Guard SOURCE.USERS with generation fingerprint(address).
+//! The input has the columns of docs/history-input.md with a NUMBER(38,0) id.
+//! The sole draft is a single version 1 row {"name": ...} for batch 1.
+//! The live test retains the header and receipt so a rerun exercises recovery.
 use super::*;
 use crate::{
     model_builder::tests::Fixture,
@@ -33,11 +32,11 @@ local users = U:materialized_as {
     database = "OUTPUT", table = "USER_HISTORY",
     changes = {input = {database = "SOURCE", table = "USERS"}},
 }
-users.id = U.id
+users.id = U.key.id.key[1]
 users.revision = U.revision
 users.VERSION = U.version
 users.GENERATION = U.batch.generation
-users.BATCH_ID = U.batch.id
+users.BATCH_ID = U.batch.batch_id
 users.NAME = U.name
 dwh.USER_HISTORY = users
 "#;
@@ -137,26 +136,16 @@ fn live_snowflake_guarded_snapshot() {
         )
         .unwrap();
     }
-    let batch = HistoryBatch {
+    let delivery = PublishRequest {
+        source: source.clone(),
+        generation: input.generation.clone(),
         batch_id: 1,
-
         breaking: false,
-        published_at: 0,
-        published_at_nanos: 0,
-        parts: [0, 1]
-            .map(|version| HistoryPart {
-                version,
-                schema_version: 10 + version,
-                rows: version,
-                content_hash: String::new(),
-            })
-            .to_vec(),
+        rows: 1,
     };
     let request = Request {
         project,
-        source: &source,
-        generation: &input.generation,
-        batch: &batch,
+        delivery: &delivery,
     };
     let receipt = publish(&scope, &request, |_, p, _| {
         assert_eq!(p, &input);
@@ -164,15 +153,13 @@ fn live_snowflake_guarded_snapshot() {
         Ok(Proposal {
             checks: vec![],
             plan: plan(&f, &scope, None),
-            jobs: Box::new(move |preview, generation, registry| {
-                model.history_delivery(preview, generation, registry)
+            jobs: Box::new(move |preview, generation, batch| {
+                model.history_delivery(preview, generation, batch)
             }),
         })
     })
     .unwrap();
-    assert_eq!(receipt.parts[0].content_hash, EMPTY);
-    assert_eq!(receipt.parts[1].content_hash.len(), 64);
-    assert_ne!(receipt.parts[1].content_hash, EMPTY);
+    assert_eq!(receipt.rows, 1);
     assert!(receipt.published_at > 0);
     let committed = load(&scope, project).unwrap();
     let repeat = || {
@@ -185,11 +172,11 @@ fn live_snowflake_guarded_snapshot() {
         assert_eq!(repeat().unwrap(), receipt);
         assert_eq!(other.join().unwrap().unwrap(), receipt);
     });
-    let mut different = batch.clone();
-    different.parts[1].rows += 1;
+    let mut different = delivery.clone();
+    different.rows += 1;
     let changed = Request {
-        batch: &different,
-        ..request
+        project,
+        delivery: &different,
     };
     assert_eq!(
         publish(&scope, &changed, |_, _, _| panic!(

@@ -37,7 +37,7 @@ n[2] = (p.y + p.y)
 n[3] = p.x:coalesce(p.y, 0)
 n[4] = p.b:eq(p.b)
 n[5] = (p.x - n[2])
-n[6] = n[2]:lag{order_by = p.id}
+n[6] = n[2]:lag{order_by = p.id.key[1]}
 n[7] = p.b:not_()
 n[8] = n[2]:coalesce(n[5], 0)
 n[9] = q2:eq(J2)
@@ -48,7 +48,7 @@ n[13] = P:case{{n[11], n[8]}, default = n[10]}
 n[14] = P:case{{n[12], n[11]}, {n[11], p.e}, default = p.b}
 n[15] = n[9]:eq(n[9])
 n[16] = n[12]:coalesce(n[7])
-n[17] = n[13]:lag{order_by = p.id}
+n[17] = n[13]:lag{order_by = p.id.key[1]}
 n[18] = P:case{{n[11], n[16]}, {p.e, n[16]}}
 out.o1 = n[18]
 out.o2 = n[17]

@@ -6,4 +6,4 @@ local key = f.Probe:case{
   {p.tag:eq("p"), tq.tuple{source = "p", native = f.key("pair")}},
   {p.tag:eq("d"), tq.tuple{source = "d", native = f.key("deep")}},
 }
-return f.show{v = f.target.id:inverse(key):with_namespace(f.n).value}
+return f.show{v = f.target.identifier:inverse(key):with_namespace(f.n).value}

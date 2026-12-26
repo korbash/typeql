@@ -2,8 +2,19 @@
 use super::*;
 use crate::storage::DiagnosticSubject;
 
-/// A changes claim is keyed by the fact root of the current writer. Rebind
-/// it against the same view that the ordinary name selector sees in this wave.
+struct CallbackTimer<'a> {
+    start: std::time::Instant,
+    total: &'a std::cell::Cell<std::time::Duration>,
+}
+
+impl Drop for CallbackTimer<'_> {
+    fn drop(&mut self) {
+        self.total.set(self.total.get() + self.start.elapsed());
+    }
+}
+
+/// Rebind table keys, changes claims and declarations against the same
+/// name view as ordinary selection in this wave.
 fn reselect(
     evaluator: &mut crate::semantic_plan::evaluation::Evaluator,
     formula: &CellFormula,
@@ -11,6 +22,27 @@ fn reselect(
     mut fetch: impl crate::storage::ReadCells,
 ) -> Result<CellFormula> {
     use crate::storage::{bindings::fact, CellInput, CellNameKey, ProjectName};
+
+    if matches!(formula.operation, Operation::Family { .. } | Operation::FamilyHistory(_) | Operation::FamilyChecks) {
+        return Graph::select_family(formula, &mut names, &mut fetch);
+    }
+
+    if matches!(formula.operation, Operation::KnownKeys)
+        && formula.inputs.iter().any(|i| matches!(i, CellInput::Name(CellNameKey::Project(ProjectName::Families))))
+    {
+        let Some(CellInput::Cell(states)) = formula.inputs.first() else {
+            return Err("missing states of known objects".into());
+        };
+        return crate::history::known(*states, &mut names, &mut fetch);
+    }
+
+    if let Operation::ImplementationRepresentation { storage, .. } = &formula.operation {
+        let mut selected = formula.clone();
+        bindings::select_input_slots(storage, &mut selected.inputs, &mut fetch)?;
+        bindings::select_row_slots(&mut selected.inputs, &mut fetch)?;
+        bindings::select_representation_key(&mut selected.inputs, names, &mut fetch)?;
+        return Ok(selected);
+    }
 
     if matches!(formula.operation, Operation::SourceField { .. }) {
         let marker = match formula.inputs.last() {
@@ -69,13 +101,25 @@ fn reselect(
 
 pub(crate) fn advance_saved_wave() -> Result<()> {
     crate::context::with(|c| {
+        let start = crate::interrupt::storage_trace().then(std::time::Instant::now);
+        let trace = |stage: &str| {
+            if let Some(start) = start {
+                eprintln!("typeql-saved-wave: stage={stage} elapsed_ms={}", start.elapsed().as_millis());
+            }
+        };
         let mut graph = c.module_graph.borrow_mut();
+        trace("prepare_names");
         c.store.cell_names_prepare()?;
+        trace("sync_roots");
         c.store.cell_sync_draft_roots()?;
         // Lua has finished. Discard anonymous recipes without live users
         // before following reverse edges from the staged declarations.
+        trace("collect_garbage");
         c.store.cell_collect_garbage()?;
-        graph.saved_cell_wave().map(|_| ())
+        trace("cells");
+        let result = graph.saved_cell_wave().map(|_| ());
+        trace(if result.is_ok() { "complete" } else { "failed" });
+        result
     })
 }
 
@@ -110,6 +154,7 @@ pub(crate) fn stage_saved_bindings() -> Result<()> {
     })
 }
 pub(crate) fn finish_names(c: &crate::context::CoreContext) -> Result<()> {
+    c.module_graph.borrow_mut().finish_families()?;
     let outer = c.store.cell_names_outermost();
     // Nested Lua calls may still bind their anonymous results.
     if outer {
@@ -197,11 +242,38 @@ impl Graph {
                 }
             }
             let mut case_repairs = Vec::new();
+            let mut input_tables = BTreeSet::new();
+            // Count callbacks, not distinct cells. A single cell can be
+            // reconsidered several times during a substitution.
+            let start = crate::interrupt::storage_trace().then(std::time::Instant::now);
+            let counters = std::cell::Cell::new((0_u64, 0_u64, 0_u64));
+            let selection = std::cell::Cell::new(std::time::Duration::ZERO);
+            let evaluation = std::cell::Cell::new(std::time::Duration::ZERO);
+            let progress = |selected: u64, evaluated: u64| {
+                let Some(start) = start else { return };
+                let (s, e, last) = counters.get();
+                let (s, e) = (s + selected, e + evaluated);
+                let elapsed = start.elapsed();
+                let report = elapsed.as_secs() >= last + 5 || selected + evaluated == 0;
+                if report {
+                    eprintln!(
+                        "typeql-cell-wave: elapsed_ms={} reselected={s} evaluated={e} selection_ms={} evaluation_ms={}",
+                        elapsed.as_millis(), selection.get().as_millis(), evaluation.get().as_millis()
+                    );
+                }
+                counters.set((s, e, if report { elapsed.as_secs() } else { last }));
+            };
+            progress(0, 0);
             let wave = crate::semantic_plan::Type::with_proof_memo(|| {
                 c.store.cell_substitute(
                     BTreeMap::new(),
                     &changed,
                     |formula, wave| {
+                        progress(1, 0);
+                        let _timer = start.map(|_| CallbackTimer {
+                            start: std::time::Instant::now(),
+                            total: &selection,
+                        });
                         let names = c.store.names();
                         if let Some(wave) = wave {
                             // Cached visits describe the stored graph. Selection
@@ -212,6 +284,26 @@ impl Graph {
                         }
                     },
                     |mut formula, previous| {
+                        progress(0, 1);
+                        let _timer = start.map(|_| CallbackTimer {
+                            start: std::time::Instant::now(),
+                            total: &evaluation,
+                        });
+                        // A read is rebuilt outside the evaluation of a cell,
+                        // which alone turns an error of the model into a value.
+                        let read = Self::normalized_read(&formula).map_err(|error| match error {
+                            CoreError::Invalid(_) | CoreError::Semantic(_) => {
+                                CoreError::Internal(format!(
+                                    "{error} (rebuilding the read {:?} of cell {})",
+                                    formula.operation,
+                                    previous.map_or_else(String::new, ToString::to_string),
+                                ))
+                            }
+                            error => error,
+                        })?;
+                        if let Some(read) = read {
+                            return Ok(read);
+                        }
                         if matches!(formula.operation, Operation::PreparedFields(_)) {
                             Self::refresh_history_descriptor(&mut formula)?;
                         }
@@ -229,6 +321,12 @@ impl Graph {
                         let id = complete_with(formula, Some(&mut evaluator.borrow_mut()))?;
                         if history && self.error_message(&id)?.is_none() {
                             Self::history_projections(id)?;
+                        }
+                        if matches!(
+                            c.store.require_cell(&id)?.formula.operation,
+                            Operation::ImplementationRepresentation { .. }
+                        ) {
+                            input_tables.insert(id);
                         }
                         if let Some(previous) = previous.filter(|_| !repairs.is_empty()) {
                             if matches!(
@@ -263,7 +361,15 @@ impl Graph {
                         Ok(id)
                     },
                 )
-            })?;
+            });
+            progress(0, 0);
+            let wave = wave?;
+            // Slots added with a branch or relabelled by a replaced equation
+            // are new inputs of the table, not substitutions of its old
+            // ones. Move their Names explicitly.
+            for table in &input_tables {
+                bindings::name_input_slots(&c.store, wave.current(table))?;
+            }
             if !case_repairs.is_empty() {
                 let mut repaired = BTreeMap::<CellId, BTreeSet<String>>::new();
                 for (case, repairs, paths) in case_repairs {
@@ -293,6 +399,40 @@ impl Graph {
             Ok(wave)
         })
     }
+
+    /// A producer can be saved after a module which reads its key, and a
+    /// receiver can move. Normalize such reads exactly as on a cold build.
+    pub(super) fn normalized_read(formula: &CellFormula) -> Result<Option<CellId>> {
+        if let Some(key) = Self::reselect_key(formula)? {
+            return Ok(Some(key));
+        }
+        let (Operation::Member(member), Some(crate::storage::CellInput::Cell(id))) =
+            (&formula.operation, formula.inputs.first())
+        else {
+            return Ok(None);
+        };
+        let Some(name) = member.name.as_deref() else {
+            return Ok(None);
+        };
+        if matches!(name, "key" | "type") && member.scope.is_some() {
+            return Self::identity_part(*id, name);
+        }
+        // A named role of an optional key is read on the key itself, as the
+        // constructor of the member reads it. A key that cannot be read
+        // leaves the member to report its receiver.
+        if name != "id" && member.scope.is_some() && !member.projection {
+            match Self::identity_part(*id, name) {
+                Ok(Some(role)) => return Ok(Some(role)),
+                Ok(None) | Err(CoreError::Invalid(_) | CoreError::Semantic(_)) => {}
+                Err(error) => return Err(error),
+            }
+        }
+        match name.parse::<usize>() {
+            Ok(index) if member.projection => Self::key_position(*id, index),
+            _ => Ok(None),
+        }
+    }
+
     pub(super) fn reject_module(
         &mut self,
         reference: Option<&str>,

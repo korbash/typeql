@@ -9,6 +9,6 @@ local O = tq.file_namespace("output")
 s.V = G:filter(g.k:ne(2):and_(g.ok))
 local v = s.V:with_namespace(s)
 local out = s.V:with_namespace(O)
-out.id = v.id
+out.identifier = v.id.key[1]
 out.f = (v.big * 2)
 return out

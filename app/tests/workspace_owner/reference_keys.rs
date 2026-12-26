@@ -11,38 +11,45 @@ local shop = tq.namespace("shop")
 tq.use(shop)
 tq.set_default_namespace(shop)
 local dwh = tq.namespace("main")
-shop.User = tq.dimension()
+shop.User = tq.dimension{{key=tq.Integer}}
 local User = shop.User
-User:declare("id", tq.Integer, {{inverse=true}})
+
 User:declare("alternate", tq.Integer, {{inverse=true}})
 User:declare("region", tq.String | nil)
-shop.Deal = tq.dimension()
+shop.Deal = tq.dimension{{key=tq.Integer}}
 local Deal = shop.Deal
-Deal:declare("id", tq.Integer, {{inverse=true}})
+
 Deal:declare("buyer", User | nil)
 local d = Deal:materialized_as{{database="main", table="DEALS", max_lag=tq.minutes(5)}}
-d.ID = Deal.id
-d.BUYER_ID = Deal.buyer.id
+d.ID = Deal.id.key[1]
+d.BUYER_ID = Deal.buyer.id.key[1]
 d.{column} = Deal.buyer.alternate
 "#
     )
 }
 
 fn model(column: &str, user_key: &str, keys_lag: &str) -> String {
+    // Only one of the two lookup metrics is fresh. Keep a separate
+    // canonical key so either lookup can return the same typed facts.
+    let user_key = if user_key == "id" { "identifier" } else { user_key };
     deal(column)
+        .replace("Deal.buyer.id.key[1]", "Deal.buyer.identifier")
+        .replace("local User = shop.User", "local User = shop.User\nUser:declare(\"identifier\", tq.Integer, {inverse=true})")
         + &format!(
             r#"
 dwh.DEALS = d
 local u = User:materialized_as{{database="main", table="USERS", max_lag=tq.minutes(10)}}
+u.NATIVE = User.id.key[1]
 u.ID = User.{user_key}
 u.REGION = User.region
 dwh.USERS = u
 local k = User:materialized_as{{database="main", table="USER_KEYS", max_lag={keys_lag}}}
-k.ID = User.id
+k.NATIVE = User.id.key[1]
+k.ID = User.identifier
 k.ALT_ID = User.alternate
 dwh.USER_KEYS = k
 local w = Deal:materialized_as{{database="main", table="EVENTS_WIDE", max_lag=tq.hours(2)}}
-w.ID = Deal.id
+w.ID = Deal.id.key[1]
 "#
         )
 }
@@ -71,8 +78,8 @@ fn fresh_tables(column: &str, user_key: &str) -> Connection {
         "
         CREATE TABLE DEALS(ID INTEGER, BUYER_ID INTEGER, {column} INTEGER);
         INSERT INTO DEALS VALUES (1,10,110),(2,NULL,NULL),(3,20,120);
-        CREATE TABLE USERS(ID INTEGER, REGION TEXT);
-        INSERT INTO USERS VALUES ({},'RU'),({},NULL);
+        CREATE TABLE USERS(NATIVE INTEGER, ID INTEGER, REGION TEXT);
+        INSERT INTO USERS VALUES (71,{},'RU'),(72,{},NULL);
     ",
         ids.0, ids.1
     ))
@@ -98,7 +105,7 @@ return true
                 r#"
 local shop = tq.use("shop")
 local report = shop.Deal:with_namespace(tq.file_namespace("output"))
-report.id = shop.Deal.id
+report.identifier = shop.Deal.id.key[1]
 report.country = shop.Deal.buyer.region:lower()
 return report
 "#,
@@ -119,7 +126,7 @@ return report
                 let mut rows = statement
                     .query_map([], |r| {
                         Ok((
-                            r.get::<_, i64>("id")?,
+                            r.get::<_, i64>("identifier")?,
                             r.get::<_, Option<String>>("country")?,
                         ))
                     })
@@ -284,10 +291,10 @@ d.THIRD_ID = Deal.buyer.third
         }
         source += r#"
 Deal:declare("seller", User | nil)
-d.SELLER_ID = Deal.seller.id
+d.SELLER_ID = Deal.seller.id.key[1]
 dwh.DEALS = d
 local u = User:materialized_as{database="main", table="USERS", max_lag=tq.minutes(10)}
-u.ID = User.id
+u.ID = User.id.key[1]
 u.OTHER_ID = User.alternate
 u.REGION = User.region
 "#;
@@ -297,7 +304,7 @@ u.REGION = User.region
         source += r#"
 dwh.USERS = u
 local w = Deal:materialized_as{database="main", table="EVENTS_WIDE", max_lag=tq.hours(2)}
-w.ID = Deal.id
+w.ID = Deal.id.key[1]
 w.COUNTRY = Deal.buyer.region:lower()
 dwh.EVENTS_WIDE = w
 return true
@@ -371,7 +378,7 @@ User:declare("uid", tq.String, {{inverse=true}})
 User:declare("other_uid", tq.String, {{inverse=true}})
 local u = User:materialized_as{{database="main", table="USERS", key={{"UID"}}}}
 u.UID = User.uid
-u.ID = User.id
+u.ID = User.id.key[1]
 dwh.USERS = u
 local a = User:materialized_as{{database="main", table="ALTERNATES", key={{"UID"}}}}
 a.UID = User.{key}

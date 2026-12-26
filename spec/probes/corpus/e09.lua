@@ -9,7 +9,7 @@ local O = tq.file_namespace("output")
 -- window partition by tuple with null component
 local key = tq.tuple(deal.tag, deal.isu)
 local out = Deal:with_namespace(O)
-out.id = deal.id
-out.rn = deal.id:row_number{partition_by = key, order_by = deal.id}
+out.identifier = deal.id.key[1]
+out.rn = deal.id.key[1]:row_number{partition_by = key, order_by = deal.id.key[1]}
 out.k = key
 return out

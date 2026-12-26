@@ -19,7 +19,7 @@ pub(super) fn model(schema: &str) -> String {
         )
         .replace(
             "table = \"IN_DEALS\"}},",
-            "table = \"IN_DEALS\"}, on_schema_change = \"stop\"},\n    max_lag = tq.hours(24),",
+            "table = \"IN_DEALS\"}},\n    max_lag = tq.hours(24),",
         )
         .replacen("revision = tq.Integer", "revision = tq.Time", 1)
         .replace(
@@ -39,12 +39,12 @@ pub(super) fn model(schema: &str) -> String {
 local keys = identity.Deal:materialized_as {{
     database = "{schema}", table = "DEAL_IDS", refresh = {{mode = "incremental"}},
 }}
-keys.ID = identity.Deal.id
+keys.ID = identity.Deal.id.key[1]
 dwh.DEAL_IDS = keys
 local alive = shop.User:materialized_as {{
     database = "{schema}", table = "LIVE_USERS", refresh = {{mode = "incremental"}},
 }}
-alive.ID = shop.User.id
+alive.ID = shop.User.id.key[1]
 alive.NAME = shop.User.name
 dwh.LIVE_USERS = alive
 "#
@@ -55,57 +55,39 @@ dwh.LIVE_USERS = alive
 const INT: &str = "NUMBER(38,0)";
 const TS: &str = "TIMESTAMP_TZ";
 
-struct Format {
-    table: String,
-    layout: Value,
-    columns: Value,
-    ddl: String,
+/// The document fields of one format, in the order in which the fixtures
+/// list their values after the batch, the id and the revision.
+fn fields(source: &str, version: i64) -> &'static [&'static str] {
+    match (source, version) {
+        (_, -1) => &[],
+        ("IN_USERS", _) => &["name"],
+        (_, 2) => &["buyer", "amount", "status", "discount"],
+        _ => &["buyer", "amount", "status"],
+    }
 }
 
-fn format(source: &str, version: u64, schema: u64) -> Format {
-    let users = source == "IN_USERS";
-    let mut slots = vec![
-        ("_batch_id", INT),
-        ("id", INT),
-        ("revision", if users { TS } else { INT }),
-    ];
-    if version != 0 {
-        if users {
-            slots.push(("NAME", "VARCHAR"));
-        } else {
-            slots.extend([
-                ("BUYER_ID", INT),
-                ("AMOUNT", "DECFLOAT"),
-                ("STATUS", "VARCHAR"),
-            ]);
-            if version == 2 {
-                slots.push(("DISCOUNT", "DECFLOAT"));
-            }
-        }
-    }
-    let mut layout = json!({});
-    let mut columns = json!({});
-    let mut ddl = vec![];
-    for (name, ty) in slots {
-        let raw = if schema == 21 && name == "AMOUNT" {
-            "PRICE"
-        } else {
-            name
-        };
-        let nullable = name == "AMOUNT";
-        layout[raw] = json!({"type":ty,"nullable":nullable});
-        if !matches!(name, "_batch_id" | "revision") {
-            columns[name] = raw.into();
-        }
-        let required = if nullable { "" } else { " NOT NULL" };
-        ddl.push(format!("\"{raw}\" {ty}{required}"));
-    }
-    Format {
-        table: format!("{source}_{schema}"),
-        layout,
-        columns,
-        ddl: ddl.join(","),
-    }
+/// Rows of the input table for typed `values` of one format.
+pub(super) fn deliver(source: &str, version: i64, values: &str) -> String {
+    let fields = fields(source, version);
+    let names = fields.iter().map(|f| format!(r#", "{f}""#)).collect::<String>();
+    let document = if version == -1 {
+        "NULL::VARIANT".to_owned()
+    } else {
+        let pairs = fields.iter().map(|f| format!(r#"'{f}',"{f}""#)).collect::<Vec<_>>();
+        format!("OBJECT_CONSTRUCT_KEEP_NULL({})::VARIANT", pairs.join(","))
+    };
+    format!(
+        r#"INSERT INTO {source} ("_batch_id","id","revision","version","params")
+           SELECT "_batch_id","id","revision",{version},{document}
+           FROM ({values}) AS r("_batch_id","id","revision"{names})"#
+    )
+}
+
+/// The registry row of a delivery whose rows are already in the input.
+pub(super) fn header(schema: &str, source: &str, n: u64, at: &str) -> String {
+    format!(
+        r#"SELECT '{schema}.{source}',{n},FALSE,{at},COUNT(*) FROM {source} WHERE "_batch_id"={n}"#
+    )
 }
 
 struct Target {
@@ -115,8 +97,8 @@ struct Target {
 }
 
 // The adapter attests these exact layouts before every publication.
-// Quote slot names verbatim: a history stores the state key of its
-// contract under the exact lower-case "id" and "revision", both NOT NULL.
+// Quote slots verbatim. Each stable ID component and the revision
+// appear in both the history contract and the physical row key.
 fn target(definition: &Value, carrier: fn(&str) -> Option<&'static str>) -> Result<Target> {
     let history = definition["history"].is_object();
     let keys = definition["key"].as_array().ok_or("missing keys")?;
@@ -126,10 +108,18 @@ fn target(definition: &Value, carrier: fn(&str) -> Option<&'static str>) -> Resu
             .iter()
             .any(|slot| slot["name"] == name && slot["nullable"] == false)
     };
-    require(
-        !history || (*keys == ["id", "revision"] && exact("id") && exact("revision")),
-        "history_state_key",
-    )?;
+    if history {
+        let contract = &definition["history"];
+        let components = contract["key"].as_array().ok_or("history_state_key")?;
+        require(
+            contract["revision"] == "revision"
+                && keys
+                    .iter()
+                    .eq(components.iter().chain([&contract["revision"]]))
+                && keys.iter().all(|key| key.as_str().is_some_and(exact)),
+            "history_state_key",
+        )?;
+    }
     let mut ddl = vec!["UPDATED_AT TIMESTAMP_TZ(9) NOT NULL".to_owned()];
     let mut journal = [
         "GENERATION VARCHAR NOT NULL",
@@ -142,7 +132,9 @@ fn target(definition: &Value, carrier: fn(&str) -> Option<&'static str>) -> Resu
     for slot in slots {
         let name = slot["name"].as_str().ok_or("slot name")?;
         require(
-            (history && matches!(name, "id" | "revision"))
+            (history
+                && keys.contains(&slot["name"])
+                && name.bytes().all(|c| c == b'_' || c.is_ascii_alphanumeric()))
                 || name.bytes().all(|c| c == b'_' || c.is_ascii_uppercase()),
             "unexpected_slot",
         )?;
@@ -184,11 +176,9 @@ impl Suite {
         fs::write(self.dir.join("scope.json"), scope.to_string())?;
         fs::write(self.dir.join("model.lua"), model(&self.schema))?;
         for ddl in [
-            "_TQ_APPROVALS(ID VARCHAR)",
             "_TQ_RUNS(RUN_SEQ NUMBER,TARGET VARCHAR,ADDRESS VARCHAR,GENERATION VARCHAR,VERSION NUMBER,PLAN_ID VARCHAR,PLAN VARCHAR,RECEIPT VARCHAR,WRITTEN BOOLEAN,STATE_HASH VARCHAR)",
-            "BATCHES(SOURCE VARCHAR,BATCH_ID NUMBER,BREAKING BOOLEAN,PUBLISHED_AT TIMESTAMP_TZ(9),\"ROWS\" NUMBER,CONTENT_HASH VARCHAR, PRIMARY KEY(SOURCE,BATCH_ID))",
-            "_TQ_DRAFTS(SOURCE VARCHAR,BATCH_ID NUMBER,BREAKING BOOLEAN,PUBLISHED_AT TIMESTAMP_TZ(9),\"ROWS\" NUMBER,CONTENT_HASH VARCHAR, PRIMARY KEY(SOURCE,BATCH_ID))",
-            "SCHEMAS(SOURCE VARCHAR,SCHEMA_VERSION NUMBER,VERSION NUMBER,INPUT_TABLE VARCHAR,LAYOUT VARCHAR,\"COLUMNS\" VARCHAR)",
+            "BATCHES(SOURCE VARCHAR,BATCH_ID NUMBER,BREAKING BOOLEAN,PUBLISHED_AT TIMESTAMP_TZ(9),\"ROWS\" NUMBER, PRIMARY KEY(SOURCE,BATCH_ID))",
+            "_TQ_DRAFTS(SOURCE VARCHAR,BATCH_ID NUMBER,BREAKING BOOLEAN,PUBLISHED_AT TIMESTAMP_TZ(9),\"ROWS\" NUMBER, PRIMARY KEY(SOURCE,BATCH_ID))",
         ] {
             self.sql(&format!("CREATE TABLE {ddl}"))?;
         }
@@ -202,12 +192,12 @@ impl Suite {
         ] {
             self.provision(table)?;
         }
-        for (input, variants) in [("IN_USERS", 1), ("IN_DEALS", 2), ("REPLAY", 2)] {
-            for version in 0..=variants {
-                self.register(input, version, 10 + version)?;
-            }
+        for (input, revision) in [("IN_USERS", TS), ("IN_DEALS", INT), ("REPLAY", INT)] {
+            self.sql(&format!(
+                r#"CREATE TABLE {input}("_batch_id" {INT} NOT NULL,"id" {INT} NOT NULL,
+                   "revision" {revision} NOT NULL,"version" {INT} NOT NULL,"params" VARIANT)"#
+            ))?;
         }
-        self.register("IN_DEALS", 1, 21)?;
         Ok(())
     }
 
@@ -242,41 +232,27 @@ impl Suite {
             .extend([table.to_owned(), format!("{table}_CHANGES")]);
         if history {
             let companion = format!("{table}__typeql_batches");
-            self.sql(&format!("CREATE TABLE \"{companion}\"(GENERATION VARCHAR NOT NULL,BATCH_ID NUMBER NOT NULL,PUBLISHED_AT TIMESTAMP_TZ(9) NOT NULL,BREAKING BOOLEAN NOT NULL, \"ROWS\" NUMBER NOT NULL, CONTENT_HASH VARCHAR NOT NULL)"))?;
+            self.sql(&format!("CREATE TABLE \"{companion}\"(GENERATION VARCHAR NOT NULL,BATCH_ID NUMBER NOT NULL,PUBLISHED_AT TIMESTAMP_TZ(9) NOT NULL,BREAKING BOOLEAN NOT NULL, \"ROWS\" NUMBER NOT NULL)"))?;
             self.tables.push(companion);
         }
         Ok(())
     }
 
-    fn register(&self, source: &str, version: u64, schema: u64) -> Result<()> {
-        let Format {
-            table,
-            layout,
-            columns,
-            ddl,
-        } = format(source, version, schema);
-        self.sql(&format!("CREATE TABLE {table}({ddl})"))?;
-        self.publish(&format!("INSERT INTO SCHEMAS VALUES('{}.{source}',{schema},{version},'{table}','{layout}','{columns}')",self.schema))
-    }
-
-    // The test only submits synthetic literals. Publish the entire delivery
-    // including all raw rows and registry parts in one coordinated transaction.
-    pub(super) fn batch(&self, source: &str, n: u64, parts: &[(u64, &str)]) -> Result<()> {
-        let mut hashes = vec![];
+    // The test only submits synthetic literals. Stage the entire delivery,
+    // all rows together with its registry row, in one transaction.
+    pub(super) fn batch(&self, source: &str, n: u64, parts: &[(i64, &str)]) -> Result<()> {
         let seconds = self
             .scalar("SELECT DATE_PART(epoch_second,CURRENT_TIMESTAMP())-60")?
             .parse::<u64>()?;
-        let mut dml = vec![];
-        for &(schema, values) in parts {
-            let version = schema % 10;
-            let Format { table, layout, .. } = format(source, version, schema);
-            if !values.is_empty() {
-                dml.push(format!("INSERT INTO {table} {values}"));
-            }
-            let hash = (self.backend.hash_sql)(&table, n, &layout.to_string())?;
-            hashes.push(format!("SELECT {schema} AS S,N,DIGEST FROM ({hash})"));
-        }
-        dml.push(format!("INSERT INTO _TQ_DRAFTS SELECT '{}.{source}',{n},FALSE,TO_TIMESTAMP_TZ({seconds}123456789,9),COALESCE(SUM(N),0), LOWER(SHA2(COALESCE(LISTAGG(IFF(N>0,DIGEST,NULL),'') WITHIN GROUP (ORDER BY S),''),256)) FROM ({})",self.schema,hashes.join(" UNION ALL ")));
+        let mut dml = parts
+            .iter()
+            .map(|&(version, values)| deliver(source, version, values))
+            .collect::<Vec<_>>();
+        let at = format!("TO_TIMESTAMP_TZ({seconds}123456789,9)");
+        dml.push(format!(
+            "INSERT INTO _TQ_DRAFTS {}",
+            header(&self.schema, source, n, &at)
+        ));
         self.publish(&dml.join("; "))
     }
 }
@@ -285,19 +261,22 @@ impl Suite {
 mod tests {
     use super::*;
     #[test]
-    fn contract_is_isolated_and_preserves_input_policies() {
+    fn contract_is_isolated() {
         let lua = model("TQ_R9_A");
         assert_eq!(lua.matches("database = \"TQ_R9_A\"").count(), 8);
         for term in [
-            "on_schema_change = \"stop\"",
             "revision = tq.Time",
             "V2:declare(\"discount\"",
             "dwh.BUYER_TOTALS",
             "table = \"IN_DEALS\"",
-            "users.id = U.id",
+            "users.id = U.key.id.key[1]",
             "users.revision = U.revision",
-            "states.id = H.id",
+            "states.id = H.key.id.key[1]",
             "states.revision = H.revision",
+            "states.BATCH_ID = H.batch.batch_id",
+            "states.BUYER_ID = H.buyer.id.key[1]",
+            "keys.ID = identity.Deal.id.key[1]",
+            "alive.ID = shop.User.id.key[1]",
         ] {
             assert!(lua.contains(term), "{term}");
         }
@@ -371,6 +350,35 @@ mod tests {
     }
 
     #[test]
+    fn history_journal_has_every_component_even_when_the_id_is_empty() {
+        for roles in [vec![], vec!["region", "number"]] {
+            let mut def = users();
+            def["history"]["key"] = json!(roles);
+            let mut key = roles.clone();
+            key.push("revision");
+            def["key"] = json!(key);
+            let slots = def["slots"].as_array_mut().unwrap();
+            slots.remove(0);
+            slots.extend(roles.iter().map(|name| slot(name, "int", false)));
+            let physical = target(&def, carrier).unwrap();
+            assert_eq!(
+                physical
+                    .journal
+                    .iter()
+                    .filter(|s| s.starts_with("\"key_"))
+                    .count(),
+                key.len()
+            );
+            for role in key {
+                assert!(physical
+                    .journal
+                    .iter()
+                    .any(|s| s.starts_with(&format!("\"key_{role}\" "))));
+            }
+        }
+    }
+
+    #[test]
     fn derived_target_keeps_upper_case_slots() {
         let totals = json!({
             "key": ["BUYER_ID"],
@@ -388,19 +396,12 @@ mod tests {
     }
 
     #[test]
-    fn format_change_is_separate_from_the_variant() {
-        let first = format("IN_DEALS", 1, 11);
-        let second = format("IN_DEALS", 1, 21);
-        assert_eq!(second.columns["AMOUNT"], "PRICE");
-        assert_eq!(first.layout["AMOUNT"], second.layout["PRICE"]);
-        assert_eq!(second.layout["revision"]["nullable"], false);
-        let deleted = format("IN_DEALS", 0, 10);
-        assert_eq!(deleted.columns, json!({"id":"id"}));
-        for column in ["id", "revision"] {
-            assert!(deleted
-                .ddl
-                .contains(&format!(r#""{column}" {INT} NOT NULL"#)));
+    fn a_deletion_has_no_document() {
+        let gone = deliver("IN_DEALS", -1, "SELECT 1,2,3");
+        assert!(gone.contains("NULL::VARIANT") && !gone.contains("OBJECT_CONSTRUCT"));
+        let live = deliver("IN_DEALS", 2, "SELECT 1,2,3,4,5,'paid',0");
+        for field in ["buyer", "amount", "status", "discount"] {
+            assert!(live.contains(&format!(r#"'{field}',"{field}""#)), "{live}");
         }
-        assert_eq!(format("IN_USERS", 1, 11).layout["revision"]["type"], TS);
     }
 }

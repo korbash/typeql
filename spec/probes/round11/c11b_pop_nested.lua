@@ -211,7 +211,7 @@ local P, p = base("P", tq.Integer, {k = tq.Integer | nil, b = tq.Bool | nil, t =
   {ID = 216, T = false, V = 2160, D1 = "bad", D2 = "bad"}})
 local Cal, cal = base("Cal", tq.Day, {name = tq.String, n = tq.String | nil}, {{ID = tq.value(tq.Day, "2026-01-01"), NAME = "jan1", N = "1"}, {ID = tq.value(tq.Day, "2026-01-02"), NAME = "jan2", N = "2"}, {ID = tq.value(tq.Day, "2026-01-03"), NAME = "jan3", N = "3"}, {ID = tq.value(tq.Day, "2026-01-04"), NAME = "jan4"}})
 local O = tq.file_namespace("output")
-local function cn(k) return cal.id:inverse(k):with_namespace(s) end
+local function cn(k) return cal.id.key[1]:inverse(k):with_namespace(s) end
 s.V1 = P:filter(p.k:is_not())
 local v1 = s.V1:with_namespace(s)
 s.V2 = s.V1:filter(v1.b:is_not())
@@ -219,6 +219,6 @@ local v2 = s.V2:with_namespace(s)
 s.V3 = s.V2:filter(v2.k:eq(1):or_(v2.b))
 local v3 = s.V3:with_namespace(s)
 local out = s.V3:with_namespace(O)
-out.id = v3.id
+out.identifier = v3.id.key[1]
 out.x = s.V3:case{{v3.b, cn(v3.d1:to_date()).name}, default = cn(v3.d1:to_date()).n}
 return out

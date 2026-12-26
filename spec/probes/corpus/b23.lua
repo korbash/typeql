@@ -9,9 +9,9 @@ local W2 = tq.use("probe_w2").build(s, dwh)
 local T, t = W2.T, W2.t
 local O = tq.file_namespace("output")
 
-local w = deal.amt:lag{order_by = deal.id}
+local w = deal.amt:lag{order_by = deal.id.key[1]}
 local out = Deal:with_namespace(O)
-out.id = deal.id
-out.r = deal.id:row_number{partition_by = w:gt(25), order_by = deal.id}
+out.identifier = deal.id.key[1]
+out.r = deal.id.key[1]:row_number{partition_by = w:gt(25), order_by = deal.id.key[1]}
 out.s = w:sum{by = deal.isu}:at(deal.isu)
 return out

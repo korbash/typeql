@@ -7,7 +7,7 @@ local W = tq.use("probe_world").build(s, dwh)
 local User, user, Bot, bot, Svc, svc, Deal, deal, ref = W.User, W.user, W.Bot, W.bot, W.Svc, W.svc, W.Deal, W.deal, W.ref
 local O = tq.file_namespace("output")
 local out = Deal:with_namespace(O)
-out.id = deal.id
+out.identifier = deal.id.key[1]
 out.t = tq.tuple(deal.amt / 3, deal.amt / 4, deal.amt * 0.1, deal.amt - 0.5)
 out.s = (deal.amt / 3):to_string()
 return out

@@ -13,7 +13,17 @@
       {
         "contents": {
           "kind": "markdown",
-          "value": "**namespace:** `example`"
+          "value": "**namespace:** `example`\n\n**Объявления в файлах**\n\n- [`examples/project.lua:5`](file://$SDK_ROOT/examples/project.lua#L5)"
+        },
+        "range": {
+          "end": {
+            "character": 13,
+            "line": 1
+          },
+          "start": {
+            "character": 6,
+            "line": 1
+          }
         }
       }
     ],
@@ -37,7 +47,7 @@
       {
         "contents": {
           "kind": "markdown",
-          "value": "**function:** `Lua function`\n\nDeclared at [`namespace`](file://$SDK_ROOT/lua/typeql/namespaces.lua#function:namespace)\n\n```lua\nnamespace(name)\n```"
+          "value": "**function:** `Lua function`\n\nDeclared at [`namespace`](file://$SDK_ROOT/lua/typeql/namespaces.lua#function:namespace)\n\nВозвращает общее пространство имён проекта. В разных файлах можно добавлять\nв него объекты и обращаться к ним по имени, например `shop.Item`.\nДля импорта метрик в текущий файл вызовите `tq.use(shop)`.\n\n```lua\nnamespace(name)\n```\n\n**namespace:** `example`\n\n**Объявления в файлах**\n\n- [`examples/project.lua:5`](file://$SDK_ROOT/examples/project.lua#L5)"
         },
         "range": {
           "end": {
@@ -264,7 +274,7 @@
             "sortText": "1_days"
           },
           {
-            "detail": "Lua function",
+            "detail": "tq.dimension{key = T} or tq.dimension(parent)",
             "kind": 3,
             "label": "dimension",
             "sortText": "1_dimension"
@@ -530,6 +540,28 @@
     [
       "examples/project.lua",
       "hover",
+      1,
+      29,
+      {
+        "contents": {
+          "kind": "markdown",
+          "value": "**namespace:** `example`\n\n**Объявления в файлах**\n\n- [`examples/project.lua:5`](file://$SDK_ROOT/examples/project.lua#L5)"
+        },
+        "range": {
+          "end": {
+            "character": 38,
+            "line": 1
+          },
+          "start": {
+            "character": 29,
+            "line": 1
+          }
+        }
+      }
+    ],
+    [
+      "examples/project.lua",
+      "hover",
       2,
       0,
       {
@@ -547,7 +579,7 @@
       {
         "contents": {
           "kind": "markdown",
-          "value": "**function:** `Lua function`\n\nDeclared at [`set_default_namespace`](file://$SDK_ROOT/lua/typeql/namespaces.lua#function:set_default_namespace)\n\n```lua\nset_default_namespace(ns)\n```"
+          "value": "**function:** `Lua function`\n\nDeclared at [`set_default_namespace`](file://$SDK_ROOT/lua/typeql/namespaces.lua#function:set_default_namespace)\n\nЗадаёт пространство по умолчанию для публикации метрик в этом файле.\nЧтобы читать его метрики, используйте `tq.use` или `:with_namespace`.\n\n```lua\nset_default_namespace(ns)\n```"
         },
         "range": {
           "end": {
@@ -774,7 +806,7 @@
             "sortText": "1_days"
           },
           {
-            "detail": "Lua function",
+            "detail": "tq.dimension{key = T} or tq.dimension(parent)",
             "kind": 3,
             "label": "dimension",
             "sortText": "1_dimension"
@@ -1261,7 +1293,17 @@
       {
         "contents": {
           "kind": "markdown",
-          "value": "**namespace:** `example`"
+          "value": "**namespace:** `example`\n\n**Объявления в файлах**\n\n- [`examples/project.lua:5`](file://$SDK_ROOT/examples/project.lua#L5)"
+        },
+        "range": {
+          "end": {
+            "character": 32,
+            "line": 2
+          },
+          "start": {
+            "character": 25,
+            "line": 2
+          }
         }
       }
     ],
@@ -1285,7 +1327,7 @@
       {
         "contents": {
           "kind": "markdown",
-          "value": "**function:** `Lua function`\n\nDeclared at [`use`](file://$SDK_ROOT/lua/typeql/namespaces.lua#function:use)\n\n```lua\nuse(value, options)\n```"
+          "value": "**function:** `Lua function`\n\nDeclared at [`use`](file://$SDK_ROOT/lua/typeql/namespaces.lua#function:use)\n\nИмпортирует метрики в текущий файл и возвращает исходное пространство имён\nдля доступа к объектам. Вызывается на верхнем уровне файла.\nМожно передать имя, пространство или его представление. Параметры `only`,\n`hide`, `rename`, `prefix` и `suffix` действуют только на метрики.\n\n```lua\nuse(value, options)\n```\n\n**namespace:** `example`\n\n**Объявления в файлах**\n\n- [`examples/project.lua:5`](file://$SDK_ROOT/examples/project.lua#L5)"
         },
         "range": {
           "end": {
@@ -1512,7 +1554,7 @@
             "sortText": "1_days"
           },
           {
-            "detail": "Lua function",
+            "detail": "tq.dimension{key = T} or tq.dimension(parent)",
             "kind": 3,
             "label": "dimension",
             "sortText": "1_dimension"
@@ -1681,7 +1723,17 @@
       {
         "contents": {
           "kind": "markdown",
-          "value": "**namespace:** `example`"
+          "value": "**namespace:** `example`\n\n**Объявления в файлах**\n\n- [`examples/project.lua:5`](file://$SDK_ROOT/examples/project.lua#L5)"
+        },
+        "range": {
+          "end": {
+            "character": 14,
+            "line": 3
+          },
+          "start": {
+            "character": 7,
+            "line": 3
+          }
         }
       }
     ],
@@ -1693,7 +1745,17 @@
       {
         "contents": {
           "kind": "markdown",
-          "value": "**namespace:** `example`"
+          "value": "**namespace:** `example`\n\n**Объявления в файлах**\n\n- [`examples/project.lua:5`](file://$SDK_ROOT/examples/project.lua#L5)"
+        },
+        "range": {
+          "end": {
+            "character": 7,
+            "line": 4
+          },
+          "start": {
+            "character": 0,
+            "line": 4
+          }
         }
       }
     ],
@@ -1705,7 +1767,7 @@
       {
         "contents": {
           "kind": "markdown",
-          "value": "**dimension:** [`Item`](file://$SDK_ROOT/examples/project.lua#L5)\n\nDeclared at [`Item`](file://$SDK_ROOT/examples/project.lua#L5)\n\n**Binding:** [`example.Item`](file://$SDK_ROOT/examples/project.lua#L5)\n\n**Metrics**\n- [`adjusted`](file://$SDK_ROOT/examples/project.lua#L13): `Number` — full · example.adjusted\n- [`amount`](file://$SDK_ROOT/examples/project.lua#L8): `Number` — full · example.amount\n- [`id`](file://$SDK_ROOT/examples/project.lua#L7): `Number` — full · example.id\n- [`label`](file://$SDK_ROOT/examples/project.lua#L9): `String` — full · example.label\n- [`next_amount`](file://$SDK_ROOT/examples/project.lua#L10): `Number` — full · example.next_amount\n\n**Common functions**\n`as_type()`, `case()`, `coalesce()`, `count()`, `declare()`, `defined()`, `eq()`, `is()`, `is_not()`, `lag()`, `literal()`, `materialized_as()`, `ne()`, `parameter()`, `require_storage()`, `row_number()`, `top()`, `uniq()`, `with_namespace()`"
+          "value": "**dimension:** [`Item`](file://$SDK_ROOT/examples/project.lua#L5)\n\nDeclared at [`Item`](file://$SDK_ROOT/examples/project.lua#L5)\n\n**Binding:** [`example.Item`](file://$SDK_ROOT/examples/project.lua#L5)\n\n**Metrics**\n- [`adjusted`](file://$SDK_ROOT/examples/project.lua#L13): `Number` — full · example.adjusted\n- [`amount`](file://$SDK_ROOT/examples/project.lua#L8): `Number` — full · example.amount\n- [`label`](file://$SDK_ROOT/examples/project.lua#L9): `String` — full · example.label\n- [`next_amount`](file://$SDK_ROOT/examples/project.lua#L10): `Number` — full · example.next_amount\n\n**Common functions**\n`as_type()`, `case()`, `coalesce()`, `count()`, `declare()`, `defined()`, `eq()`, `first()`, `is()`, `is_not()`, `lag()`, `literal()`, `materialized_as()`, `ne()`, `parameter()`, `require_storage()`, `row_number()`, `top()`, `uniq()`, `with_namespace()`"
         },
         "range": {
           "end": {
@@ -1824,7 +1886,7 @@
       {
         "contents": {
           "kind": "markdown",
-          "value": "**function:** `Lua function`\n\nDeclared at [`dimension`](file://$SDK_ROOT/lua/typeql/init.lua#function:dimension)\n\n```lua\ndimension(...)\n```"
+          "value": "**function:** `Lua function`\n\nDeclared at [`dimension`](file://$SDK_ROOT/lua/typeql/init.lua#function:dimension)\n\nDeclare a root with `tq.dimension{key=tq.Integer}` or a subset with `tq.dimension(parent)`.\nA root key is a primitive, a flat product of primitives, or `tq.Unit`. Subsets preserve `.id`.\nUse `.id.type` for the concrete type and `.id.key[1]` for the first key component.\n\n```lua\ndimension(...)\n```"
         },
         "range": {
           "end": {
@@ -2051,7 +2113,7 @@
             "sortText": "1_days"
           },
           {
-            "detail": "Lua function",
+            "detail": "tq.dimension{key = T} or tq.dimension(parent)",
             "kind": 3,
             "label": "dimension",
             "sortText": "1_dimension"
@@ -2176,7 +2238,7 @@
             "sortText": "1_days"
           },
           {
-            "detail": "Lua function",
+            "detail": "tq.dimension{key = T} or tq.dimension(parent)",
             "kind": 3,
             "label": "dimension",
             "sortText": "1_dimension"
@@ -2193,7 +2255,7 @@
         "isIncomplete": false,
         "items": [
           {
-            "detail": "Lua function",
+            "detail": "tq.dimension{key = T} or tq.dimension(parent)",
             "kind": 3,
             "label": "dimension",
             "sortText": "1_dimension"
@@ -2210,7 +2272,7 @@
         "isIncomplete": false,
         "items": [
           {
-            "detail": "Lua function",
+            "detail": "tq.dimension{key = T} or tq.dimension(parent)",
             "kind": 3,
             "label": "dimension",
             "sortText": "1_dimension"
@@ -2227,7 +2289,7 @@
         "isIncomplete": false,
         "items": [
           {
-            "detail": "Lua function",
+            "detail": "tq.dimension{key = T} or tq.dimension(parent)",
             "kind": 3,
             "label": "dimension",
             "sortText": "1_dimension"
@@ -2244,7 +2306,7 @@
         "isIncomplete": false,
         "items": [
           {
-            "detail": "Lua function",
+            "detail": "tq.dimension{key = T} or tq.dimension(parent)",
             "kind": 3,
             "label": "dimension",
             "sortText": "1_dimension"
@@ -2261,7 +2323,7 @@
         "isIncomplete": false,
         "items": [
           {
-            "detail": "Lua function",
+            "detail": "tq.dimension{key = T} or tq.dimension(parent)",
             "kind": 3,
             "label": "dimension",
             "sortText": "1_dimension"
@@ -2278,7 +2340,7 @@
         "isIncomplete": false,
         "items": [
           {
-            "detail": "Lua function",
+            "detail": "tq.dimension{key = T} or tq.dimension(parent)",
             "kind": 3,
             "label": "dimension",
             "sortText": "1_dimension"
@@ -2295,7 +2357,7 @@
         "isIncomplete": false,
         "items": [
           {
-            "detail": "Lua function",
+            "detail": "tq.dimension{key = T} or tq.dimension(parent)",
             "kind": 3,
             "label": "dimension",
             "sortText": "1_dimension"
@@ -2312,7 +2374,7 @@
         "isIncomplete": false,
         "items": [
           {
-            "detail": "Lua function",
+            "detail": "tq.dimension{key = T} or tq.dimension(parent)",
             "kind": 3,
             "label": "dimension",
             "sortText": "1_dimension"
@@ -2323,449 +2385,8 @@
     [
       "examples/project.lua",
       "hover",
-      5,
-      6,
-      {
-        "contents": {
-          "kind": "markdown",
-          "value": "**dimension:** [`Item`](file://$SDK_ROOT/examples/project.lua#L5)\n\nDeclared at [`Item`](file://$SDK_ROOT/examples/project.lua#L5)\n\n**Binding:** [`example.Item`](file://$SDK_ROOT/examples/project.lua#L5)\n\n**Metrics**\n- [`adjusted`](file://$SDK_ROOT/examples/project.lua#L13): `Number` — full · example.adjusted\n- [`amount`](file://$SDK_ROOT/examples/project.lua#L8): `Number` — full · example.amount\n- [`id`](file://$SDK_ROOT/examples/project.lua#L7): `Number` — full · example.id\n- [`label`](file://$SDK_ROOT/examples/project.lua#L9): `String` — full · example.label\n- [`next_amount`](file://$SDK_ROOT/examples/project.lua#L10): `Number` — full · example.next_amount\n\n**Common functions**\n`as_type()`, `case()`, `coalesce()`, `count()`, `declare()`, `defined()`, `eq()`, `is()`, `is_not()`, `lag()`, `literal()`, `materialized_as()`, `ne()`, `parameter()`, `require_storage()`, `row_number()`, `top()`, `uniq()`, `with_namespace()`"
-        },
-        "range": {
-          "end": {
-            "character": 10,
-            "line": 5
-          },
-          "start": {
-            "character": 6,
-            "line": 5
-          }
-        }
-      }
-    ],
-    [
-      "examples/project.lua",
-      "hover",
-      5,
-      13,
-      {
-        "contents": {
-          "kind": "markdown",
-          "value": "**namespace:** `example`"
-        }
-      }
-    ],
-    [
-      "examples/project.lua",
-      "hover",
-      5,
-      21,
-      {
-        "contents": {
-          "kind": "markdown",
-          "value": "**dimension:** [`Item`](file://$SDK_ROOT/examples/project.lua#L5)\n\nDeclared at [`Item`](file://$SDK_ROOT/examples/project.lua#L5)\n\n**Binding:** [`example.Item`](file://$SDK_ROOT/examples/project.lua#L5)\n\n**Metrics**\n- [`adjusted`](file://$SDK_ROOT/examples/project.lua#L13): `Number` — full · example.adjusted\n- [`amount`](file://$SDK_ROOT/examples/project.lua#L8): `Number` — full · example.amount\n- [`id`](file://$SDK_ROOT/examples/project.lua#L7): `Number` — full · example.id\n- [`label`](file://$SDK_ROOT/examples/project.lua#L9): `String` — full · example.label\n- [`next_amount`](file://$SDK_ROOT/examples/project.lua#L10): `Number` — full · example.next_amount\n\n**Common functions**\n`as_type()`, `case()`, `coalesce()`, `count()`, `declare()`, `defined()`, `eq()`, `is()`, `is_not()`, `lag()`, `literal()`, `materialized_as()`, `ne()`, `parameter()`, `require_storage()`, `row_number()`, `top()`, `uniq()`, `with_namespace()`"
-        },
-        "range": {
-          "end": {
-            "character": 25,
-            "line": 5
-          },
-          "start": {
-            "character": 21,
-            "line": 5
-          }
-        }
-      }
-    ],
-    [
-      "examples/project.lua",
-      "completion",
-      5,
-      21,
-      {
-        "isIncomplete": false,
-        "items": [
-          {
-            "detail": "Item",
-            "kind": 7,
-            "label": "Item",
-            "sortText": "1_Item"
-          }
-        ]
-      }
-    ],
-    [
-      "examples/project.lua",
-      "completion",
-      5,
-      22,
-      {
-        "isIncomplete": false,
-        "items": [
-          {
-            "detail": "Item",
-            "kind": 7,
-            "label": "Item",
-            "sortText": "1_Item"
-          }
-        ]
-      }
-    ],
-    [
-      "examples/project.lua",
-      "completion",
-      5,
-      23,
-      {
-        "isIncomplete": false,
-        "items": [
-          {
-            "detail": "Item",
-            "kind": 7,
-            "label": "Item",
-            "sortText": "1_Item"
-          }
-        ]
-      }
-    ],
-    [
-      "examples/project.lua",
-      "completion",
-      5,
-      24,
-      {
-        "isIncomplete": false,
-        "items": [
-          {
-            "detail": "Item",
-            "kind": 7,
-            "label": "Item",
-            "sortText": "1_Item"
-          }
-        ]
-      }
-    ],
-    [
-      "examples/project.lua",
-      "completion",
-      5,
-      25,
-      {
-        "isIncomplete": false,
-        "items": [
-          {
-            "detail": "Item",
-            "kind": 7,
-            "label": "Item",
-            "sortText": "1_Item"
-          }
-        ]
-      }
-    ],
-    [
-      "examples/project.lua",
-      "hover",
-      6,
-      0,
-      {
-        "contents": {
-          "kind": "markdown",
-          "value": "**dimension:** [`Item`](file://$SDK_ROOT/examples/project.lua#L5)\n\nDeclared at [`Item`](file://$SDK_ROOT/examples/project.lua#L5)\n\n**Binding:** [`example.Item`](file://$SDK_ROOT/examples/project.lua#L5)\n\n**Metrics**\n- [`adjusted`](file://$SDK_ROOT/examples/project.lua#L13): `Number` — full · example.adjusted\n- [`amount`](file://$SDK_ROOT/examples/project.lua#L8): `Number` — full · example.amount\n- [`id`](file://$SDK_ROOT/examples/project.lua#L7): `Number` — full · example.id\n- [`label`](file://$SDK_ROOT/examples/project.lua#L9): `String` — full · example.label\n- [`next_amount`](file://$SDK_ROOT/examples/project.lua#L10): `Number` — full · example.next_amount\n\n**Common functions**\n`as_type()`, `case()`, `coalesce()`, `count()`, `declare()`, `defined()`, `eq()`, `is()`, `is_not()`, `lag()`, `literal()`, `materialized_as()`, `ne()`, `parameter()`, `require_storage()`, `row_number()`, `top()`, `uniq()`, `with_namespace()`"
-        },
-        "range": {
-          "end": {
-            "character": 4,
-            "line": 6
-          },
-          "start": {
-            "character": 0,
-            "line": 6
-          }
-        }
-      }
-    ],
-    [
-      "examples/project.lua",
-      "hover",
-      6,
-      5,
-      {
-        "contents": {
-          "kind": "markdown",
-          "value": "**method:** `declare(...)`\n\n**Capability:** `typeql.dimensions`\n\n**Result:** `metric`\n\n**Arguments:** 2–3"
-        },
-        "range": {
-          "end": {
-            "character": 12,
-            "line": 6
-          },
-          "start": {
-            "character": 5,
-            "line": 6
-          }
-        }
-      }
-    ],
-    [
-      "examples/project.lua",
-      "completion",
-      6,
-      5,
-      {
-        "isIncomplete": false,
-        "items": [
-          {
-            "detail": "Common function · Symbol",
-            "kind": 2,
-            "label": "as_type",
-            "sortText": "3_as_type"
-          },
-          {
-            "detail": "Common function · Dimensions",
-            "kind": 2,
-            "label": "case",
-            "sortText": "3_case"
-          },
-          {
-            "detail": "Common function · Nullable",
-            "kind": 2,
-            "label": "coalesce",
-            "sortText": "3_coalesce"
-          },
-          {
-            "detail": "Common function · AggregateAny",
-            "kind": 2,
-            "label": "count",
-            "sortText": "3_count"
-          },
-          {
-            "detail": "Common function · Dimensions",
-            "kind": 2,
-            "label": "declare",
-            "sortText": "3_declare"
-          },
-          {
-            "detail": "Common function · Dimensions",
-            "kind": 2,
-            "label": "defined",
-            "sortText": "3_defined"
-          },
-          {
-            "detail": "Common function · Comparable",
-            "kind": 2,
-            "label": "eq",
-            "sortText": "3_eq"
-          },
-          {
-            "detail": "Common function · Symbol",
-            "kind": 2,
-            "label": "is",
-            "sortText": "3_is"
-          },
-          {
-            "detail": "Common function · Symbol",
-            "kind": 2,
-            "label": "is_not",
-            "sortText": "3_is_not"
-          },
-          {
-            "detail": "Common function · Window",
-            "kind": 2,
-            "label": "lag",
-            "sortText": "3_lag"
-          },
-          {
-            "detail": "Common function · Symbol",
-            "kind": 2,
-            "label": "literal",
-            "sortText": "3_literal"
-          },
-          {
-            "detail": "Common function · Dimensions",
-            "kind": 2,
-            "label": "materialized_as",
-            "sortText": "3_materialized_as"
-          },
-          {
-            "detail": "Common function · Comparable",
-            "kind": 2,
-            "label": "ne",
-            "sortText": "3_ne"
-          },
-          {
-            "detail": "Common function · Symbol",
-            "kind": 2,
-            "label": "parameter",
-            "sortText": "3_parameter"
-          },
-          {
-            "detail": "Common function · Dimensions",
-            "kind": 2,
-            "label": "require_storage",
-            "sortText": "3_require_storage"
-          },
-          {
-            "detail": "Common function · Window",
-            "kind": 2,
-            "label": "row_number",
-            "sortText": "3_row_number"
-          },
-          {
-            "detail": "Common function · Dimension",
-            "kind": 2,
-            "label": "top",
-            "sortText": "3_top"
-          },
-          {
-            "detail": "Common function · AggregateAny",
-            "kind": 2,
-            "label": "uniq",
-            "sortText": "3_uniq"
-          },
-          {
-            "detail": "Common function · Dimensions",
-            "kind": 2,
-            "label": "with_namespace",
-            "sortText": "3_with_namespace"
-          }
-        ]
-      }
-    ],
-    [
-      "examples/project.lua",
-      "completion",
-      6,
-      6,
-      {
-        "isIncomplete": false,
-        "items": [
-          {
-            "detail": "Common function · Dimensions",
-            "kind": 2,
-            "label": "declare",
-            "sortText": "3_declare"
-          },
-          {
-            "detail": "Common function · Dimensions",
-            "kind": 2,
-            "label": "defined",
-            "sortText": "3_defined"
-          }
-        ]
-      }
-    ],
-    [
-      "examples/project.lua",
-      "completion",
-      6,
-      7,
-      {
-        "isIncomplete": false,
-        "items": [
-          {
-            "detail": "Common function · Dimensions",
-            "kind": 2,
-            "label": "declare",
-            "sortText": "3_declare"
-          },
-          {
-            "detail": "Common function · Dimensions",
-            "kind": 2,
-            "label": "defined",
-            "sortText": "3_defined"
-          }
-        ]
-      }
-    ],
-    [
-      "examples/project.lua",
-      "completion",
-      6,
-      8,
-      {
-        "isIncomplete": false,
-        "items": [
-          {
-            "detail": "Common function · Dimensions",
-            "kind": 2,
-            "label": "declare",
-            "sortText": "3_declare"
-          }
-        ]
-      }
-    ],
-    [
-      "examples/project.lua",
-      "completion",
-      6,
-      9,
-      {
-        "isIncomplete": false,
-        "items": [
-          {
-            "detail": "Common function · Dimensions",
-            "kind": 2,
-            "label": "declare",
-            "sortText": "3_declare"
-          }
-        ]
-      }
-    ],
-    [
-      "examples/project.lua",
-      "completion",
-      6,
-      10,
-      {
-        "isIncomplete": false,
-        "items": [
-          {
-            "detail": "Common function · Dimensions",
-            "kind": 2,
-            "label": "declare",
-            "sortText": "3_declare"
-          }
-        ]
-      }
-    ],
-    [
-      "examples/project.lua",
-      "completion",
-      6,
-      11,
-      {
-        "isIncomplete": false,
-        "items": [
-          {
-            "detail": "Common function · Dimensions",
-            "kind": 2,
-            "label": "declare",
-            "sortText": "3_declare"
-          }
-        ]
-      }
-    ],
-    [
-      "examples/project.lua",
-      "completion",
-      6,
-      12,
-      {
-        "isIncomplete": false,
-        "items": [
-          {
-            "detail": "Common function · Dimensions",
-            "kind": 2,
-            "label": "declare",
-            "sortText": "3_declare"
-          }
-        ]
-      }
-    ],
-    [
-      "examples/project.lua",
-      "hover",
-      6,
-      19,
+      4,
+      34,
       {
         "contents": {
           "kind": "markdown",
@@ -2776,21 +2397,21 @@
     [
       "examples/project.lua",
       "hover",
-      6,
-      22,
+      4,
+      37,
       {
         "contents": {
           "kind": "markdown",
-          "value": "**dimension:** `Number`\n\nDeclared at [`Number`](file://$SDK_ROOT/lua/typeql/dimensions/builtins.lua#L5)\n\n**Binding:** [`typeql.Number`](file://$SDK_ROOT/lua/typeql/dimensions/builtins.lua#L5)\n\n**Functions**\n`abs()`, `ceil()`, `floor()`, `round()`, `to_datetime()`, `to_string()`\n\n**Common functions**\n`*()`, `+()`, `-()`, `/()`, `as_type()`, `avg()`, `case()`, `coalesce()`, `count()`, `defined()`, `eq()`, `gt()`, `gte()`, `is()`, `is_not()`, `lag()`, `literal()`, `lt()`, `lte()`, `materialized_as()`, `max()`, `min()`, `ne()`, `parameter()`, `require_storage()`, `row_number()`, `sum()`, `top()`, `unary -()`, `uniq()`, `with_namespace()`"
+          "value": "**dimension:** `Number`\n\nDeclared at [`Number`](file://$SDK_ROOT/lua/typeql/dimensions/builtins.lua#L5)\n\n**Binding:** [`typeql.Number`](file://$SDK_ROOT/lua/typeql/dimensions/builtins.lua#L5)\n\n**Functions**\n`abs()`, `ceil()`, `floor()`, `round()`, `to_datetime()`, `to_string()`\n\n**Common functions**\n`*()`, `+()`, `-()`, `/()`, `as_type()`, `avg()`, `case()`, `coalesce()`, `count()`, `defined()`, `eq()`, `first()`, `gt()`, `gte()`, `is()`, `is_not()`, `lag()`, `literal()`, `lt()`, `lte()`, `materialized_as()`, `max()`, `min()`, `ne()`, `parameter()`, `require_storage()`, `row_number()`, `sum()`, `top()`, `unary -()`, `uniq()`, `with_namespace()`"
         },
         "range": {
           "end": {
-            "character": 28,
-            "line": 6
+            "character": 43,
+            "line": 4
           },
           "start": {
-            "character": 22,
-            "line": 6
+            "character": 37,
+            "line": 4
           }
         }
       }
@@ -2798,8 +2419,8 @@
     [
       "examples/project.lua",
       "completion",
-      6,
-      22,
+      4,
+      37,
       {
         "isIncomplete": false,
         "items": [
@@ -3008,7 +2629,7 @@
             "sortText": "1_days"
           },
           {
-            "detail": "Lua function",
+            "detail": "tq.dimension{key = T} or tq.dimension(parent)",
             "kind": 3,
             "label": "dimension",
             "sortText": "1_dimension"
@@ -3121,8 +2742,8 @@
     [
       "examples/project.lua",
       "completion",
-      6,
-      23,
+      4,
+      38,
       {
         "isIncomplete": false,
         "items": [
@@ -3144,8 +2765,8 @@
     [
       "examples/project.lua",
       "completion",
-      6,
-      24,
+      4,
+      39,
       {
         "isIncomplete": false,
         "items": [
@@ -3161,8 +2782,8 @@
     [
       "examples/project.lua",
       "completion",
-      6,
-      25,
+      4,
+      40,
       {
         "isIncomplete": false,
         "items": [
@@ -3178,8 +2799,8 @@
     [
       "examples/project.lua",
       "completion",
-      6,
-      26,
+      4,
+      41,
       {
         "isIncomplete": false,
         "items": [
@@ -3195,8 +2816,8 @@
     [
       "examples/project.lua",
       "completion",
-      6,
-      27,
+      4,
+      42,
       {
         "isIncomplete": false,
         "items": [
@@ -3212,8 +2833,8 @@
     [
       "examples/project.lua",
       "completion",
-      6,
-      28,
+      4,
+      43,
       {
         "isIncomplete": false,
         "items": [
@@ -3229,12 +2850,163 @@
     [
       "examples/project.lua",
       "hover",
+      5,
+      6,
+      {
+        "contents": {
+          "kind": "markdown",
+          "value": "**dimension:** [`Item`](file://$SDK_ROOT/examples/project.lua#L5)\n\nDeclared at [`Item`](file://$SDK_ROOT/examples/project.lua#L5)\n\n**Binding:** [`example.Item`](file://$SDK_ROOT/examples/project.lua#L5)\n\n**Metrics**\n- [`adjusted`](file://$SDK_ROOT/examples/project.lua#L13): `Number` — full · example.adjusted\n- [`amount`](file://$SDK_ROOT/examples/project.lua#L8): `Number` — full · example.amount\n- [`label`](file://$SDK_ROOT/examples/project.lua#L9): `String` — full · example.label\n- [`next_amount`](file://$SDK_ROOT/examples/project.lua#L10): `Number` — full · example.next_amount\n\n**Common functions**\n`as_type()`, `case()`, `coalesce()`, `count()`, `declare()`, `defined()`, `eq()`, `first()`, `is()`, `is_not()`, `lag()`, `literal()`, `materialized_as()`, `ne()`, `parameter()`, `require_storage()`, `row_number()`, `top()`, `uniq()`, `with_namespace()`"
+        },
+        "range": {
+          "end": {
+            "character": 10,
+            "line": 5
+          },
+          "start": {
+            "character": 6,
+            "line": 5
+          }
+        }
+      }
+    ],
+    [
+      "examples/project.lua",
+      "hover",
+      5,
+      13,
+      {
+        "contents": {
+          "kind": "markdown",
+          "value": "**namespace:** `example`\n\n**Объявления в файлах**\n\n- [`examples/project.lua:5`](file://$SDK_ROOT/examples/project.lua#L5)"
+        },
+        "range": {
+          "end": {
+            "character": 20,
+            "line": 5
+          },
+          "start": {
+            "character": 13,
+            "line": 5
+          }
+        }
+      }
+    ],
+    [
+      "examples/project.lua",
+      "hover",
+      5,
+      21,
+      {
+        "contents": {
+          "kind": "markdown",
+          "value": "**dimension:** [`Item`](file://$SDK_ROOT/examples/project.lua#L5)\n\nDeclared at [`Item`](file://$SDK_ROOT/examples/project.lua#L5)\n\n**Binding:** [`example.Item`](file://$SDK_ROOT/examples/project.lua#L5)\n\n**Metrics**\n- [`adjusted`](file://$SDK_ROOT/examples/project.lua#L13): `Number` — full · example.adjusted\n- [`amount`](file://$SDK_ROOT/examples/project.lua#L8): `Number` — full · example.amount\n- [`label`](file://$SDK_ROOT/examples/project.lua#L9): `String` — full · example.label\n- [`next_amount`](file://$SDK_ROOT/examples/project.lua#L10): `Number` — full · example.next_amount\n\n**Common functions**\n`as_type()`, `case()`, `coalesce()`, `count()`, `declare()`, `defined()`, `eq()`, `first()`, `is()`, `is_not()`, `lag()`, `literal()`, `materialized_as()`, `ne()`, `parameter()`, `require_storage()`, `row_number()`, `top()`, `uniq()`, `with_namespace()`"
+        },
+        "range": {
+          "end": {
+            "character": 25,
+            "line": 5
+          },
+          "start": {
+            "character": 21,
+            "line": 5
+          }
+        }
+      }
+    ],
+    [
+      "examples/project.lua",
+      "completion",
+      5,
+      21,
+      {
+        "isIncomplete": false,
+        "items": [
+          {
+            "detail": "Item",
+            "kind": 7,
+            "label": "Item",
+            "sortText": "1_Item"
+          }
+        ]
+      }
+    ],
+    [
+      "examples/project.lua",
+      "completion",
+      5,
+      22,
+      {
+        "isIncomplete": false,
+        "items": [
+          {
+            "detail": "Item",
+            "kind": 7,
+            "label": "Item",
+            "sortText": "1_Item"
+          }
+        ]
+      }
+    ],
+    [
+      "examples/project.lua",
+      "completion",
+      5,
+      23,
+      {
+        "isIncomplete": false,
+        "items": [
+          {
+            "detail": "Item",
+            "kind": 7,
+            "label": "Item",
+            "sortText": "1_Item"
+          }
+        ]
+      }
+    ],
+    [
+      "examples/project.lua",
+      "completion",
+      5,
+      24,
+      {
+        "isIncomplete": false,
+        "items": [
+          {
+            "detail": "Item",
+            "kind": 7,
+            "label": "Item",
+            "sortText": "1_Item"
+          }
+        ]
+      }
+    ],
+    [
+      "examples/project.lua",
+      "completion",
+      5,
+      25,
+      {
+        "isIncomplete": false,
+        "items": [
+          {
+            "detail": "Item",
+            "kind": 7,
+            "label": "Item",
+            "sortText": "1_Item"
+          }
+        ]
+      }
+    ],
+    [
+      "examples/project.lua",
+      "hover",
       7,
       0,
       {
         "contents": {
           "kind": "markdown",
-          "value": "**dimension:** [`Item`](file://$SDK_ROOT/examples/project.lua#L5)\n\nDeclared at [`Item`](file://$SDK_ROOT/examples/project.lua#L5)\n\n**Binding:** [`example.Item`](file://$SDK_ROOT/examples/project.lua#L5)\n\n**Metrics**\n- [`adjusted`](file://$SDK_ROOT/examples/project.lua#L13): `Number` — full · example.adjusted\n- [`amount`](file://$SDK_ROOT/examples/project.lua#L8): `Number` — full · example.amount\n- [`id`](file://$SDK_ROOT/examples/project.lua#L7): `Number` — full · example.id\n- [`label`](file://$SDK_ROOT/examples/project.lua#L9): `String` — full · example.label\n- [`next_amount`](file://$SDK_ROOT/examples/project.lua#L10): `Number` — full · example.next_amount\n\n**Common functions**\n`as_type()`, `case()`, `coalesce()`, `count()`, `declare()`, `defined()`, `eq()`, `is()`, `is_not()`, `lag()`, `literal()`, `materialized_as()`, `ne()`, `parameter()`, `require_storage()`, `row_number()`, `top()`, `uniq()`, `with_namespace()`"
+          "value": "**dimension:** [`Item`](file://$SDK_ROOT/examples/project.lua#L5)\n\nDeclared at [`Item`](file://$SDK_ROOT/examples/project.lua#L5)\n\n**Binding:** [`example.Item`](file://$SDK_ROOT/examples/project.lua#L5)\n\n**Metrics**\n- [`adjusted`](file://$SDK_ROOT/examples/project.lua#L13): `Number` — full · example.adjusted\n- [`amount`](file://$SDK_ROOT/examples/project.lua#L8): `Number` — full · example.amount\n- [`label`](file://$SDK_ROOT/examples/project.lua#L9): `String` — full · example.label\n- [`next_amount`](file://$SDK_ROOT/examples/project.lua#L10): `Number` — full · example.next_amount\n\n**Common functions**\n`as_type()`, `case()`, `coalesce()`, `count()`, `declare()`, `defined()`, `eq()`, `first()`, `is()`, `is_not()`, `lag()`, `literal()`, `materialized_as()`, `ne()`, `parameter()`, `require_storage()`, `row_number()`, `top()`, `uniq()`, `with_namespace()`"
         },
         "range": {
           "end": {
@@ -3319,6 +3091,12 @@
             "kind": 2,
             "label": "eq",
             "sortText": "3_eq"
+          },
+          {
+            "detail": "Common function · AggregateAny",
+            "kind": 2,
+            "label": "first",
+            "sortText": "3_first"
           },
           {
             "detail": "Common function · Symbol",
@@ -3546,7 +3324,7 @@
       {
         "contents": {
           "kind": "markdown",
-          "value": "**dimension:** `Number`\n\nDeclared at [`Number`](file://$SDK_ROOT/lua/typeql/dimensions/builtins.lua#L5)\n\n**Binding:** [`typeql.Number`](file://$SDK_ROOT/lua/typeql/dimensions/builtins.lua#L5)\n\n**Functions**\n`abs()`, `ceil()`, `floor()`, `round()`, `to_datetime()`, `to_string()`\n\n**Common functions**\n`*()`, `+()`, `-()`, `/()`, `as_type()`, `avg()`, `case()`, `coalesce()`, `count()`, `defined()`, `eq()`, `gt()`, `gte()`, `is()`, `is_not()`, `lag()`, `literal()`, `lt()`, `lte()`, `materialized_as()`, `max()`, `min()`, `ne()`, `parameter()`, `require_storage()`, `row_number()`, `sum()`, `top()`, `unary -()`, `uniq()`, `with_namespace()`"
+          "value": "**dimension:** `Number`\n\nDeclared at [`Number`](file://$SDK_ROOT/lua/typeql/dimensions/builtins.lua#L5)\n\n**Binding:** [`typeql.Number`](file://$SDK_ROOT/lua/typeql/dimensions/builtins.lua#L5)\n\n**Functions**\n`abs()`, `ceil()`, `floor()`, `round()`, `to_datetime()`, `to_string()`\n\n**Common functions**\n`*()`, `+()`, `-()`, `/()`, `as_type()`, `avg()`, `case()`, `coalesce()`, `count()`, `defined()`, `eq()`, `first()`, `gt()`, `gte()`, `is()`, `is_not()`, `lag()`, `literal()`, `lt()`, `lte()`, `materialized_as()`, `max()`, `min()`, `ne()`, `parameter()`, `require_storage()`, `row_number()`, `sum()`, `top()`, `unary -()`, `uniq()`, `with_namespace()`"
         },
         "range": {
           "end": {
@@ -3773,7 +3551,7 @@
             "sortText": "1_days"
           },
           {
-            "detail": "Lua function",
+            "detail": "tq.dimension{key = T} or tq.dimension(parent)",
             "kind": 3,
             "label": "dimension",
             "sortText": "1_dimension"
@@ -3999,7 +3777,7 @@
       {
         "contents": {
           "kind": "markdown",
-          "value": "**dimension:** [`Item`](file://$SDK_ROOT/examples/project.lua#L5)\n\nDeclared at [`Item`](file://$SDK_ROOT/examples/project.lua#L5)\n\n**Binding:** [`example.Item`](file://$SDK_ROOT/examples/project.lua#L5)\n\n**Metrics**\n- [`adjusted`](file://$SDK_ROOT/examples/project.lua#L13): `Number` — full · example.adjusted\n- [`amount`](file://$SDK_ROOT/examples/project.lua#L8): `Number` — full · example.amount\n- [`id`](file://$SDK_ROOT/examples/project.lua#L7): `Number` — full · example.id\n- [`label`](file://$SDK_ROOT/examples/project.lua#L9): `String` — full · example.label\n- [`next_amount`](file://$SDK_ROOT/examples/project.lua#L10): `Number` — full · example.next_amount\n\n**Common functions**\n`as_type()`, `case()`, `coalesce()`, `count()`, `declare()`, `defined()`, `eq()`, `is()`, `is_not()`, `lag()`, `literal()`, `materialized_as()`, `ne()`, `parameter()`, `require_storage()`, `row_number()`, `top()`, `uniq()`, `with_namespace()`"
+          "value": "**dimension:** [`Item`](file://$SDK_ROOT/examples/project.lua#L5)\n\nDeclared at [`Item`](file://$SDK_ROOT/examples/project.lua#L5)\n\n**Binding:** [`example.Item`](file://$SDK_ROOT/examples/project.lua#L5)\n\n**Metrics**\n- [`adjusted`](file://$SDK_ROOT/examples/project.lua#L13): `Number` — full · example.adjusted\n- [`amount`](file://$SDK_ROOT/examples/project.lua#L8): `Number` — full · example.amount\n- [`label`](file://$SDK_ROOT/examples/project.lua#L9): `String` — full · example.label\n- [`next_amount`](file://$SDK_ROOT/examples/project.lua#L10): `Number` — full · example.next_amount\n\n**Common functions**\n`as_type()`, `case()`, `coalesce()`, `count()`, `declare()`, `defined()`, `eq()`, `first()`, `is()`, `is_not()`, `lag()`, `literal()`, `materialized_as()`, `ne()`, `parameter()`, `require_storage()`, `row_number()`, `top()`, `uniq()`, `with_namespace()`"
         },
         "range": {
           "end": {
@@ -4084,6 +3862,12 @@
             "kind": 2,
             "label": "eq",
             "sortText": "3_eq"
+          },
+          {
+            "detail": "Common function · AggregateAny",
+            "kind": 2,
+            "label": "first",
+            "sortText": "3_first"
           },
           {
             "detail": "Common function · Symbol",
@@ -4311,7 +4095,7 @@
       {
         "contents": {
           "kind": "markdown",
-          "value": "**dimension:** `String`\n\nDeclared at [`String`](file://$SDK_ROOT/lua/typeql/dimensions/builtins.lua#L4)\n\n**Binding:** [`typeql.String`](file://$SDK_ROOT/lua/typeql/dimensions/builtins.lua#L4)\n\n**Functions**\n`contains()`, `lower()`, `regexp_like()`, `split_part()`, `strip()`, `substring()`, `to_boolean()`, `to_date()`, `to_datetime()`, `to_number()`, `to_time()`, `upper()`\n\n**Common functions**\n`..()`, `as_type()`, `case()`, `coalesce()`, `count()`, `defined()`, `eq()`, `gt()`, `gte()`, `is()`, `is_not()`, `lag()`, `literal()`, `lt()`, `lte()`, `materialized_as()`, `max()`, `min()`, `ne()`, `parameter()`, `require_storage()`, `row_number()`, `top()`, `uniq()`, `with_namespace()`"
+          "value": "**dimension:** `String`\n\nDeclared at [`String`](file://$SDK_ROOT/lua/typeql/dimensions/builtins.lua#L4)\n\n**Binding:** [`typeql.String`](file://$SDK_ROOT/lua/typeql/dimensions/builtins.lua#L4)\n\n**Functions**\n`contains()`, `lower()`, `regexp_like()`, `split_part()`, `strip()`, `substring()`, `to_boolean()`, `to_date()`, `to_datetime()`, `to_number()`, `to_time()`, `upper()`\n\n**Common functions**\n`..()`, `as_type()`, `case()`, `coalesce()`, `count()`, `defined()`, `eq()`, `first()`, `gt()`, `gte()`, `is()`, `is_not()`, `lag()`, `literal()`, `lt()`, `lte()`, `materialized_as()`, `max()`, `min()`, `ne()`, `parameter()`, `require_storage()`, `row_number()`, `top()`, `uniq()`, `with_namespace()`"
         },
         "range": {
           "end": {
@@ -4538,7 +4322,7 @@
             "sortText": "1_days"
           },
           {
-            "detail": "Lua function",
+            "detail": "tq.dimension{key = T} or tq.dimension(parent)",
             "kind": 3,
             "label": "dimension",
             "sortText": "1_dimension"
@@ -4770,7 +4554,7 @@
       {
         "contents": {
           "kind": "markdown",
-          "value": "**dimension:** [`Item`](file://$SDK_ROOT/examples/project.lua#L5)\n\nDeclared at [`Item`](file://$SDK_ROOT/examples/project.lua#L5)\n\n**Binding:** [`example.Item`](file://$SDK_ROOT/examples/project.lua#L5)\n\n**Metrics**\n- [`adjusted`](file://$SDK_ROOT/examples/project.lua#L13): `Number` — full · example.adjusted\n- [`amount`](file://$SDK_ROOT/examples/project.lua#L8): `Number` — full · example.amount\n- [`id`](file://$SDK_ROOT/examples/project.lua#L7): `Number` — full · example.id\n- [`label`](file://$SDK_ROOT/examples/project.lua#L9): `String` — full · example.label\n- [`next_amount`](file://$SDK_ROOT/examples/project.lua#L10): `Number` — full · example.next_amount\n\n**Common functions**\n`as_type()`, `case()`, `coalesce()`, `count()`, `declare()`, `defined()`, `eq()`, `is()`, `is_not()`, `lag()`, `literal()`, `materialized_as()`, `ne()`, `parameter()`, `require_storage()`, `row_number()`, `top()`, `uniq()`, `with_namespace()`"
+          "value": "**dimension:** [`Item`](file://$SDK_ROOT/examples/project.lua#L5)\n\nDeclared at [`Item`](file://$SDK_ROOT/examples/project.lua#L5)\n\n**Binding:** [`example.Item`](file://$SDK_ROOT/examples/project.lua#L5)\n\n**Metrics**\n- [`adjusted`](file://$SDK_ROOT/examples/project.lua#L13): `Number` — full · example.adjusted\n- [`amount`](file://$SDK_ROOT/examples/project.lua#L8): `Number` — full · example.amount\n- [`label`](file://$SDK_ROOT/examples/project.lua#L9): `String` — full · example.label\n- [`next_amount`](file://$SDK_ROOT/examples/project.lua#L10): `Number` — full · example.next_amount\n\n**Common functions**\n`as_type()`, `case()`, `coalesce()`, `count()`, `declare()`, `defined()`, `eq()`, `first()`, `is()`, `is_not()`, `lag()`, `literal()`, `materialized_as()`, `ne()`, `parameter()`, `require_storage()`, `row_number()`, `top()`, `uniq()`, `with_namespace()`"
         },
         "range": {
           "end": {
@@ -4792,7 +4576,7 @@
       {
         "contents": {
           "kind": "markdown",
-          "value": "**metric:** [`Number`](file://$SDK_ROOT/lua/typeql/dimensions/builtins.lua#L5)\n\n**Domain:** [`Item`](file://$SDK_ROOT/examples/project.lua#L5) → [`Number`](file://$SDK_ROOT/lua/typeql/dimensions/builtins.lua#L5)\n\nDeclared at [`next_amount`](file://$SDK_ROOT/examples/project.lua#L10)\n\n**Binding:** [`example.next_amount`](file://$SDK_ROOT/examples/project.lua#L10)\n\n**TypeQL**\n\n    Item.amount + 1\n\n**Functions**\n`abs()`, `ceil()`, `floor()`, `round()`, `to_datetime()`, `to_string()`\n\n**Common functions**\n`*()`, `+()`, `-()`, `/()`, `as_type()`, `asof()`, `at()`, `avg()`, `coalesce()`, `count()`, `defined()`, `eq()`, `gt()`, `gte()`, `image()`, `is()`, `is_not()`, `lag()`, `literal()`, `lt()`, `lte()`, `max()`, `min()`, `ne()`, `parameter()`, `row_number()`, `sum()`, `top()`, `unary -()`, `uniq()`, `with_namespace()`"
+          "value": "**metric:** [`Number`](file://$SDK_ROOT/lua/typeql/dimensions/builtins.lua#L5)\n\n**Domain:** [`Item`](file://$SDK_ROOT/examples/project.lua#L5) → [`Number`](file://$SDK_ROOT/lua/typeql/dimensions/builtins.lua#L5)\n\nDeclared at [`next_amount`](file://$SDK_ROOT/examples/project.lua#L10)\n\n**Binding:** [`example.next_amount`](file://$SDK_ROOT/examples/project.lua#L10)\n\n**TypeQL**\n\n    Item.amount + 1\n\n**Functions**\n`abs()`, `ceil()`, `floor()`, `round()`, `to_datetime()`, `to_string()`\n\n**Common functions**\n`*()`, `+()`, `-()`, `/()`, `as_type()`, `asof()`, `at()`, `avg()`, `coalesce()`, `count()`, `defined()`, `eq()`, `first()`, `gt()`, `gte()`, `image()`, `is()`, `is_not()`, `lag()`, `literal()`, `lt()`, `lte()`, `max()`, `min()`, `ne()`, `parameter()`, `row_number()`, `sum()`, `top()`, `unary -()`, `uniq()`, `with_namespace()`"
         },
         "range": {
           "end": {
@@ -4835,11 +4619,7 @@
             "sortText": "1_amount"
           },
           {
-            "detail": "Number · full · example.id",
-            "documentation": {
-              "kind": "markdown",
-              "value": "\n\n**Binding:** [`example.id`](file://$SDK_ROOT/examples/project.lua#L7)\n\n**Imported in:** [`$SDK_ROOT/examples/project.lua`](file://$SDK_ROOT/examples/project.lua#L1)\n\n[`Declared at`](file://$SDK_ROOT/examples/project.lua#L7)"
-            },
+            "detail": "System ID · (type, key)",
             "kind": 5,
             "label": "id",
             "sortText": "1_id"
@@ -5106,7 +4886,7 @@
       {
         "contents": {
           "kind": "markdown",
-          "value": "**dimension:** [`Item`](file://$SDK_ROOT/examples/project.lua#L5)\n\nDeclared at [`Item`](file://$SDK_ROOT/examples/project.lua#L5)\n\n**Binding:** [`example.Item`](file://$SDK_ROOT/examples/project.lua#L5)\n\n**Metrics**\n- [`adjusted`](file://$SDK_ROOT/examples/project.lua#L13): `Number` — full · example.adjusted\n- [`amount`](file://$SDK_ROOT/examples/project.lua#L8): `Number` — full · example.amount\n- [`id`](file://$SDK_ROOT/examples/project.lua#L7): `Number` — full · example.id\n- [`label`](file://$SDK_ROOT/examples/project.lua#L9): `String` — full · example.label\n- [`next_amount`](file://$SDK_ROOT/examples/project.lua#L10): `Number` — full · example.next_amount\n\n**Common functions**\n`as_type()`, `case()`, `coalesce()`, `count()`, `declare()`, `defined()`, `eq()`, `is()`, `is_not()`, `lag()`, `literal()`, `materialized_as()`, `ne()`, `parameter()`, `require_storage()`, `row_number()`, `top()`, `uniq()`, `with_namespace()`"
+          "value": "**dimension:** [`Item`](file://$SDK_ROOT/examples/project.lua#L5)\n\nDeclared at [`Item`](file://$SDK_ROOT/examples/project.lua#L5)\n\n**Binding:** [`example.Item`](file://$SDK_ROOT/examples/project.lua#L5)\n\n**Metrics**\n- [`adjusted`](file://$SDK_ROOT/examples/project.lua#L13): `Number` — full · example.adjusted\n- [`amount`](file://$SDK_ROOT/examples/project.lua#L8): `Number` — full · example.amount\n- [`label`](file://$SDK_ROOT/examples/project.lua#L9): `String` — full · example.label\n- [`next_amount`](file://$SDK_ROOT/examples/project.lua#L10): `Number` — full · example.next_amount\n\n**Common functions**\n`as_type()`, `case()`, `coalesce()`, `count()`, `declare()`, `defined()`, `eq()`, `first()`, `is()`, `is_not()`, `lag()`, `literal()`, `materialized_as()`, `ne()`, `parameter()`, `require_storage()`, `row_number()`, `top()`, `uniq()`, `with_namespace()`"
         },
         "range": {
           "end": {
@@ -5128,7 +4908,7 @@
       {
         "contents": {
           "kind": "markdown",
-          "value": "**metric:** [`Number`](file://$SDK_ROOT/lua/typeql/dimensions/builtins.lua#L5)\n\n**Domain:** [`Item`](file://$SDK_ROOT/examples/project.lua#L5) → [`Number`](file://$SDK_ROOT/lua/typeql/dimensions/builtins.lua#L5)\n\nDeclared at [`amount`](file://$SDK_ROOT/examples/project.lua#L8)\n\n**Binding:** [`example.amount`](file://$SDK_ROOT/examples/project.lua#L8)\n\n**Imported in:** [`$SDK_ROOT/examples/project.lua`](file://$SDK_ROOT/examples/project.lua#L1)\n\n**Functions**\n`abs()`, `ceil()`, `floor()`, `round()`, `to_datetime()`, `to_string()`\n\n**Common functions**\n`*()`, `+()`, `-()`, `/()`, `as_type()`, `asof()`, `at()`, `avg()`, `coalesce()`, `count()`, `defined()`, `eq()`, `gt()`, `gte()`, `image()`, `is()`, `is_not()`, `lag()`, `literal()`, `lt()`, `lte()`, `max()`, `min()`, `ne()`, `parameter()`, `row_number()`, `sum()`, `top()`, `unary -()`, `uniq()`, `with_namespace()`"
+          "value": "**metric:** [`Number`](file://$SDK_ROOT/lua/typeql/dimensions/builtins.lua#L5)\n\n**Domain:** [`Item`](file://$SDK_ROOT/examples/project.lua#L5) → [`Number`](file://$SDK_ROOT/lua/typeql/dimensions/builtins.lua#L5)\n\nDeclared at [`amount`](file://$SDK_ROOT/examples/project.lua#L8)\n\n**Binding:** [`example.amount`](file://$SDK_ROOT/examples/project.lua#L8)\n\n**Imported in:** [`$SDK_ROOT/examples/project.lua`](file://$SDK_ROOT/examples/project.lua#L1)\n\n**Functions**\n`abs()`, `ceil()`, `floor()`, `round()`, `to_datetime()`, `to_string()`\n\n**Common functions**\n`*()`, `+()`, `-()`, `/()`, `as_type()`, `asof()`, `at()`, `avg()`, `coalesce()`, `count()`, `defined()`, `eq()`, `first()`, `gt()`, `gte()`, `image()`, `is()`, `is_not()`, `lag()`, `literal()`, `lt()`, `lte()`, `max()`, `min()`, `ne()`, `parameter()`, `row_number()`, `sum()`, `top()`, `unary -()`, `uniq()`, `with_namespace()`"
         },
         "range": {
           "end": {
@@ -5171,11 +4951,7 @@
             "sortText": "1_amount"
           },
           {
-            "detail": "Number · full · example.id",
-            "documentation": {
-              "kind": "markdown",
-              "value": "\n\n**Binding:** [`example.id`](file://$SDK_ROOT/examples/project.lua#L7)\n\n**Imported in:** [`$SDK_ROOT/examples/project.lua`](file://$SDK_ROOT/examples/project.lua#L1)\n\n[`Declared at`](file://$SDK_ROOT/examples/project.lua#L7)"
-            },
+            "detail": "System ID · (type, key)",
             "kind": 5,
             "label": "id",
             "sortText": "1_id"
@@ -5347,7 +5123,7 @@
       {
         "contents": {
           "kind": "markdown",
-          "value": "**metric:** [`Number`](file://$SDK_ROOT/lua/typeql/dimensions/builtins.lua#L5)\n\n**Domain:** [`Item`](file://$SDK_ROOT/examples/project.lua#L5) → [`Number`](file://$SDK_ROOT/lua/typeql/dimensions/builtins.lua#L5)\n\n**Functions**\n`abs()`, `ceil()`, `floor()`, `round()`, `to_datetime()`, `to_string()`\n\n**Common functions**\n`*()`, `+()`, `-()`, `/()`, `as_type()`, `asof()`, `at()`, `avg()`, `coalesce()`, `count()`, `defined()`, `eq()`, `gt()`, `gte()`, `image()`, `is()`, `is_not()`, `lag()`, `literal()`, `lt()`, `lte()`, `max()`, `min()`, `ne()`, `parameter()`, `row_number()`, `sum()`, `top()`, `unary -()`, `uniq()`, `with_namespace()`"
+          "value": "**metric:** [`Number`](file://$SDK_ROOT/lua/typeql/dimensions/builtins.lua#L5)\n\n**Domain:** [`Item`](file://$SDK_ROOT/examples/project.lua#L5) → [`Number`](file://$SDK_ROOT/lua/typeql/dimensions/builtins.lua#L5)\n\n**Functions**\n`abs()`, `ceil()`, `floor()`, `round()`, `to_datetime()`, `to_string()`\n\n**Common functions**\n`*()`, `+()`, `-()`, `/()`, `as_type()`, `asof()`, `at()`, `avg()`, `coalesce()`, `count()`, `defined()`, `eq()`, `first()`, `gt()`, `gte()`, `image()`, `is()`, `is_not()`, `lag()`, `literal()`, `lt()`, `lte()`, `max()`, `min()`, `ne()`, `parameter()`, `row_number()`, `sum()`, `top()`, `unary -()`, `uniq()`, `with_namespace()`"
         },
         "range": {
           "end": {
@@ -5369,7 +5145,7 @@
       {
         "contents": {
           "kind": "markdown",
-          "value": "**dimension:** [`Item`](file://$SDK_ROOT/examples/project.lua#L5)\n\nDeclared at [`Item`](file://$SDK_ROOT/examples/project.lua#L5)\n\n**Binding:** [`example.Item`](file://$SDK_ROOT/examples/project.lua#L5)\n\n**Metrics**\n- [`adjusted`](file://$SDK_ROOT/examples/project.lua#L13): `Number` — full · example.adjusted\n- [`amount`](file://$SDK_ROOT/examples/project.lua#L8): `Number` — full · example.amount\n- [`id`](file://$SDK_ROOT/examples/project.lua#L7): `Number` — full · example.id\n- [`label`](file://$SDK_ROOT/examples/project.lua#L9): `String` — full · example.label\n- [`next_amount`](file://$SDK_ROOT/examples/project.lua#L10): `Number` — full · example.next_amount\n\n**Common functions**\n`as_type()`, `case()`, `coalesce()`, `count()`, `declare()`, `defined()`, `eq()`, `is()`, `is_not()`, `lag()`, `literal()`, `materialized_as()`, `ne()`, `parameter()`, `require_storage()`, `row_number()`, `top()`, `uniq()`, `with_namespace()`"
+          "value": "**dimension:** [`Item`](file://$SDK_ROOT/examples/project.lua#L5)\n\nDeclared at [`Item`](file://$SDK_ROOT/examples/project.lua#L5)\n\n**Binding:** [`example.Item`](file://$SDK_ROOT/examples/project.lua#L5)\n\n**Metrics**\n- [`adjusted`](file://$SDK_ROOT/examples/project.lua#L13): `Number` — full · example.adjusted\n- [`amount`](file://$SDK_ROOT/examples/project.lua#L8): `Number` — full · example.amount\n- [`label`](file://$SDK_ROOT/examples/project.lua#L9): `String` — full · example.label\n- [`next_amount`](file://$SDK_ROOT/examples/project.lua#L10): `Number` — full · example.next_amount\n\n**Common functions**\n`as_type()`, `case()`, `coalesce()`, `count()`, `declare()`, `defined()`, `eq()`, `first()`, `is()`, `is_not()`, `lag()`, `literal()`, `materialized_as()`, `ne()`, `parameter()`, `require_storage()`, `row_number()`, `top()`, `uniq()`, `with_namespace()`"
         },
         "range": {
           "end": {
@@ -5391,7 +5167,7 @@
       {
         "contents": {
           "kind": "markdown",
-          "value": "**metric:** [`Number`](file://$SDK_ROOT/lua/typeql/dimensions/builtins.lua#L5)\n\n**Domain:** [`Item`](file://$SDK_ROOT/examples/project.lua#L5) → [`Number`](file://$SDK_ROOT/lua/typeql/dimensions/builtins.lua#L5)\n\nDeclared at [`amount`](file://$SDK_ROOT/examples/project.lua#L8)\n\n**Binding:** [`example.amount`](file://$SDK_ROOT/examples/project.lua#L8)\n\n**Imported in:** [`$SDK_ROOT/examples/project.lua`](file://$SDK_ROOT/examples/project.lua#L1)\n\n**Functions**\n`abs()`, `ceil()`, `floor()`, `round()`, `to_datetime()`, `to_string()`\n\n**Common functions**\n`*()`, `+()`, `-()`, `/()`, `as_type()`, `asof()`, `at()`, `avg()`, `coalesce()`, `count()`, `defined()`, `eq()`, `gt()`, `gte()`, `image()`, `is()`, `is_not()`, `lag()`, `literal()`, `lt()`, `lte()`, `max()`, `min()`, `ne()`, `parameter()`, `row_number()`, `sum()`, `top()`, `unary -()`, `uniq()`, `with_namespace()`"
+          "value": "**metric:** [`Number`](file://$SDK_ROOT/lua/typeql/dimensions/builtins.lua#L5)\n\n**Domain:** [`Item`](file://$SDK_ROOT/examples/project.lua#L5) → [`Number`](file://$SDK_ROOT/lua/typeql/dimensions/builtins.lua#L5)\n\nDeclared at [`amount`](file://$SDK_ROOT/examples/project.lua#L8)\n\n**Binding:** [`example.amount`](file://$SDK_ROOT/examples/project.lua#L8)\n\n**Imported in:** [`$SDK_ROOT/examples/project.lua`](file://$SDK_ROOT/examples/project.lua#L1)\n\n**Functions**\n`abs()`, `ceil()`, `floor()`, `round()`, `to_datetime()`, `to_string()`\n\n**Common functions**\n`*()`, `+()`, `-()`, `/()`, `as_type()`, `asof()`, `at()`, `avg()`, `coalesce()`, `count()`, `defined()`, `eq()`, `first()`, `gt()`, `gte()`, `image()`, `is()`, `is_not()`, `lag()`, `literal()`, `lt()`, `lte()`, `max()`, `min()`, `ne()`, `parameter()`, `row_number()`, `sum()`, `top()`, `unary -()`, `uniq()`, `with_namespace()`"
         },
         "range": {
           "end": {
@@ -5434,11 +5210,7 @@
             "sortText": "1_amount"
           },
           {
-            "detail": "Number · full · example.id",
-            "documentation": {
-              "kind": "markdown",
-              "value": "\n\n**Binding:** [`example.id`](file://$SDK_ROOT/examples/project.lua#L7)\n\n**Imported in:** [`$SDK_ROOT/examples/project.lua`](file://$SDK_ROOT/examples/project.lua#L1)\n\n[`Declared at`](file://$SDK_ROOT/examples/project.lua#L7)"
-            },
+            "detail": "System ID · (type, key)",
             "kind": 5,
             "label": "id",
             "sortText": "1_id"
@@ -5610,7 +5382,7 @@
       {
         "contents": {
           "kind": "markdown",
-          "value": "**dimension:** [`Item`](file://$SDK_ROOT/examples/project.lua#L5)\n\nDeclared at [`Item`](file://$SDK_ROOT/examples/project.lua#L5)\n\n**Binding:** [`example.Item`](file://$SDK_ROOT/examples/project.lua#L5)\n\n**Metrics**\n- [`adjusted`](file://$SDK_ROOT/examples/project.lua#L13): `Number` — full · example.adjusted\n- [`amount`](file://$SDK_ROOT/examples/project.lua#L8): `Number` — full · example.amount\n- [`id`](file://$SDK_ROOT/examples/project.lua#L7): `Number` — full · example.id\n- [`label`](file://$SDK_ROOT/examples/project.lua#L9): `String` — full · example.label\n- [`next_amount`](file://$SDK_ROOT/examples/project.lua#L10): `Number` — full · example.next_amount\n\n**Common functions**\n`as_type()`, `case()`, `coalesce()`, `count()`, `declare()`, `defined()`, `eq()`, `is()`, `is_not()`, `lag()`, `literal()`, `materialized_as()`, `ne()`, `parameter()`, `require_storage()`, `row_number()`, `top()`, `uniq()`, `with_namespace()`"
+          "value": "**dimension:** [`Item`](file://$SDK_ROOT/examples/project.lua#L5)\n\nDeclared at [`Item`](file://$SDK_ROOT/examples/project.lua#L5)\n\n**Binding:** [`example.Item`](file://$SDK_ROOT/examples/project.lua#L5)\n\n**Metrics**\n- [`adjusted`](file://$SDK_ROOT/examples/project.lua#L13): `Number` — full · example.adjusted\n- [`amount`](file://$SDK_ROOT/examples/project.lua#L8): `Number` — full · example.amount\n- [`label`](file://$SDK_ROOT/examples/project.lua#L9): `String` — full · example.label\n- [`next_amount`](file://$SDK_ROOT/examples/project.lua#L10): `Number` — full · example.next_amount\n\n**Common functions**\n`as_type()`, `case()`, `coalesce()`, `count()`, `declare()`, `defined()`, `eq()`, `first()`, `is()`, `is_not()`, `lag()`, `literal()`, `materialized_as()`, `ne()`, `parameter()`, `require_storage()`, `row_number()`, `top()`, `uniq()`, `with_namespace()`"
         },
         "range": {
           "end": {
@@ -5632,7 +5404,7 @@
       {
         "contents": {
           "kind": "markdown",
-          "value": "**metric:** [`Number`](file://$SDK_ROOT/lua/typeql/dimensions/builtins.lua#L5)\n\n**Domain:** [`Item`](file://$SDK_ROOT/examples/project.lua#L5) → [`Number`](file://$SDK_ROOT/lua/typeql/dimensions/builtins.lua#L5)\n\nDeclared at [`adjusted`](file://$SDK_ROOT/examples/project.lua#L13)\n\n**Binding:** [`example.adjusted`](file://$SDK_ROOT/examples/project.lua#L13)\n\n**TypeQL**\n\n    Item.amount * 2 + 1\n\n**Functions**\n`abs()`, `ceil()`, `floor()`, `round()`, `to_datetime()`, `to_string()`\n\n**Common functions**\n`*()`, `+()`, `-()`, `/()`, `as_type()`, `asof()`, `at()`, `avg()`, `coalesce()`, `count()`, `defined()`, `eq()`, `gt()`, `gte()`, `image()`, `is()`, `is_not()`, `lag()`, `literal()`, `lt()`, `lte()`, `max()`, `min()`, `ne()`, `parameter()`, `row_number()`, `sum()`, `top()`, `unary -()`, `uniq()`, `with_namespace()`"
+          "value": "**metric:** [`Number`](file://$SDK_ROOT/lua/typeql/dimensions/builtins.lua#L5)\n\n**Domain:** [`Item`](file://$SDK_ROOT/examples/project.lua#L5) → [`Number`](file://$SDK_ROOT/lua/typeql/dimensions/builtins.lua#L5)\n\nDeclared at [`adjusted`](file://$SDK_ROOT/examples/project.lua#L13)\n\n**Binding:** [`example.adjusted`](file://$SDK_ROOT/examples/project.lua#L13)\n\n**TypeQL**\n\n    Item.amount * 2 + 1\n\n**Functions**\n`abs()`, `ceil()`, `floor()`, `round()`, `to_datetime()`, `to_string()`\n\n**Common functions**\n`*()`, `+()`, `-()`, `/()`, `as_type()`, `asof()`, `at()`, `avg()`, `coalesce()`, `count()`, `defined()`, `eq()`, `first()`, `gt()`, `gte()`, `image()`, `is()`, `is_not()`, `lag()`, `literal()`, `lt()`, `lte()`, `max()`, `min()`, `ne()`, `parameter()`, `row_number()`, `sum()`, `top()`, `unary -()`, `uniq()`, `with_namespace()`"
         },
         "range": {
           "end": {
@@ -5675,11 +5447,7 @@
             "sortText": "1_amount"
           },
           {
-            "detail": "Number · full · example.id",
-            "documentation": {
-              "kind": "markdown",
-              "value": "\n\n**Binding:** [`example.id`](file://$SDK_ROOT/examples/project.lua#L7)\n\n**Imported in:** [`$SDK_ROOT/examples/project.lua`](file://$SDK_ROOT/examples/project.lua#L1)\n\n[`Declared at`](file://$SDK_ROOT/examples/project.lua#L7)"
-            },
+            "detail": "System ID · (type, key)",
             "kind": 5,
             "label": "id",
             "sortText": "1_id"
@@ -5893,7 +5661,7 @@
       {
         "contents": {
           "kind": "markdown",
-          "value": "**metric:** [`Number`](file://$SDK_ROOT/lua/typeql/dimensions/builtins.lua#L5)\n\n**Domain:** [`Item`](file://$SDK_ROOT/examples/project.lua#L5) → [`Number`](file://$SDK_ROOT/lua/typeql/dimensions/builtins.lua#L5)\n\n**Functions**\n`abs()`, `ceil()`, `floor()`, `round()`, `to_datetime()`, `to_string()`\n\n**Common functions**\n`*()`, `+()`, `-()`, `/()`, `as_type()`, `asof()`, `at()`, `avg()`, `coalesce()`, `count()`, `defined()`, `eq()`, `gt()`, `gte()`, `image()`, `is()`, `is_not()`, `lag()`, `literal()`, `lt()`, `lte()`, `max()`, `min()`, `ne()`, `parameter()`, `row_number()`, `sum()`, `top()`, `unary -()`, `uniq()`, `with_namespace()`"
+          "value": "**metric:** [`Number`](file://$SDK_ROOT/lua/typeql/dimensions/builtins.lua#L5)\n\n**Domain:** [`Item`](file://$SDK_ROOT/examples/project.lua#L5) → [`Number`](file://$SDK_ROOT/lua/typeql/dimensions/builtins.lua#L5)\n\n**Functions**\n`abs()`, `ceil()`, `floor()`, `round()`, `to_datetime()`, `to_string()`\n\n**Common functions**\n`*()`, `+()`, `-()`, `/()`, `as_type()`, `asof()`, `at()`, `avg()`, `coalesce()`, `count()`, `defined()`, `eq()`, `first()`, `gt()`, `gte()`, `image()`, `is()`, `is_not()`, `lag()`, `literal()`, `lt()`, `lte()`, `max()`, `min()`, `ne()`, `parameter()`, `row_number()`, `sum()`, `top()`, `unary -()`, `uniq()`, `with_namespace()`"
         },
         "range": {
           "end": {
@@ -5915,7 +5683,17 @@
       {
         "contents": {
           "kind": "markdown",
-          "value": "**namespace:** `example_storage`"
+          "value": "**namespace:** `example_storage`\n\n**Объявления в файлах**\n\n- [`examples/project.lua:20`](file://$SDK_ROOT/examples/project.lua#L20)"
+        },
+        "range": {
+          "end": {
+            "character": 13,
+            "line": 14
+          },
+          "start": {
+            "character": 6,
+            "line": 14
+          }
         }
       }
     ],
@@ -5939,7 +5717,7 @@
       {
         "contents": {
           "kind": "markdown",
-          "value": "**function:** `Lua function`\n\nDeclared at [`namespace`](file://$SDK_ROOT/lua/typeql/namespaces.lua#function:namespace)\n\n```lua\nnamespace(name)\n```"
+          "value": "**function:** `Lua function`\n\nDeclared at [`namespace`](file://$SDK_ROOT/lua/typeql/namespaces.lua#function:namespace)\n\nВозвращает общее пространство имён проекта. В разных файлах можно добавлять\nв него объекты и обращаться к ним по имени, например `shop.Item`.\nДля импорта метрик в текущий файл вызовите `tq.use(shop)`.\n\n```lua\nnamespace(name)\n```\n\n**namespace:** `example_storage`\n\n**Объявления в файлах**\n\n- [`examples/project.lua:20`](file://$SDK_ROOT/examples/project.lua#L20)"
         },
         "range": {
           "end": {
@@ -6166,7 +5944,7 @@
             "sortText": "1_days"
           },
           {
-            "detail": "Lua function",
+            "detail": "tq.dimension{key = T} or tq.dimension(parent)",
             "kind": 3,
             "label": "dimension",
             "sortText": "1_dimension"
@@ -6432,12 +6210,34 @@
     [
       "examples/project.lua",
       "hover",
+      14,
+      29,
+      {
+        "contents": {
+          "kind": "markdown",
+          "value": "**namespace:** `example_storage`\n\n**Объявления в файлах**\n\n- [`examples/project.lua:20`](file://$SDK_ROOT/examples/project.lua#L20)"
+        },
+        "range": {
+          "end": {
+            "character": 46,
+            "line": 14
+          },
+          "start": {
+            "character": 29,
+            "line": 14
+          }
+        }
+      }
+    ],
+    [
+      "examples/project.lua",
+      "hover",
       15,
       6,
       {
         "contents": {
           "kind": "markdown",
-          "value": "**table:** `example.ITEMS`\n\n**Rows:** [`Item`](file://$SDK_ROOT/examples/project.lua#L5)\n\n`t.name` reads the metric `name` of the rows.\n\n**Metrics**\n- [`adjusted`](file://$SDK_ROOT/examples/project.lua#L13): `Number` — full · example.adjusted\n- [`amount`](file://$SDK_ROOT/examples/project.lua#L8): `Number` — full · example.amount\n- [`id`](file://$SDK_ROOT/examples/project.lua#L7): `Number` — full · example.id\n- [`label`](file://$SDK_ROOT/examples/project.lua#L9): `String` — full · example.label\n- [`next_amount`](file://$SDK_ROOT/examples/project.lua#L10): `Number` — full · example.next_amount\n\n**Functions**\n`with_inverse()`"
+          "value": "**table:** `example.ITEMS`\n\n**Rows:** [`Item`](file://$SDK_ROOT/examples/project.lua#L5)\n\n`t.name` reads the metric `name` of the rows.\n\n**Metrics**\n- [`adjusted`](file://$SDK_ROOT/examples/project.lua#L13): `Number` — full · example.adjusted\n- [`amount`](file://$SDK_ROOT/examples/project.lua#L8): `Number` — full · example.amount\n- [`label`](file://$SDK_ROOT/examples/project.lua#L9): `String` — full · example.label\n- [`next_amount`](file://$SDK_ROOT/examples/project.lua#L10): `Number` — full · example.next_amount\n\n**Functions**\n`with_inverse()`"
         },
         "range": {
           "end": {
@@ -6459,7 +6259,7 @@
       {
         "contents": {
           "kind": "markdown",
-          "value": "**dimension:** [`Item`](file://$SDK_ROOT/examples/project.lua#L5)\n\nDeclared at [`Item`](file://$SDK_ROOT/examples/project.lua#L5)\n\n**Binding:** [`example.Item`](file://$SDK_ROOT/examples/project.lua#L5)\n\n**Metrics**\n- [`adjusted`](file://$SDK_ROOT/examples/project.lua#L13): `Number` — full · example.adjusted\n- [`amount`](file://$SDK_ROOT/examples/project.lua#L8): `Number` — full · example.amount\n- [`id`](file://$SDK_ROOT/examples/project.lua#L7): `Number` — full · example.id\n- [`label`](file://$SDK_ROOT/examples/project.lua#L9): `String` — full · example.label\n- [`next_amount`](file://$SDK_ROOT/examples/project.lua#L10): `Number` — full · example.next_amount\n\n**Common functions**\n`as_type()`, `case()`, `coalesce()`, `count()`, `declare()`, `defined()`, `eq()`, `is()`, `is_not()`, `lag()`, `literal()`, `materialized_as()`, `ne()`, `parameter()`, `require_storage()`, `row_number()`, `top()`, `uniq()`, `with_namespace()`"
+          "value": "**dimension:** [`Item`](file://$SDK_ROOT/examples/project.lua#L5)\n\nDeclared at [`Item`](file://$SDK_ROOT/examples/project.lua#L5)\n\n**Binding:** [`example.Item`](file://$SDK_ROOT/examples/project.lua#L5)\n\n**Metrics**\n- [`adjusted`](file://$SDK_ROOT/examples/project.lua#L13): `Number` — full · example.adjusted\n- [`amount`](file://$SDK_ROOT/examples/project.lua#L8): `Number` — full · example.amount\n- [`label`](file://$SDK_ROOT/examples/project.lua#L9): `String` — full · example.label\n- [`next_amount`](file://$SDK_ROOT/examples/project.lua#L10): `Number` — full · example.next_amount\n\n**Common functions**\n`as_type()`, `case()`, `coalesce()`, `count()`, `declare()`, `defined()`, `eq()`, `first()`, `is()`, `is_not()`, `lag()`, `literal()`, `materialized_as()`, `ne()`, `parameter()`, `require_storage()`, `row_number()`, `top()`, `uniq()`, `with_namespace()`"
         },
         "range": {
           "end": {
@@ -6544,6 +6344,12 @@
             "kind": 2,
             "label": "eq",
             "sortText": "3_eq"
+          },
+          {
+            "detail": "Common function · AggregateAny",
+            "kind": 2,
+            "label": "first",
+            "sortText": "3_first"
           },
           {
             "detail": "Common function · Symbol",
@@ -7122,7 +6928,7 @@
             "sortText": "1_days"
           },
           {
-            "detail": "Lua function",
+            "detail": "tq.dimension{key = T} or tq.dimension(parent)",
             "kind": 3,
             "label": "dimension",
             "sortText": "1_dimension"
@@ -7365,7 +7171,7 @@
       {
         "contents": {
           "kind": "markdown",
-          "value": "**table:** `example.ITEMS`\n\n**Rows:** [`Item`](file://$SDK_ROOT/examples/project.lua#L5)\n\n`t.name` reads the metric `name` of the rows.\n\n**Metrics**\n- [`adjusted`](file://$SDK_ROOT/examples/project.lua#L13): `Number` — full · example.adjusted\n- [`amount`](file://$SDK_ROOT/examples/project.lua#L8): `Number` — full · example.amount\n- [`id`](file://$SDK_ROOT/examples/project.lua#L7): `Number` — full · example.id\n- [`label`](file://$SDK_ROOT/examples/project.lua#L9): `String` — full · example.label\n- [`next_amount`](file://$SDK_ROOT/examples/project.lua#L10): `Number` — full · example.next_amount\n\n**Functions**\n`with_inverse()`"
+          "value": "**table:** `example.ITEMS`\n\n**Rows:** [`Item`](file://$SDK_ROOT/examples/project.lua#L5)\n\n`t.name` reads the metric `name` of the rows.\n\n**Metrics**\n- [`adjusted`](file://$SDK_ROOT/examples/project.lua#L13): `Number` — full · example.adjusted\n- [`amount`](file://$SDK_ROOT/examples/project.lua#L8): `Number` — full · example.amount\n- [`label`](file://$SDK_ROOT/examples/project.lua#L9): `String` — full · example.label\n- [`next_amount`](file://$SDK_ROOT/examples/project.lua#L10): `Number` — full · example.next_amount\n\n**Functions**\n`with_inverse()`"
         },
         "range": {
           "end": {
@@ -7415,11 +7221,7 @@
             "sortText": "1_amount"
           },
           {
-            "detail": "Number · full · example.id",
-            "documentation": {
-              "kind": "markdown",
-              "value": "\n\n**Binding:** [`example.id`](file://$SDK_ROOT/examples/project.lua#L7)\n\n**Imported in:** [`$SDK_ROOT/examples/project.lua`](file://$SDK_ROOT/examples/project.lua#L1)\n\n[`Declared at`](file://$SDK_ROOT/examples/project.lua#L7)"
-            },
+            "detail": "System ID · (type, key)",
             "kind": 5,
             "label": "id",
             "sortText": "1_id"
@@ -7475,7 +7277,7 @@
       {
         "contents": {
           "kind": "markdown",
-          "value": "**dimension:** [`Item`](file://$SDK_ROOT/examples/project.lua#L5)\n\nDeclared at [`Item`](file://$SDK_ROOT/examples/project.lua#L5)\n\n**Binding:** [`example.Item`](file://$SDK_ROOT/examples/project.lua#L5)\n\n**Metrics**\n- [`adjusted`](file://$SDK_ROOT/examples/project.lua#L13): `Number` — full · example.adjusted\n- [`amount`](file://$SDK_ROOT/examples/project.lua#L8): `Number` — full · example.amount\n- [`id`](file://$SDK_ROOT/examples/project.lua#L7): `Number` — full · example.id\n- [`label`](file://$SDK_ROOT/examples/project.lua#L9): `String` — full · example.label\n- [`next_amount`](file://$SDK_ROOT/examples/project.lua#L10): `Number` — full · example.next_amount\n\n**Common functions**\n`as_type()`, `case()`, `coalesce()`, `count()`, `declare()`, `defined()`, `eq()`, `is()`, `is_not()`, `lag()`, `literal()`, `materialized_as()`, `ne()`, `parameter()`, `require_storage()`, `row_number()`, `top()`, `uniq()`, `with_namespace()`"
+          "value": "**dimension:** [`Item`](file://$SDK_ROOT/examples/project.lua#L5)\n\nDeclared at [`Item`](file://$SDK_ROOT/examples/project.lua#L5)\n\n**Binding:** [`example.Item`](file://$SDK_ROOT/examples/project.lua#L5)\n\n**Metrics**\n- [`adjusted`](file://$SDK_ROOT/examples/project.lua#L13): `Number` — full · example.adjusted\n- [`amount`](file://$SDK_ROOT/examples/project.lua#L8): `Number` — full · example.amount\n- [`label`](file://$SDK_ROOT/examples/project.lua#L9): `String` — full · example.label\n- [`next_amount`](file://$SDK_ROOT/examples/project.lua#L10): `Number` — full · example.next_amount\n\n**Common functions**\n`as_type()`, `case()`, `coalesce()`, `count()`, `declare()`, `defined()`, `eq()`, `first()`, `is()`, `is_not()`, `lag()`, `literal()`, `materialized_as()`, `ne()`, `parameter()`, `require_storage()`, `row_number()`, `top()`, `uniq()`, `with_namespace()`"
         },
         "range": {
           "end": {
@@ -7494,22 +7296,7 @@
       "hover",
       16,
       16,
-      {
-        "contents": {
-          "kind": "markdown",
-          "value": "**metric:** [`Number`](file://$SDK_ROOT/lua/typeql/dimensions/builtins.lua#L5)\n\n**Domain:** [`Item`](file://$SDK_ROOT/examples/project.lua#L5) → [`Number`](file://$SDK_ROOT/lua/typeql/dimensions/builtins.lua#L5)\n\nDeclared at [`id`](file://$SDK_ROOT/examples/project.lua#L7)\n\n**Binding:** [`example.id`](file://$SDK_ROOT/examples/project.lua#L7)\n\n**Imported in:** [`$SDK_ROOT/examples/project.lua`](file://$SDK_ROOT/examples/project.lua#L1)\n\nInvertible on its image.\n\n**Functions**\n`abs()`, `ceil()`, `floor()`, `round()`, `to_datetime()`, `to_string()`\n\n**Common functions**\n`*()`, `+()`, `-()`, `/()`, `as_type()`, `asof()`, `at()`, `avg()`, `coalesce()`, `count()`, `defined()`, `eq()`, `gt()`, `gte()`, `image()`, `is()`, `is_not()`, `lag()`, `literal()`, `lt()`, `lte()`, `max()`, `min()`, `ne()`, `parameter()`, `row_number()`, `sum()`, `top()`, `unary -()`, `uniq()`, `with_namespace()`"
-        },
-        "range": {
-          "end": {
-            "character": 18,
-            "line": 16
-          },
-          "start": {
-            "character": 16,
-            "line": 16
-          }
-        }
-      }
+      null
     ],
     [
       "examples/project.lua",
@@ -7540,11 +7327,7 @@
             "sortText": "1_amount"
           },
           {
-            "detail": "Number · full · example.id",
-            "documentation": {
-              "kind": "markdown",
-              "value": "\n\n**Binding:** [`example.id`](file://$SDK_ROOT/examples/project.lua#L7)\n\n**Imported in:** [`$SDK_ROOT/examples/project.lua`](file://$SDK_ROOT/examples/project.lua#L1)\n\n[`Declared at`](file://$SDK_ROOT/examples/project.lua#L7)"
-            },
+            "detail": "System ID · (type, key)",
             "kind": 5,
             "label": "id",
             "sortText": "1_id"
@@ -7581,11 +7364,7 @@
         "isIncomplete": false,
         "items": [
           {
-            "detail": "Number · full · example.id",
-            "documentation": {
-              "kind": "markdown",
-              "value": "\n\n**Binding:** [`example.id`](file://$SDK_ROOT/examples/project.lua#L7)\n\n**Imported in:** [`$SDK_ROOT/examples/project.lua`](file://$SDK_ROOT/examples/project.lua#L1)\n\n[`Declared at`](file://$SDK_ROOT/examples/project.lua#L7)"
-            },
+            "detail": "System ID · (type, key)",
             "kind": 5,
             "label": "id",
             "sortText": "1_id"
@@ -7602,14 +7381,119 @@
         "isIncomplete": false,
         "items": [
           {
-            "detail": "Number · full · example.id",
-            "documentation": {
-              "kind": "markdown",
-              "value": "\n\n**Binding:** [`example.id`](file://$SDK_ROOT/examples/project.lua#L7)\n\n**Imported in:** [`$SDK_ROOT/examples/project.lua`](file://$SDK_ROOT/examples/project.lua#L1)\n\n[`Declared at`](file://$SDK_ROOT/examples/project.lua#L7)"
-            },
+            "detail": "System ID · (type, key)",
             "kind": 5,
             "label": "id",
             "sortText": "1_id"
+          }
+        ]
+      }
+    ],
+    [
+      "examples/project.lua",
+      "hover",
+      16,
+      19,
+      null
+    ],
+    [
+      "examples/project.lua",
+      "completion",
+      16,
+      19,
+      {
+        "isIncomplete": false,
+        "items": [
+          {
+            "detail": "System ID · (type, key)",
+            "kind": 5,
+            "label": "id",
+            "sortText": "1_id"
+          },
+          {
+            "detail": "Flat tuple of primitive key components",
+            "kind": 5,
+            "label": "key",
+            "sortText": "1_key"
+          },
+          {
+            "detail": "Concrete fact type",
+            "kind": 5,
+            "label": "type",
+            "sortText": "1_type"
+          }
+        ]
+      }
+    ],
+    [
+      "examples/project.lua",
+      "completion",
+      16,
+      20,
+      {
+        "isIncomplete": false,
+        "items": [
+          {
+            "detail": "Flat tuple of primitive key components",
+            "kind": 5,
+            "label": "key",
+            "sortText": "1_key"
+          }
+        ]
+      }
+    ],
+    [
+      "examples/project.lua",
+      "completion",
+      16,
+      21,
+      {
+        "isIncomplete": false,
+        "items": [
+          {
+            "detail": "Flat tuple of primitive key components",
+            "kind": 5,
+            "label": "key",
+            "sortText": "1_key"
+          }
+        ]
+      }
+    ],
+    [
+      "examples/project.lua",
+      "hover",
+      16,
+      22,
+      {
+        "contents": {
+          "kind": "markdown",
+          "value": "**metric:** [`Number`](file://$SDK_ROOT/lua/typeql/dimensions/builtins.lua#L5)\n\n**Domain:** [`Item`](file://$SDK_ROOT/examples/project.lua#L5) → [`Number`](file://$SDK_ROOT/lua/typeql/dimensions/builtins.lua#L5)\n\nInvertible on its image.\n\n**Functions**\n`abs()`, `ceil()`, `floor()`, `round()`, `to_datetime()`, `to_string()`\n\n**Common functions**\n`*()`, `+()`, `-()`, `/()`, `as_type()`, `asof()`, `at()`, `avg()`, `coalesce()`, `count()`, `defined()`, `eq()`, `first()`, `gt()`, `gte()`, `image()`, `is()`, `is_not()`, `lag()`, `literal()`, `lt()`, `lte()`, `max()`, `min()`, `ne()`, `parameter()`, `row_number()`, `sum()`, `top()`, `unary -()`, `uniq()`, `with_namespace()`"
+        },
+        "range": {
+          "end": {
+            "character": 24,
+            "line": 16
+          },
+          "start": {
+            "character": 23,
+            "line": 16
+          }
+        }
+      }
+    ],
+    [
+      "examples/project.lua",
+      "completion",
+      16,
+      22,
+      {
+        "isIncomplete": false,
+        "items": [
+          {
+            "detail": "Flat tuple of primitive key components",
+            "kind": 5,
+            "label": "key",
+            "sortText": "1_key"
           }
         ]
       }
@@ -7622,7 +7506,7 @@
       {
         "contents": {
           "kind": "markdown",
-          "value": "**table:** `example.ITEMS`\n\n**Rows:** [`Item`](file://$SDK_ROOT/examples/project.lua#L5)\n\n`t.name` reads the metric `name` of the rows.\n\n**Metrics**\n- [`adjusted`](file://$SDK_ROOT/examples/project.lua#L13): `Number` — full · example.adjusted\n- [`amount`](file://$SDK_ROOT/examples/project.lua#L8): `Number` — full · example.amount\n- [`id`](file://$SDK_ROOT/examples/project.lua#L7): `Number` — full · example.id\n- [`label`](file://$SDK_ROOT/examples/project.lua#L9): `String` — full · example.label\n- [`next_amount`](file://$SDK_ROOT/examples/project.lua#L10): `Number` — full · example.next_amount\n\n**Functions**\n`with_inverse()`"
+          "value": "**table:** `example.ITEMS`\n\n**Rows:** [`Item`](file://$SDK_ROOT/examples/project.lua#L5)\n\n`t.name` reads the metric `name` of the rows.\n\n**Metrics**\n- [`adjusted`](file://$SDK_ROOT/examples/project.lua#L13): `Number` — full · example.adjusted\n- [`amount`](file://$SDK_ROOT/examples/project.lua#L8): `Number` — full · example.amount\n- [`label`](file://$SDK_ROOT/examples/project.lua#L9): `String` — full · example.label\n- [`next_amount`](file://$SDK_ROOT/examples/project.lua#L10): `Number` — full · example.next_amount\n\n**Functions**\n`with_inverse()`"
         },
         "range": {
           "end": {
@@ -7672,11 +7556,7 @@
             "sortText": "1_amount"
           },
           {
-            "detail": "Number · full · example.id",
-            "documentation": {
-              "kind": "markdown",
-              "value": "\n\n**Binding:** [`example.id`](file://$SDK_ROOT/examples/project.lua#L7)\n\n**Imported in:** [`$SDK_ROOT/examples/project.lua`](file://$SDK_ROOT/examples/project.lua#L1)\n\n[`Declared at`](file://$SDK_ROOT/examples/project.lua#L7)"
-            },
+            "detail": "System ID · (type, key)",
             "kind": 5,
             "label": "id",
             "sortText": "1_id"
@@ -7772,7 +7652,7 @@
       {
         "contents": {
           "kind": "markdown",
-          "value": "**dimension:** [`Item`](file://$SDK_ROOT/examples/project.lua#L5)\n\nDeclared at [`Item`](file://$SDK_ROOT/examples/project.lua#L5)\n\n**Binding:** [`example.Item`](file://$SDK_ROOT/examples/project.lua#L5)\n\n**Metrics**\n- [`adjusted`](file://$SDK_ROOT/examples/project.lua#L13): `Number` — full · example.adjusted\n- [`amount`](file://$SDK_ROOT/examples/project.lua#L8): `Number` — full · example.amount\n- [`id`](file://$SDK_ROOT/examples/project.lua#L7): `Number` — full · example.id\n- [`label`](file://$SDK_ROOT/examples/project.lua#L9): `String` — full · example.label\n- [`next_amount`](file://$SDK_ROOT/examples/project.lua#L10): `Number` — full · example.next_amount\n\n**Common functions**\n`as_type()`, `case()`, `coalesce()`, `count()`, `declare()`, `defined()`, `eq()`, `is()`, `is_not()`, `lag()`, `literal()`, `materialized_as()`, `ne()`, `parameter()`, `require_storage()`, `row_number()`, `top()`, `uniq()`, `with_namespace()`"
+          "value": "**dimension:** [`Item`](file://$SDK_ROOT/examples/project.lua#L5)\n\nDeclared at [`Item`](file://$SDK_ROOT/examples/project.lua#L5)\n\n**Binding:** [`example.Item`](file://$SDK_ROOT/examples/project.lua#L5)\n\n**Metrics**\n- [`adjusted`](file://$SDK_ROOT/examples/project.lua#L13): `Number` — full · example.adjusted\n- [`amount`](file://$SDK_ROOT/examples/project.lua#L8): `Number` — full · example.amount\n- [`label`](file://$SDK_ROOT/examples/project.lua#L9): `String` — full · example.label\n- [`next_amount`](file://$SDK_ROOT/examples/project.lua#L10): `Number` — full · example.next_amount\n\n**Common functions**\n`as_type()`, `case()`, `coalesce()`, `count()`, `declare()`, `defined()`, `eq()`, `first()`, `is()`, `is_not()`, `lag()`, `literal()`, `materialized_as()`, `ne()`, `parameter()`, `require_storage()`, `row_number()`, `top()`, `uniq()`, `with_namespace()`"
         },
         "range": {
           "end": {
@@ -7794,7 +7674,7 @@
       {
         "contents": {
           "kind": "markdown",
-          "value": "**metric:** [`Number`](file://$SDK_ROOT/lua/typeql/dimensions/builtins.lua#L5)\n\n**Domain:** [`Item`](file://$SDK_ROOT/examples/project.lua#L5) → [`Number`](file://$SDK_ROOT/lua/typeql/dimensions/builtins.lua#L5)\n\nDeclared at [`amount`](file://$SDK_ROOT/examples/project.lua#L8)\n\n**Binding:** [`example.amount`](file://$SDK_ROOT/examples/project.lua#L8)\n\n**Imported in:** [`$SDK_ROOT/examples/project.lua`](file://$SDK_ROOT/examples/project.lua#L1)\n\n**Functions**\n`abs()`, `ceil()`, `floor()`, `round()`, `to_datetime()`, `to_string()`\n\n**Common functions**\n`*()`, `+()`, `-()`, `/()`, `as_type()`, `asof()`, `at()`, `avg()`, `coalesce()`, `count()`, `defined()`, `eq()`, `gt()`, `gte()`, `image()`, `is()`, `is_not()`, `lag()`, `literal()`, `lt()`, `lte()`, `max()`, `min()`, `ne()`, `parameter()`, `row_number()`, `sum()`, `top()`, `unary -()`, `uniq()`, `with_namespace()`"
+          "value": "**metric:** [`Number`](file://$SDK_ROOT/lua/typeql/dimensions/builtins.lua#L5)\n\n**Domain:** [`Item`](file://$SDK_ROOT/examples/project.lua#L5) → [`Number`](file://$SDK_ROOT/lua/typeql/dimensions/builtins.lua#L5)\n\nDeclared at [`amount`](file://$SDK_ROOT/examples/project.lua#L8)\n\n**Binding:** [`example.amount`](file://$SDK_ROOT/examples/project.lua#L8)\n\n**Imported in:** [`$SDK_ROOT/examples/project.lua`](file://$SDK_ROOT/examples/project.lua#L1)\n\n**Functions**\n`abs()`, `ceil()`, `floor()`, `round()`, `to_datetime()`, `to_string()`\n\n**Common functions**\n`*()`, `+()`, `-()`, `/()`, `as_type()`, `asof()`, `at()`, `avg()`, `coalesce()`, `count()`, `defined()`, `eq()`, `first()`, `gt()`, `gte()`, `image()`, `is()`, `is_not()`, `lag()`, `literal()`, `lt()`, `lte()`, `max()`, `min()`, `ne()`, `parameter()`, `row_number()`, `sum()`, `top()`, `unary -()`, `uniq()`, `with_namespace()`"
         },
         "range": {
           "end": {
@@ -7837,11 +7717,7 @@
             "sortText": "1_amount"
           },
           {
-            "detail": "Number · full · example.id",
-            "documentation": {
-              "kind": "markdown",
-              "value": "\n\n**Binding:** [`example.id`](file://$SDK_ROOT/examples/project.lua#L7)\n\n**Imported in:** [`$SDK_ROOT/examples/project.lua`](file://$SDK_ROOT/examples/project.lua#L1)\n\n[`Declared at`](file://$SDK_ROOT/examples/project.lua#L7)"
-            },
+            "detail": "System ID · (type, key)",
             "kind": 5,
             "label": "id",
             "sortText": "1_id"
@@ -8013,7 +7889,7 @@
       {
         "contents": {
           "kind": "markdown",
-          "value": "**table:** `example.ITEMS`\n\n**Rows:** [`Item`](file://$SDK_ROOT/examples/project.lua#L5)\n\n`t.name` reads the metric `name` of the rows.\n\n**Metrics**\n- [`adjusted`](file://$SDK_ROOT/examples/project.lua#L13): `Number` — full · example.adjusted\n- [`amount`](file://$SDK_ROOT/examples/project.lua#L8): `Number` — full · example.amount\n- [`id`](file://$SDK_ROOT/examples/project.lua#L7): `Number` — full · example.id\n- [`label`](file://$SDK_ROOT/examples/project.lua#L9): `String` — full · example.label\n- [`next_amount`](file://$SDK_ROOT/examples/project.lua#L10): `Number` — full · example.next_amount\n\n**Functions**\n`with_inverse()`"
+          "value": "**table:** `example.ITEMS`\n\n**Rows:** [`Item`](file://$SDK_ROOT/examples/project.lua#L5)\n\n`t.name` reads the metric `name` of the rows.\n\n**Metrics**\n- [`adjusted`](file://$SDK_ROOT/examples/project.lua#L13): `Number` — full · example.adjusted\n- [`amount`](file://$SDK_ROOT/examples/project.lua#L8): `Number` — full · example.amount\n- [`label`](file://$SDK_ROOT/examples/project.lua#L9): `String` — full · example.label\n- [`next_amount`](file://$SDK_ROOT/examples/project.lua#L10): `Number` — full · example.next_amount\n\n**Functions**\n`with_inverse()`"
         },
         "range": {
           "end": {
@@ -8063,11 +7939,7 @@
             "sortText": "1_amount"
           },
           {
-            "detail": "Number · full · example.id",
-            "documentation": {
-              "kind": "markdown",
-              "value": "\n\n**Binding:** [`example.id`](file://$SDK_ROOT/examples/project.lua#L7)\n\n**Imported in:** [`$SDK_ROOT/examples/project.lua`](file://$SDK_ROOT/examples/project.lua#L1)\n\n[`Declared at`](file://$SDK_ROOT/examples/project.lua#L7)"
-            },
+            "detail": "System ID · (type, key)",
             "kind": 5,
             "label": "id",
             "sortText": "1_id"
@@ -8153,7 +8025,7 @@
       {
         "contents": {
           "kind": "markdown",
-          "value": "**dimension:** [`Item`](file://$SDK_ROOT/examples/project.lua#L5)\n\nDeclared at [`Item`](file://$SDK_ROOT/examples/project.lua#L5)\n\n**Binding:** [`example.Item`](file://$SDK_ROOT/examples/project.lua#L5)\n\n**Metrics**\n- [`adjusted`](file://$SDK_ROOT/examples/project.lua#L13): `Number` — full · example.adjusted\n- [`amount`](file://$SDK_ROOT/examples/project.lua#L8): `Number` — full · example.amount\n- [`id`](file://$SDK_ROOT/examples/project.lua#L7): `Number` — full · example.id\n- [`label`](file://$SDK_ROOT/examples/project.lua#L9): `String` — full · example.label\n- [`next_amount`](file://$SDK_ROOT/examples/project.lua#L10): `Number` — full · example.next_amount\n\n**Common functions**\n`as_type()`, `case()`, `coalesce()`, `count()`, `declare()`, `defined()`, `eq()`, `is()`, `is_not()`, `lag()`, `literal()`, `materialized_as()`, `ne()`, `parameter()`, `require_storage()`, `row_number()`, `top()`, `uniq()`, `with_namespace()`"
+          "value": "**dimension:** [`Item`](file://$SDK_ROOT/examples/project.lua#L5)\n\nDeclared at [`Item`](file://$SDK_ROOT/examples/project.lua#L5)\n\n**Binding:** [`example.Item`](file://$SDK_ROOT/examples/project.lua#L5)\n\n**Metrics**\n- [`adjusted`](file://$SDK_ROOT/examples/project.lua#L13): `Number` — full · example.adjusted\n- [`amount`](file://$SDK_ROOT/examples/project.lua#L8): `Number` — full · example.amount\n- [`label`](file://$SDK_ROOT/examples/project.lua#L9): `String` — full · example.label\n- [`next_amount`](file://$SDK_ROOT/examples/project.lua#L10): `Number` — full · example.next_amount\n\n**Common functions**\n`as_type()`, `case()`, `coalesce()`, `count()`, `declare()`, `defined()`, `eq()`, `first()`, `is()`, `is_not()`, `lag()`, `literal()`, `materialized_as()`, `ne()`, `parameter()`, `require_storage()`, `row_number()`, `top()`, `uniq()`, `with_namespace()`"
         },
         "range": {
           "end": {
@@ -8175,7 +8047,7 @@
       {
         "contents": {
           "kind": "markdown",
-          "value": "**metric:** [`String`](file://$SDK_ROOT/lua/typeql/dimensions/builtins.lua#L4)\n\n**Domain:** [`Item`](file://$SDK_ROOT/examples/project.lua#L5) → [`String`](file://$SDK_ROOT/lua/typeql/dimensions/builtins.lua#L4)\n\nDeclared at [`label`](file://$SDK_ROOT/examples/project.lua#L9)\n\n**Binding:** [`example.label`](file://$SDK_ROOT/examples/project.lua#L9)\n\n**Imported in:** [`$SDK_ROOT/examples/project.lua`](file://$SDK_ROOT/examples/project.lua#L1)\n\n**Functions**\n`contains()`, `lower()`, `regexp_like()`, `split_part()`, `strip()`, `substring()`, `to_boolean()`, `to_date()`, `to_datetime()`, `to_number()`, `to_time()`, `upper()`\n\n**Common functions**\n`..()`, `as_type()`, `asof()`, `at()`, `coalesce()`, `count()`, `defined()`, `eq()`, `gt()`, `gte()`, `image()`, `is()`, `is_not()`, `lag()`, `literal()`, `lt()`, `lte()`, `max()`, `min()`, `ne()`, `parameter()`, `row_number()`, `top()`, `uniq()`, `with_namespace()`"
+          "value": "**metric:** [`String`](file://$SDK_ROOT/lua/typeql/dimensions/builtins.lua#L4)\n\n**Domain:** [`Item`](file://$SDK_ROOT/examples/project.lua#L5) → [`String`](file://$SDK_ROOT/lua/typeql/dimensions/builtins.lua#L4)\n\nDeclared at [`label`](file://$SDK_ROOT/examples/project.lua#L9)\n\n**Binding:** [`example.label`](file://$SDK_ROOT/examples/project.lua#L9)\n\n**Imported in:** [`$SDK_ROOT/examples/project.lua`](file://$SDK_ROOT/examples/project.lua#L1)\n\n**Functions**\n`contains()`, `lower()`, `regexp_like()`, `split_part()`, `strip()`, `substring()`, `to_boolean()`, `to_date()`, `to_datetime()`, `to_number()`, `to_time()`, `upper()`\n\n**Common functions**\n`..()`, `as_type()`, `asof()`, `at()`, `coalesce()`, `count()`, `defined()`, `eq()`, `first()`, `gt()`, `gte()`, `image()`, `is()`, `is_not()`, `lag()`, `literal()`, `lt()`, `lte()`, `max()`, `min()`, `ne()`, `parameter()`, `row_number()`, `top()`, `uniq()`, `with_namespace()`"
         },
         "range": {
           "end": {
@@ -8218,11 +8090,7 @@
             "sortText": "1_amount"
           },
           {
-            "detail": "Number · full · example.id",
-            "documentation": {
-              "kind": "markdown",
-              "value": "\n\n**Binding:** [`example.id`](file://$SDK_ROOT/examples/project.lua#L7)\n\n**Imported in:** [`$SDK_ROOT/examples/project.lua`](file://$SDK_ROOT/examples/project.lua#L1)\n\n[`Declared at`](file://$SDK_ROOT/examples/project.lua#L7)"
-            },
+            "detail": "System ID · (type, key)",
             "kind": 5,
             "label": "id",
             "sortText": "1_id"
@@ -8363,7 +8231,17 @@
       {
         "contents": {
           "kind": "markdown",
-          "value": "**namespace:** `example_storage`"
+          "value": "**namespace:** `example_storage`\n\n**Объявления в файлах**\n\n- [`examples/project.lua:20`](file://$SDK_ROOT/examples/project.lua#L20)"
+        },
+        "range": {
+          "end": {
+            "character": 7,
+            "line": 19
+          },
+          "start": {
+            "character": 0,
+            "line": 19
+          }
         }
       }
     ],
@@ -8484,7 +8362,7 @@
       {
         "contents": {
           "kind": "markdown",
-          "value": "**table:** `example.ITEMS`\n\n**Rows:** [`Item`](file://$SDK_ROOT/examples/project.lua#L5)\n\n`t.name` reads the metric `name` of the rows.\n\n**Metrics**\n- [`adjusted`](file://$SDK_ROOT/examples/project.lua#L13): `Number` — full · example.adjusted\n- [`amount`](file://$SDK_ROOT/examples/project.lua#L8): `Number` — full · example.amount\n- [`id`](file://$SDK_ROOT/examples/project.lua#L7): `Number` — full · example.id\n- [`label`](file://$SDK_ROOT/examples/project.lua#L9): `String` — full · example.label\n- [`next_amount`](file://$SDK_ROOT/examples/project.lua#L10): `Number` — full · example.next_amount\n\n**Functions**\n`with_inverse()`"
+          "value": "**table:** `example.ITEMS`\n\n**Rows:** [`Item`](file://$SDK_ROOT/examples/project.lua#L5)\n\n`t.name` reads the metric `name` of the rows.\n\n**Metrics**\n- [`adjusted`](file://$SDK_ROOT/examples/project.lua#L13): `Number` — full · example.adjusted\n- [`amount`](file://$SDK_ROOT/examples/project.lua#L8): `Number` — full · example.amount\n- [`label`](file://$SDK_ROOT/examples/project.lua#L9): `String` — full · example.label\n- [`next_amount`](file://$SDK_ROOT/examples/project.lua#L10): `Number` — full · example.next_amount\n\n**Functions**\n`with_inverse()`"
         },
         "range": {
           "end": {
@@ -8506,7 +8384,7 @@
       {
         "contents": {
           "kind": "markdown",
-          "value": "**dimension:** [`Item`](file://$SDK_ROOT/examples/project.lua#L5)\n\nDeclared at [`Item`](file://$SDK_ROOT/examples/project.lua#L5)\n\n**Binding:** [`example.Item`](file://$SDK_ROOT/examples/project.lua#L5)\n\n**Metrics**\n- [`adjusted`](file://$SDK_ROOT/examples/project.lua#L13): `Number` — full · example.adjusted\n- [`amount`](file://$SDK_ROOT/examples/project.lua#L8): `Number` — full · example.amount\n- [`id`](file://$SDK_ROOT/examples/project.lua#L7): `Number` — full · example.id\n- [`label`](file://$SDK_ROOT/examples/project.lua#L9): `String` — full · example.label\n- [`next_amount`](file://$SDK_ROOT/examples/project.lua#L10): `Number` — full · example.next_amount\n\n**Common functions**\n`as_type()`, `case()`, `coalesce()`, `count()`, `declare()`, `defined()`, `eq()`, `is()`, `is_not()`, `lag()`, `literal()`, `materialized_as()`, `ne()`, `parameter()`, `require_storage()`, `row_number()`, `top()`, `uniq()`, `with_namespace()`"
+          "value": "**dimension:** [`Item`](file://$SDK_ROOT/examples/project.lua#L5)\n\nDeclared at [`Item`](file://$SDK_ROOT/examples/project.lua#L5)\n\n**Binding:** [`example.Item`](file://$SDK_ROOT/examples/project.lua#L5)\n\n**Metrics**\n- [`adjusted`](file://$SDK_ROOT/examples/project.lua#L13): `Number` — full · example.adjusted\n- [`amount`](file://$SDK_ROOT/examples/project.lua#L8): `Number` — full · example.amount\n- [`label`](file://$SDK_ROOT/examples/project.lua#L9): `String` — full · example.label\n- [`next_amount`](file://$SDK_ROOT/examples/project.lua#L10): `Number` — full · example.next_amount\n\n**Common functions**\n`as_type()`, `case()`, `coalesce()`, `count()`, `declare()`, `defined()`, `eq()`, `first()`, `is()`, `is_not()`, `lag()`, `literal()`, `materialized_as()`, `ne()`, `parameter()`, `require_storage()`, `row_number()`, `top()`, `uniq()`, `with_namespace()`"
         },
         "range": {
           "end": {
@@ -8591,6 +8469,12 @@
             "kind": 2,
             "label": "eq",
             "sortText": "3_eq"
+          },
+          {
+            "detail": "Common function · AggregateAny",
+            "kind": 2,
+            "label": "first",
+            "sortText": "3_first"
           },
           {
             "detail": "Common function · Symbol",
@@ -9175,7 +9059,7 @@
             "sortText": "1_days"
           },
           {
-            "detail": "Lua function",
+            "detail": "tq.dimension{key = T} or tq.dimension(parent)",
             "kind": 3,
             "label": "dimension",
             "sortText": "1_dimension"
@@ -9418,7 +9302,7 @@
       {
         "contents": {
           "kind": "markdown",
-          "value": "**dimension:** [`Item`](file://$SDK_ROOT/examples/project.lua#L5)\n\nDeclared at [`Item`](file://$SDK_ROOT/examples/project.lua#L5)\n\n**Binding:** [`example.Item`](file://$SDK_ROOT/examples/project.lua#L5)\n\n**Metrics**\n- [`adjusted`](file://$SDK_ROOT/examples/project.lua#L13): `Number` — full · example.adjusted\n- [`amount`](file://$SDK_ROOT/examples/project.lua#L8): `Number` — full · example.amount\n- [`id`](file://$SDK_ROOT/examples/project.lua#L7): `Number` — full · example.id\n- [`label`](file://$SDK_ROOT/examples/project.lua#L9): `String` — full · example.label\n- [`next_amount`](file://$SDK_ROOT/examples/project.lua#L10): `Number` — full · example.next_amount\n\n**Common functions**\n`as_type()`, `case()`, `coalesce()`, `count()`, `declare()`, `defined()`, `eq()`, `is()`, `is_not()`, `lag()`, `literal()`, `materialized_as()`, `ne()`, `parameter()`, `require_storage()`, `row_number()`, `top()`, `uniq()`, `with_namespace()`"
+          "value": "**dimension:** [`Item`](file://$SDK_ROOT/examples/project.lua#L5)\n\nDeclared at [`Item`](file://$SDK_ROOT/examples/project.lua#L5)\n\n**Binding:** [`example.Item`](file://$SDK_ROOT/examples/project.lua#L5)\n\n**Metrics**\n- [`adjusted`](file://$SDK_ROOT/examples/project.lua#L13): `Number` — full · example.adjusted\n- [`amount`](file://$SDK_ROOT/examples/project.lua#L8): `Number` — full · example.amount\n- [`label`](file://$SDK_ROOT/examples/project.lua#L9): `String` — full · example.label\n- [`next_amount`](file://$SDK_ROOT/examples/project.lua#L10): `Number` — full · example.next_amount\n\n**Common functions**\n`as_type()`, `case()`, `coalesce()`, `count()`, `declare()`, `defined()`, `eq()`, `first()`, `is()`, `is_not()`, `lag()`, `literal()`, `materialized_as()`, `ne()`, `parameter()`, `require_storage()`, `row_number()`, `top()`, `uniq()`, `with_namespace()`"
         },
         "range": {
           "end": {

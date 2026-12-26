@@ -14,10 +14,10 @@ local function reading(row_key, id, sensor, value, at)
   return {row_key=row_key, id=id, sensor=sensor, value=value, at=at}
 end
 local function joined(id, sensor, label, region, value)
-  return {id=id,sensor=sensor,label=label,region=region,value=value}
+  return {identifier=id,sensor=sensor,label=label,region=region,value=value}
 end
 local function pullback(id, sensor, total, ratio)
-  return {id=id,sensor=sensor,total_value=total,relative_value=ratio}
+  return {identifier=id,sensor=sensor,total_value=total,relative_value=ratio}
 end
 
 return {
@@ -41,9 +41,9 @@ return {
       joined(2,'s1','Sensor one','A',20), joined(3,'s2','Sensor two','B',7),
       joined(4,'s3',null,null,3), joined(5,null,null,null,5),
     }),
-    query('same_table',{{id='s1',label='Sensor one'},{id='s2',label='Sensor two'},{id='s3',label=null}}),
+    query('same_table',{{identifier='s1',label='Sensor one'},{identifier='s2',label='Sensor two'},{identifier='s3',label=null}}),
     query('reverse_parameter',{
-      {id=1,score=11},{id=1,score=11},{id=2,score=11},{id=3,score=13},{id=4,score=null},{id=5,score=null},
+      {identifier=1,score=11},{identifier=1,score=11},{identifier=2,score=11},{identifier=3,score=13},{identifier=4,score=null},{identifier=5,score=null},
     }),
     query('pullback',{
       pullback(1,'s1',40,0.75), pullback(1,'s1',40,0.75), pullback(2,'s1',40,1.5),
@@ -56,8 +56,8 @@ return {
     query('parameter',{{value=3}}),
     query('sensors',{{value=4}}),
     query('previous_calendar_day',{
-      {id=1,previous=null},{id=1,previous=null},{id=2,previous=20},
-      {id=3,previous=null},{id=4,previous=null},{id=5,previous=null},
+      {identifier=1,previous=null},{identifier=1,previous=null},{identifier=2,previous=20},
+      {identifier=3,previous=null},{identifier=4,previous=null},{identifier=5,previous=null},
     }),
     query('cube',{
       {site='north',level='site',value=40},

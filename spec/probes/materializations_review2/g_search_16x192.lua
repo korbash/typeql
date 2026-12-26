@@ -2,9 +2,9 @@ local n = tq.namespace("n")
 local w = tq.namespace("w")
 local O = tq.file_namespace("output")
 tq.use(n)
-n.S = tq.dimension()
+n.S = tq.dimension{key = tq.Integer}
 local S = n.S:with_namespace(n)
-S:declare("id", tq.Integer, {inverse = true})
+
 S:declare("p1", tq.Integer)
 S:declare("p2", tq.Integer)
 S:declare("p3", tq.Integer)
@@ -198,7 +198,7 @@ S:declare("p190", tq.Integer)
 S:declare("p191", tq.Integer)
 S:declare("p192", tq.Integer)
 local t0 = n.S:materialized_as{database = "fixture", table = "RV2_WIDE"}
-t0.ID = S.id
+t0.ID = S.id.key[1]
 t0.C16 = S.p16
 t0.C32 = S.p32
 t0.C48 = S.p48
@@ -213,7 +213,7 @@ t0.C176 = S.p176
 t0.C192 = S.p192
 w.T01 = t0
 local t1 = n.S:materialized_as{database = "fixture", table = "RV2_WIDE"}
-t1.ID = S.id
+t1.ID = S.id.key[1]
 t1.C1 = S.p1
 t1.C17 = S.p17
 t1.C33 = S.p33
@@ -228,7 +228,7 @@ t1.C161 = S.p161
 t1.C177 = S.p177
 w.T02 = t1
 local t2 = n.S:materialized_as{database = "fixture", table = "RV2_WIDE"}
-t2.ID = S.id
+t2.ID = S.id.key[1]
 t2.C2 = S.p2
 t2.C18 = S.p18
 t2.C34 = S.p34
@@ -243,7 +243,7 @@ t2.C162 = S.p162
 t2.C178 = S.p178
 w.T03 = t2
 local t3 = n.S:materialized_as{database = "fixture", table = "RV2_WIDE"}
-t3.ID = S.id
+t3.ID = S.id.key[1]
 t3.C3 = S.p3
 t3.C19 = S.p19
 t3.C35 = S.p35
@@ -258,7 +258,7 @@ t3.C163 = S.p163
 t3.C179 = S.p179
 w.T04 = t3
 local t4 = n.S:materialized_as{database = "fixture", table = "RV2_WIDE"}
-t4.ID = S.id
+t4.ID = S.id.key[1]
 t4.C4 = S.p4
 t4.C20 = S.p20
 t4.C36 = S.p36
@@ -273,7 +273,7 @@ t4.C164 = S.p164
 t4.C180 = S.p180
 w.T05 = t4
 local t5 = n.S:materialized_as{database = "fixture", table = "RV2_WIDE"}
-t5.ID = S.id
+t5.ID = S.id.key[1]
 t5.C5 = S.p5
 t5.C21 = S.p21
 t5.C37 = S.p37
@@ -288,7 +288,7 @@ t5.C165 = S.p165
 t5.C181 = S.p181
 w.T06 = t5
 local t6 = n.S:materialized_as{database = "fixture", table = "RV2_WIDE"}
-t6.ID = S.id
+t6.ID = S.id.key[1]
 t6.C6 = S.p6
 t6.C22 = S.p22
 t6.C38 = S.p38
@@ -303,7 +303,7 @@ t6.C166 = S.p166
 t6.C182 = S.p182
 w.T07 = t6
 local t7 = n.S:materialized_as{database = "fixture", table = "RV2_WIDE"}
-t7.ID = S.id
+t7.ID = S.id.key[1]
 t7.C7 = S.p7
 t7.C23 = S.p23
 t7.C39 = S.p39
@@ -318,7 +318,7 @@ t7.C167 = S.p167
 t7.C183 = S.p183
 w.T08 = t7
 local t8 = n.S:materialized_as{database = "fixture", table = "RV2_WIDE"}
-t8.ID = S.id
+t8.ID = S.id.key[1]
 t8.C8 = S.p8
 t8.C24 = S.p24
 t8.C40 = S.p40
@@ -333,7 +333,7 @@ t8.C168 = S.p168
 t8.C184 = S.p184
 w.T09 = t8
 local t9 = n.S:materialized_as{database = "fixture", table = "RV2_WIDE"}
-t9.ID = S.id
+t9.ID = S.id.key[1]
 t9.C9 = S.p9
 t9.C25 = S.p25
 t9.C41 = S.p41
@@ -348,7 +348,7 @@ t9.C169 = S.p169
 t9.C185 = S.p185
 w.T10 = t9
 local t10 = n.S:materialized_as{database = "fixture", table = "RV2_WIDE"}
-t10.ID = S.id
+t10.ID = S.id.key[1]
 t10.C10 = S.p10
 t10.C26 = S.p26
 t10.C42 = S.p42
@@ -363,7 +363,7 @@ t10.C170 = S.p170
 t10.C186 = S.p186
 w.T11 = t10
 local t11 = n.S:materialized_as{database = "fixture", table = "RV2_WIDE"}
-t11.ID = S.id
+t11.ID = S.id.key[1]
 t11.C11 = S.p11
 t11.C27 = S.p27
 t11.C43 = S.p43
@@ -378,7 +378,7 @@ t11.C171 = S.p171
 t11.C187 = S.p187
 w.T12 = t11
 local t12 = n.S:materialized_as{database = "fixture", table = "RV2_WIDE"}
-t12.ID = S.id
+t12.ID = S.id.key[1]
 t12.C12 = S.p12
 t12.C28 = S.p28
 t12.C44 = S.p44
@@ -393,7 +393,7 @@ t12.C172 = S.p172
 t12.C188 = S.p188
 w.T13 = t12
 local t13 = n.S:materialized_as{database = "fixture", table = "RV2_WIDE"}
-t13.ID = S.id
+t13.ID = S.id.key[1]
 t13.C13 = S.p13
 t13.C29 = S.p29
 t13.C45 = S.p45
@@ -408,7 +408,7 @@ t13.C173 = S.p173
 t13.C189 = S.p189
 w.T14 = t13
 local t14 = n.S:materialized_as{database = "fixture", table = "RV2_WIDE"}
-t14.ID = S.id
+t14.ID = S.id.key[1]
 t14.C14 = S.p14
 t14.C30 = S.p30
 t14.C46 = S.p46
@@ -423,7 +423,7 @@ t14.C174 = S.p174
 t14.C190 = S.p190
 w.T15 = t14
 local t15 = n.S:materialized_as{database = "fixture", table = "RV2_WIDE"}
-t15.ID = S.id
+t15.ID = S.id.key[1]
 t15.C15 = S.p15
 t15.C31 = S.p31
 t15.C47 = S.p47
@@ -440,7 +440,7 @@ w.T16 = t15
 S:require_storage{from = {w.T01, w.T02, w.T03, w.T04, w.T05, w.T06, w.T07, w.T08, w.T09, w.T10, w.T11, w.T12, w.T13, w.T14, w.T15, w.T16}}
 -- 16 tables, property k only in table k mod 16: all 16 are read; the exact search runs to its budget.
 local o = n.S:with_namespace(O)
-o.id = S.id
+o.identifier = S.id.key[1]
 o.p1 = S.p1
 o.p2 = S.p2
 o.p3 = S.p3

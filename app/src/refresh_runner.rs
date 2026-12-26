@@ -71,11 +71,11 @@ fn exchange<'a>(
             .map_err(|_| Failure::Rejected("invalid refresh scope".into()))?;
         command.env("TYPEQL_REFRESH_SCOPE", json);
     }
-    let seconds = if matches!(request, AdapterRequest::Execute(_)) {
-        60 * 60
-    } else {
-        15 * 60
-    };
+    let writing = matches!(
+        request,
+        AdapterRequest::Execute(_) | AdapterRequest::ExecuteFamilies(_)
+    );
+    let seconds = if writing { 60 * 60 } else { 15 * 60 };
     let limits = Limits::configured(
         "TYPEQL_REFRESH_ADAPTER_TIMEOUT_SECONDS",
         seconds,
@@ -94,8 +94,7 @@ fn exchange<'a>(
     // Never echo raw replies, parser errors or driver logs.
     match serde_json::from_slice(&bytes) {
         Ok(AdapterResponse::Error(message))
-            if matches!(request, AdapterRequest::Execute(_))
-                && message.starts_with(crate::connectors::snowflake::UNCERTAIN) =>
+            if writing && message.starts_with(crate::connectors::snowflake::UNCERTAIN) =>
         {
             Err(Failure::Interrupted(public_error(message)))
         }
@@ -155,34 +154,63 @@ pub(crate) fn execute<'a>(
     executable: impl Into<Adapter<'a>>,
     plan: &RefreshPlan,
 ) -> Result<RefreshReceipt> {
+    execute_families(executable, std::slice::from_ref(plan))?
+        .pop()
+        .ok_or_else(|| "expected refresh receipt".into())
+}
+
+pub(crate) fn execute_families<'a>(
+    executable: impl Into<Adapter<'a>>,
+    plans: &[RefreshPlan],
+) -> Result<Vec<RefreshReceipt>> {
     let executable = executable.into();
-    if plan.request.discovery.is_none() || !plan.action.executable() {
+    if plans.is_empty()
+        || plans
+            .iter()
+            .any(|plan| plan.request.discovery.is_none() || !plan.action.executable())
+    {
         return Err("refresh execution requires a bound, executable plan".into());
     }
     // Make the bound ID available to the invoking process before any write,
     // even if the CLI itself is interrupted. stdout stays a single report.
-    writeln!(std::io::stderr().lock(), "refresh plan_id={}", plan.plan_id)
-        .map_err(|_| "cannot report refresh plan ID")?;
-    let receipt = match exchange(executable, &AdapterRequest::Execute(plan.clone())) {
-        Ok(AdapterResponse::Published(receipt)) => receipt,
+    for plan in plans {
+        writeln!(std::io::stderr().lock(), "refresh plan_id={}", plan.plan_id)
+            .map_err(|_| "cannot report refresh plan ID")?;
+    }
+    let request = match plans {
+        [plan] => AdapterRequest::Execute(plan.clone()),
+        _ => AdapterRequest::ExecuteFamilies(plans.to_vec()),
+    };
+    let receipts = match exchange(executable, &request) {
+        Ok(AdapterResponse::Published(receipt)) if plans.len() == 1 => vec![receipt],
+        Ok(AdapterResponse::FamiliesPublished(receipts))
+            if plans.len() > 1 && receipts.len() == plans.len() =>
+        {
+            receipts
+        }
         Ok(_) => return Err("expected refresh receipt".into()),
         Err(Failure::Rejected(message)) => return Err(message),
-        Err(Failure::Interrupted(error)) => {
-            let (saved, receipt) =
-                recover(executable, &plan.request, &plan.plan_id).map_err(|reason| {
-                    format!(
+        Err(Failure::Interrupted(error)) => plans
+            .iter()
+            .map(|plan| {
+                let (saved, receipt) =
+                    recover(executable, &plan.request, &plan.plan_id).map_err(|reason| {
+                        format!(
                         "{error}. Recovery failed ({reason}). Retry with --recover {} --dialect {}",
                         plan.plan_id, plan.request.dialect
                     )
-                })?;
-            if saved != *plan {
-                return Err("recovered a different refresh plan".into());
-            }
-            return Ok(receipt);
-        }
+                    })?;
+                if saved != *plan {
+                    return Err("recovered a different refresh plan".into());
+                }
+                Ok(receipt)
+            })
+            .collect::<Result<Vec<_>>>()?,
     };
-    plan.accept(&receipt)?;
-    Ok(receipt)
+    for (plan, receipt) in plans.iter().zip(&receipts) {
+        plan.accept(receipt)?;
+    }
+    Ok(receipts)
 }
 
 pub(crate) fn recover<'a>(

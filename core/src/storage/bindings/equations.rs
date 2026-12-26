@@ -183,10 +183,13 @@ fn shared_expression_inputs_do_not_provide_independent_evidence() {
     let store = Store::memory().unwrap();
     let put = |operation, inputs: Vec<CellId>| {
         store
-            .cell_put(&CellFormula {
-                operation,
-                inputs: inputs.into_iter().map(CellInput::Cell).collect(),
-            })
+            .save_cell(
+                CellFormula {
+                    operation,
+                    inputs: inputs.into_iter().map(CellInput::Cell).collect(),
+                },
+                crate::storage::cells::test_result(serde_json::json!(1)),
+            )
             .unwrap()
     };
     let column = |name: &str| put(Operation::RowColumn(name.into()), vec![]);

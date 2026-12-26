@@ -11,8 +11,8 @@ local O = tq.file_namespace("output")
 
 local t = tq.tuple(deal.tag, deal.amt)
 local out = Deal:with_namespace(O)
-out.id = deal.id
+out.identifier = deal.id.key[1]
 out.e = t:eq(tq.tuple("a", 10))
 out.c = Deal:count{by = t}:at(t)
-out.m = deal.id:max{by = t}:at(t)
+out.m = deal.id.key[1]:max{by = t}:at(t)
 return out

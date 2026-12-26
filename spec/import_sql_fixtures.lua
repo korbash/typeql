@@ -20,12 +20,12 @@ return {
     table_seed('ImportPeople', {id='string'}, {{id='u1'},{id='u2'}}),
   },
   queries={
-    query('public', {{id='1',amount=2,extra=null},{id='b',amount=3,extra=true}}),
-    query('diagnostic', {{id='1',backend='hidden'},{id='b',backend=null}}),
+    query('public', {{identifier='1',amount=2,extra=null},{identifier='b',amount=3,extra=true}}),
+    query('diagnostic', {{identifier='1',backend='hidden'},{identifier='b',backend=null}}),
     query('empty_count', {{value=2}}),
     query('hidden_identity', {{label='same'},{label='same'}}),
     query('filtered', {{amount=2,double_amount=4},{amount=3,double_amount=6}}),
-    query('membership', {{id='u1',selected=true},{id='u2',selected=false}}),
-    query('identity_aliases', {{id='u1'}}),
+    query('membership', {{identifier='u1',selected=true},{identifier='u2',selected=false}}),
+    query('identity_aliases', {{identifier='u1'}}),
   },
 }

@@ -10,7 +10,7 @@ local A, a = base("A", tq.Integer, {k = tq.Integer, p = tq.String}, {
   {ID = 3, K = 1, P = "0.1"},
 })
 local out = A:with_namespace(O)
-out.id = a.id
+out.identifier = a.id.key[1]
 out.eq = a.k:eq(a.p:to_number())
 out.diff = a.k - a.p:to_number()
 out.pt = a.p:to_number() * 3

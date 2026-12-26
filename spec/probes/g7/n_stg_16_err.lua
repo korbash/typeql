@@ -46,7 +46,7 @@ n[11] = n[7]:and_(n[9])
 n[12] = n[11]:or_(n[2])
 n[13] = n[3]:to_month()
 n[14] = n[10]:gt(2)
-n[15] = p.x:lag{order_by = p.id}
+n[15] = p.x:lag{order_by = p.id.key[1]}
 n[16] = n[11]:not_()
 n[17] = n[5]:eq(J1)
 n[18] = n[17]:eq(n[6])

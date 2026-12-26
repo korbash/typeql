@@ -8,7 +8,7 @@ local User, user, Bot, bot, Svc, svc, Deal, deal, ref = W.User, W.user, W.Bot, W
 local O = tq.file_namespace("output")
 s.X = tq.one_of{User, Bot}
 local X = s.X
-X.k = X:case{{X:is(User), user.id}, {X:is(Bot), bot.id * 1.0}}
+X.k = X:case{{X:is(User), user.id.key[1]}, {X:is(Bot), bot.id.key[1] * 1.0}}
 local I = X.k:image()
 I.n = X:count{by = X.k}
 local out = X:with_namespace(O)

@@ -1,0 +1,6 @@
+local probes = tq.use("display_id_probes")
+local fields = tq.namespace("display_id_model")
+local storage = tq.file_namespace("storage")
+probes.users(fields, storage, "uid", "distinct")
+local visit = probes.report(fields, storage, tq.file_namespace("report"), "uid")
+return visit.id:image():with_namespace(tq.file_namespace("no_fields"))

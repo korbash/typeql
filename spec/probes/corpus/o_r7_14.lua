@@ -9,6 +9,6 @@ local O = tq.file_namespace("output")
 local s42 = Deal:case{{deal.tag:is("a"), "42"}, default = "x"}
 local v = Deal:case{{deal.isu:is(true), deal.aid}, {deal.isu:is(false), s42}}
 local out = Deal:with_namespace(O)
-out.id = deal.id
-out.rn = deal.id:row_number{partition_by = v, order_by = deal.id}
+out.identifier = deal.id.key[1]
+out.rn = deal.id.key[1]:row_number{partition_by = v, order_by = deal.id.key[1]}
 return out

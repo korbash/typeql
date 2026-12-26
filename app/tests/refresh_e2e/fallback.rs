@@ -78,7 +78,7 @@ fn cyclic_or_inconsistent_intermediate_requires_a_new_base_cut() {
         "BUYER_TOTALS",
         "ID,TOTAL",
         1,
-        "SELECT G,SUM(coalesce(WHOLE,FRACTIONAL)) FROM U WHERE _batch_id=2 GROUP BY G",
+        "SELECT G,SUM(coalesce(WHOLE,FRACTIONAL)) FROM U_V1 WHERE _batch_id=2 GROUP BY G",
     );
 
     // Missing historical evidence is corruption, even when it mentions

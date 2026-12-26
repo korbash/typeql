@@ -53,23 +53,41 @@ export function resultWindow(result: Result, search: string, end: 'first'|'last'
   return {...result, rows, rowCount:rows.length, matched:matches.length};
 }
 
+// Compare significant digits at the same decimal order. The exponent never
+// determines an allocation (in particular, 1e-500 doesn't turn into zero).
+interface Decimal {sign: number; order: bigint; digits: string}
+
+function decimal(text: string): Decimal | undefined {
+  const match = /^([+-]?)(\d*)(?:\.(\d*))?(?:[eE]([+-]?\d+))?$/.exec(text);
+  if (!match || (!match[2] && !match[3])) return;
+  const fraction = match[3] || '';
+  const digits = (match[2] + fraction).replace(/^0+/, '');
+  if (!digits) return {sign: 0, order: 0n, digits: ''};
+  const order = BigInt(match[4] || 0) + BigInt(digits.length - fraction.length);
+  let end = digits.length;
+  while (digits[end - 1] === '0') end--;
+  return {sign: match[1] === '-' ? -1 : 1, order, digits: digits.slice(0, end)};
+}
+
+function compareDecimals(x: Decimal, y: Decimal) {
+  if (x.sign !== y.sign) return x.sign - y.sign;
+  if (x.order !== y.order) return x.order < y.order ? -x.sign : x.sign;
+  return x.digits === y.digits ? 0 : x.digits < y.digits ? -x.sign : x.sign;
+}
+
 export function compareNumbers(left: unknown, right: unknown): number {
   if (left == null || right == null) return Number(left != null) - Number(right != null);
   const a = String(left), b = String(right);
-  const difference = Number(a) - Number(b);
-  if (difference) return difference;
-  const decimal = /^([+-]?)(\d*)\.?(\d*)$/;
-  const x = a.match(decimal), y = b.match(decimal);
-  if (!x || !y) return 0;
-  const scale = Math.max(x[3].length, y[3].length);
-  const scaled = (match: RegExpMatchArray) => BigInt(match[1]+(match[2]||'0')+match[3].padEnd(scale,'0'));
-  return scaled(x) < scaled(y) ? -1 : scaled(x) > scaled(y) ? 1 : 0;
+  const x = decimal(a), y = decimal(b);
+  if (x && y) return compareDecimals(x, y);
+  // Keep malformed cells after numbers, with a deterministic order of their own.
+  return x ? -1 : y ? 1 : a === b ? 0 : a < b ? -1 : 1;
 }
 
 export function chartable(value: unknown) {
-  if (value == null) return true;
+  if (value === null) return true;
   if (typeof value !== 'number' && typeof value !== 'string') return false;
   const n = Number(value);
-  return Number.isFinite(n) && (!Number.isInteger(n) || Number.isSafeInteger(n))
-    && (typeof value === 'number' || compareNumbers(value,n) === 0);
+  if (!Number.isFinite(n) || (Number.isInteger(n) && !Number.isSafeInteger(n))) return false;
+  return typeof value === 'number' || compareNumbers(value, n) === 0;
 }

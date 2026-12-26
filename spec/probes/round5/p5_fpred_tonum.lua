@@ -9,6 +9,6 @@ local O = tq.file_namespace("output")
 s.V = G:filter(G:case{{g.ok, g.s:to_number()}}:is_not())
 local vv = s.V:with_namespace(s)
 local out = s.V:with_namespace(O)
-out.id = vv.id
-out.t = tq.tuple(vv.s:to_number(), vv.id)
+out.identifier = vv.id.key[1]
+out.t = tq.tuple(vv.s:to_number(), vv.id.key[1])
 return out

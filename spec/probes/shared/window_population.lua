@@ -15,28 +15,28 @@ tq.namespace("window_population_probes").build = function(kind)
     fields.Valid = Reading:filter(date_ok)
     local valid = fields.Valid:with_namespace(fields)
     local out = fields.Valid:with_namespace(ns)
-    out.id = valid.id
-    out.previous = valid.date_text:to_date():to_year():lag{order_by = valid.id}
+    out.identifier = valid.id.key[1]
+    out.previous = valid.date_text:to_date():to_year():lag{order_by = valid.id.key[1]}
     return out
   end
   if kind == "external_filter" then
-    local previous = r.date_text:to_date():to_year():lag{order_by = r.id}
+    local previous = r.date_text:to_date():to_year():lag{order_by = r.id.key[1]}
     fields.Outer = Reading:filter(date_ok)
     local out = fields.Outer:with_namespace(ns)
-    out.id = r.id
+    out.identifier = r.id.key[1]
     out.previous = previous
     return out
   end
   local out = Reading:with_namespace(ns)
-  out.id = r.id
+  out.identifier = r.id.key[1]
   if kind == "aggregate" then
     local maximum = r.date_text:to_date():to_year():max():at(tq.unit)
     out.previous = Reading:case{{date_ok, maximum}}
   elseif kind == "try_parse" then
     local number_ok = r.number_text:is(tq.String(tq.Number))
-    out.previous = Reading:case{{number_ok, r.number_text:to_number():lag{order_by = r.id}}}
+    out.previous = Reading:case{{number_ok, r.number_text:to_number():lag{order_by = r.id.key[1]}}}
   else
-    out.previous = Reading:case{{date_ok, r.date_text:to_date():to_year():lag{order_by = r.id}}}
+    out.previous = Reading:case{{date_ok, r.date_text:to_date():to_year():lag{order_by = r.id.key[1]}}}
   end
   return out
 end

@@ -88,7 +88,7 @@ fn assert_fresh_lookup(db: &Connection, model: &Model, expected: &[(i64, Option<
     let mut rows = stmt
         .query_map([], |r| {
             Ok((
-                r.get::<_, i64>("id")?,
+                r.get::<_, i64>("identifier")?,
                 r.get::<_, Option<String>>("country")?,
             ))
         })
@@ -228,7 +228,7 @@ fn assert_missing_reference(mut project: Project, expression: &str) {
 local shop = tq.use("shop")
 local dwh = tq.namespace("dwh")
 local t = shop.Deal:materialized_as{database = "dwh", table = "EVENTS_WIDE"}
-t.ID = shop.Deal.id
+t.ID = shop.Deal.id.key[1]
 t.KIND = shop.Deal.kind
 t.COUNTRY = shop.Deal.buyer.country
 t:with_inverse(function(r) return r:filter(r.KIND:eq("deal")) end)

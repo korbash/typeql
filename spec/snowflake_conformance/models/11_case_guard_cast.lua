@@ -14,10 +14,10 @@ local A, a = base("A", tq.Integer, {kind = tq.String, p = tq.String}, {
   {ID = 3, KIND = "num", P = "3"},
   {ID = 4, KIND = "txt", P = "12x"},
 })
-local kref = k.id:inverse(a.kind)
+local kref = k.id.key[1]:inverse(a.kind)
 local val = A:case{{kref.isnum, a.p:to_number() * 2}, default = -1}
 local out = A:with_namespace(O)
-out.id = a.id
+out.identifier = a.id.key[1]
 out.v = val
 k.tot = A:case{{kref.isnum, a.p:to_number()}}:sum{by = kref}
 out.tot = kref.tot

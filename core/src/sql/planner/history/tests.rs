@@ -23,22 +23,23 @@ fn current_joins_the_maximum_on_every_role_before_rejecting_deletes(
             };
             Ok(store.temporary_cell(&mut eval, &mut local, formula)?.0)
         };
-        let key = add(
-            Operation::Product {
-                named: true,
-                fields: vec![
-                    Component {
-                        name: Some("tenant".into()),
-                        value: Argument::Input(0),
-                    },
-                    Component {
-                        name: Some("number".into()),
-                        value: Argument::Input(1),
-                    },
-                ],
-            },
-            &[fields["STATUS"], fields["BUYER"]],
-        )?;
+        let pair = |named: bool| Operation::Product {
+            named,
+            fields: vec![
+                Component {
+                    name: named.then(|| "tenant".into()),
+                    value: Argument::Input(0),
+                },
+                Component {
+                    name: named.then(|| "number".into()),
+                    value: Argument::Input(1),
+                },
+            ],
+        };
+        let inputs = [fields["STATUS"], fields["BUYER"]];
+        let named = add(pair(true), &inputs)?;
+        let positional = add(pair(false), &inputs)?;
+        let unit = add(Operation::Unit, &[])?;
         let deleted = add(
             Operation::Call {
                 method: Method::Is,
@@ -52,26 +53,25 @@ fn current_joins_the_maximum_on_every_role_before_rejecting_deletes(
         )?;
         let null = add(Operation::Literal(Datum::Null), &[null_type])?;
         let version = add(Operation::Case, &[root, deleted, null, fields["AMOUNT"]])?;
-        let current = Current {
-            input: root,
-            key,
-            revision: fields["ID"],
-            version,
-            id: key,
-        };
-        let formula = CellFormula {
-            operation: Operation::Current,
-            inputs: [root, key, current.revision, version, current.id]
-                .map(CellInput::Cell)
-                .into(),
-        };
         let attempt = Attempt::direct(store);
-        let plan = || -> Result<_> {
-            let displays = Default::default();
+        let plan = |key| -> Result<_> {
+            let current = Current {
+                input: root,
+                key,
+                revision: fields["ID"],
+                version,
+                id: key,
+            };
+            let formula = CellFormula {
+                operation: Operation::Current,
+                inputs: [root, key, current.revision, version, current.id]
+                    .map(CellInput::Cell)
+                    .into(),
+            };
             let conditions = Default::default();
             let decisions = Default::default();
             let mut planner =
-                planner::planner(&attempt, &local, &displays, &conditions, &decisions, None)?;
+                planner::planner(&attempt, &local, &conditions, &decisions, None)?;
             let mut scopes = planner.current_states(&formula, current)?;
             let scope = scopes.pop().expect("one source");
             let rev = planner.cell(&current.revision, scope.rows)?;
@@ -83,26 +83,47 @@ fn current_joins_the_maximum_on_every_role_before_rejecting_deletes(
                     .print()?,
             )
         };
-        let sql = plan().map_err(planner::Failure::into_error)?;
         let db = rusqlite::Connection::open_in_memory().unwrap();
+        let rows = |sql: &str| {
+            let mut actual = db
+                .prepare(sql)
+                .unwrap_or_else(|error| panic!("{error}\n{sql}"))
+                .query_map([], |row| row.get::<_, i64>(0))
+                .unwrap()
+                .collect::<rusqlite::Result<Vec<_>>>()
+                .unwrap();
+            actual.sort_unstable();
+            actual
+        };
         for table in ["SOURCE", "RESULT", "CHILD"] {
             db.execute_batch(&format!(
-                "CREATE TABLE {table}(ID INTEGER, BUYER INTEGER, AMOUNT REAL, STATUS TEXT);
-                 INSERT INTO {table} VALUES
-                 (1, 7, 2, 'A'), (4, 7, 0, 'A'), (3, 7, 9, 'A'),
-                 (2, 7, 1, 'B'), (5, 8, 0, 'A'), (7, 8, 1, 'A'), (6, 8, 2, 'A');"
+                "CREATE TABLE {table}(ID INTEGER, BUYER INTEGER, AMOUNT REAL, STATUS TEXT);"
             ))
             .unwrap();
         }
-        let mut actual = db
-            .prepare(&sql)
-            .unwrap()
-            .query_map([], |row| row.get::<_, i64>(0))
-            .unwrap()
-            .collect::<rusqlite::Result<Vec<_>>>()
+        let singleton = plan(unit).map_err(planner::Failure::into_error)?;
+        assert!(rows(&singleton).is_empty(), "{singleton}");
+        for table in ["SOURCE", "RESULT", "CHILD"] {
+            db.execute_batch(&format!(
+                "INSERT INTO {table} VALUES
+                 (1, 7, 2, 'A'), (4, 7, 0, 'A'), (3, 7, 9, 'A'),
+                 (2, 7, 1, 'B'), (5, 8, 0, 'A'), (7, 8, 1, 'A'), (6, 8, 2, 'A'),
+                 (8, 9, 1, 'A');"
+            ))
             .unwrap();
-        actual.sort_unstable();
-        assert_eq!(actual, [2, 7], "{sql}");
+        }
+        for key in [named, positional] {
+            let sql = plan(key).map_err(planner::Failure::into_error)?;
+            assert_eq!(rows(&sql), [2, 7, 8], "{sql}");
+        }
+        let scalar = plan(fields["STATUS"]).map_err(planner::Failure::into_error)?;
+        assert_eq!(rows(&scalar), [2, 8], "{scalar}");
+        assert_eq!(rows(&singleton), [8], "{singleton}");
+        for table in ["SOURCE", "RESULT", "CHILD"] {
+            db.execute_batch(&format!("INSERT INTO {table} VALUES (9, 7, 0, 'B');"))
+                .unwrap();
+        }
+        assert!(rows(&singleton).is_empty(), "{singleton}");
         Ok(())
     })
 }

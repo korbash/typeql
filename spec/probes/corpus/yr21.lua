@@ -19,5 +19,5 @@ local E, e = base("E", tq.Integer, {at = tq.Time | nil, d = tq.Day | nil}, {
 local y = e.d:to_year():to_number()
 local I = y:image{"y"}
 I.n = E:count{by = y}
-I.s = e.id:sum{by = y}
+I.s = e.id.key[1]:sum{by = y}
 return I

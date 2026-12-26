@@ -294,18 +294,14 @@ impl Walk<'_> {
         crate::interrupt::planning_charge(1)?;
         match query.0.as_ref() {
             Node::Select(select) => self.select(select),
-            Node::Union { inputs, all } => {
+            Node::Union { inputs } => {
                 let mut terms = Vec::with_capacity(inputs.len());
                 for input in inputs {
                     terms.push(self.query(input)?);
                 }
                 let n = terms.iter().fold(Known(0), |n, t| n.add(t));
                 self.operation("union_all", &n, None, n.clone(), &terms, "branches");
-                Ok(if *all {
-                    n
-                } else {
-                    self.unary("distinct", &n, n.clone())
-                })
+                Ok(n)
             }
         }
     }
@@ -378,6 +374,8 @@ impl Walk<'_> {
                 "unique_target",
             ),
             JoinClause::Temporal { .. } => ("temporal_lookup", left.clone(), "unique_target"),
+            // Each side has one row per fact, and a shared fact is one row.
+            JoinClause::Full { .. } => ("full_join", left.add(&right), "branches"),
             JoinClause::Role(_) | JoinClause::Cross(_) => {
                 let n = left.product(&right);
                 terms = vec![n.clone()];
@@ -531,10 +529,6 @@ impl Walk<'_> {
         }
         for _ in 0..windows.len() {
             self.unary("window", &rows, rows.clone());
-        }
-        if select.distinct {
-            rows = self.unary("distinct", &rows, rows.clone());
-            orders.clear();
         }
         for clause in &select.clauses {
             match clause {
@@ -795,11 +789,12 @@ mod tests {
         let mut arm = Select::new(vec![Sql::int(1)]);
         arm.from = Some(From::plain(RelationRef::Cte("u".into())));
         let arm = arm.query();
-        let both = Query::union(vec![arm.clone(), arm], false);
+        let both = Query::union(vec![arm.clone(), arm]);
         let cost = evaluate(&ctes, &both, &mut Data(None)).unwrap();
         assert_eq!(cost.reads, 1);
-        assert_eq!(cost.total, Some(500_000));
-        let independent = Query::union(vec![scan("users", false), scan("users", false)], true);
+        // One read of the producer plus both arms of UNION ALL.
+        assert_eq!(cost.total, Some(300_000));
+        let independent = Query::union(vec![scan("users", false), scan("users", false)]);
         assert_eq!(
             evaluate(&[], &independent, &mut Data(None)).unwrap().reads,
             2
@@ -818,7 +813,7 @@ mod tests {
             ComparisonMode::Structural
         );
         assert_eq!(plan("empty").total, Some(0));
-        let combined = Query::union(vec![scan("huge", false), scan("users", false)], true);
+        let combined = Query::union(vec![scan("huge", false), scan("users", false)]);
         let overflow = evaluate(&[], &combined, &mut Data(None)).unwrap();
         assert!(overflow.overflow && overflow.total.is_none());
         assert_eq!(

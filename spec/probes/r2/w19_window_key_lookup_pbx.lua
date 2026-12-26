@@ -8,6 +8,6 @@ local m = tq.use("probe_pbx").build({
   {ID = 5, B = T}})
 local p, P, out = m.p, m.P, m.out
 local q = p.d:to_date()
-out.n = p.b:choose(m.cn(q:lag{order_by = p.id}), nil)
-out.r = p.b:choose(q:lag{order_by = p.id}, nil)
+out.n = p.b:choose(m.cn(q:lag{order_by = p.id.key[1]}), nil)
+out.r = p.b:choose(q:lag{order_by = p.id.key[1]}, nil)
 return out

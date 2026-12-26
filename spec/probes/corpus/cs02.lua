@@ -10,7 +10,7 @@ local T, t = W2.T, W2.t
 local O = tq.file_namespace("output")
 
 local out = T:with_namespace(O)
-out.id = t.id
+out.identifier = t.id.key[1]
 out.v = t:case{{t.ok:not_(), "x"}, default = t.ds:to_date():to_string()}
 out.w = t:case{{t.ok:not_(), "x"}, default = t.ds:to_date():to_string()}
 return out

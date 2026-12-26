@@ -10,15 +10,15 @@ local T, t = W2.T, W2.t
 local O = tq.file_namespace("output")
 
 local out = Deal:with_namespace(O)
-out.id = deal.id
-out.c001 = tq.tuple(user.id:inverse(deal.aid), deal.amt / 1)
-out.c002 = tq.tuple(user.id:inverse(deal.aid), deal.amt / 2)
-out.c003 = tq.tuple(user.id:inverse(deal.aid), deal.amt / 3)
-out.c004 = tq.tuple(user.id:inverse(deal.aid), deal.amt / 4)
-out.c005 = tq.tuple(user.id:inverse(deal.aid), deal.amt / 5)
-out.c006 = tq.tuple(user.id:inverse(deal.aid), deal.amt / 6)
-out.c007 = tq.tuple(user.id:inverse(deal.aid), deal.amt / 7)
-out.c008 = tq.tuple(user.id:inverse(deal.aid), deal.amt / 8)
-out.c009 = tq.tuple(user.id:inverse(deal.aid), deal.amt / 9)
-out.c010 = tq.tuple(user.id:inverse(deal.aid), deal.amt / 10)
+out.identifier = deal.id.key[1]
+out.c001 = tq.tuple(user.id.key[1]:inverse(deal.aid), deal.amt / 1)
+out.c002 = tq.tuple(user.id.key[1]:inverse(deal.aid), deal.amt / 2)
+out.c003 = tq.tuple(user.id.key[1]:inverse(deal.aid), deal.amt / 3)
+out.c004 = tq.tuple(user.id.key[1]:inverse(deal.aid), deal.amt / 4)
+out.c005 = tq.tuple(user.id.key[1]:inverse(deal.aid), deal.amt / 5)
+out.c006 = tq.tuple(user.id.key[1]:inverse(deal.aid), deal.amt / 6)
+out.c007 = tq.tuple(user.id.key[1]:inverse(deal.aid), deal.amt / 7)
+out.c008 = tq.tuple(user.id.key[1]:inverse(deal.aid), deal.amt / 8)
+out.c009 = tq.tuple(user.id.key[1]:inverse(deal.aid), deal.amt / 9)
+out.c010 = tq.tuple(user.id.key[1]:inverse(deal.aid), deal.amt / 10)
 return out

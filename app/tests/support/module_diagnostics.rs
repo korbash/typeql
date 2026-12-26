@@ -28,7 +28,7 @@ fn metric_on_an_erroneous_domain_is_published_with_the_original_cause() {
             "demo/model.lua",
             r#"
 local shop = tq.namespace('shop')
-shop.Item = tq.dimension()
+shop.Item = tq.dimension{key=tq.Integer}
 local Item = shop.Item:with_namespace(shop)
 Item:declare('amount', tq.Integer)
 local Bad = Item:filter(Item.missing)
@@ -63,7 +63,7 @@ return shop.Item:filter(shop.Item.score:defined())
 fn readers_of_a_metric_on_a_failed_domain_get_the_original_cause() {
     let provider = r#"
 local shop = tq.namespace('shop')
-shop.Item = tq.dimension()
+shop.Item = tq.dimension{key=tq.Integer}
 local Item = shop.Item:with_namespace(shop)
 Item:declare('amount', tq.Integer)
 local Bad = Item:filter(Item.missing)
@@ -129,8 +129,8 @@ fn one_cause_is_reported_once_at_its_origin() {
         "demo/model.lua",
         r#"
 local shop = tq.namespace('shop')
-shop.Item = tq.dimension()
-shop.Other = tq.dimension()
+shop.Item = tq.dimension{key=tq.Integer}
+shop.Other = tq.dimension{key=tq.Integer}
 local Item = shop.Item:with_namespace(shop)
 local Other = shop.Other:with_namespace(shop)
 Item:declare('amount', tq.Integer)
@@ -154,23 +154,71 @@ return f
     );
 }
 
+/// The operands of one operation are read on one set. Two selections of one
+/// dimension have one type, so the refusal names the sets themselves: a
+/// published one by its name, a local one by what it selects from, and two
+/// sets are never called by one description.
+#[test]
+fn operands_on_different_selections_of_one_dimension_are_named_apart() {
+    let model = Model::new(&[(
+        "demo/model.lua",
+        r#"
+local shop = tq.namespace('shop')
+shop.Item = tq.dimension{key=tq.Integer}
+local Item = shop.Item:with_namespace(shop)
+Item:declare('amount', tq.Integer | nil)
+Item:declare('bonus', tq.Integer | nil)
+Item.rich = Item.amount:gt(1)
+local Big = shop.Item:filter(Item.rich)
+shop.Paid = Big:filter(Item.bonus:gt(0))
+local big = Big:with_namespace(shop)
+local paid = shop.Paid:with_namespace(shop)
+local a = big.amount:coalesce(paid.bonus)
+local Cheap = shop.Item:filter(Item.amount:lt(1))
+local Free = shop.Item:filter(Item.bonus:lt(1))
+local b = Cheap:with_namespace(shop).amount + Free:with_namespace(shop).bonus
+return true
+"#,
+    )]);
+    let report = model.rebuild();
+    let found = sites(&model, &report);
+    assert_eq!(found.len(), 2, "{report}");
+    let sets = |message: &str, line: &str| -> (String, String) {
+        assert!(message.starts_with(line), "{message}");
+        let (operand, rest) = message
+            .split_once(" operand on ")
+            .and_then(|(_, rest)| rest.split_once(" is not applicable to receiver domain "))
+            .unwrap_or_else(|| panic!("{message}"));
+        let receiver = rest.split(';').next().unwrap();
+        (operand.to_owned(), receiver.to_owned())
+    };
+    let (operand, receiver) = sets(&found[0], "demo/model.lua:12: coalesce");
+    assert!(operand.contains("shop.Paid"), "{report}");
+    assert!(receiver.contains("shop.Item") && receiver.contains("rich"), "{report}");
+    assert_ne!(operand, receiver, "{report}");
+    // Neither of the two local selections has a name of its own.
+    let (operand, receiver) = sets(&found[1], "demo/model.lua:15: +");
+    assert!(operand.contains("shop.Item") && receiver.contains("shop.Item"), "{report}");
+    assert_ne!(operand, receiver, "{report}");
+}
+
 const ITEMS: &str = r#"
 local shop = tq.namespace('shop')
-shop.Item = tq.dimension()
+shop.Item = tq.dimension{key=tq.Integer}
 local Item = shop.Item:with_namespace(shop)
-Item:declare('id', tq.Integer, {inverse = true})
+
 local tables = tq.namespace('item_tables')
 local items = shop.Item:materialized_as{database = 'fixture', TABLE = 'items'}
-items.ID = Item.id
+items.ID = Item.id.key[1]
 tables.ITEMS = items
 Item:require_storage{from={tables.ITEMS}}
-shop.Order = tq.dimension()
+shop.Order = tq.dimension{key=tq.Integer}
 local Order = shop.Order:with_namespace(shop)
-Order:declare('id', tq.Integer, {inverse = true})
+
 Order:declare('item', shop.Item | nil)
 local orders = shop.Order:materialized_as{database = 'fixture', table = 'orders'}
-orders.ID = Order.id
-orders.ITEM_ID = Order.item:with_namespace(shop).id
+orders.ID = Order.id.key[1]
+orders.ITEM_ID = Order.item:with_namespace(shop).id.key[1]
 tables.ORDERS = orders
 Order:require_storage{from={tables.ORDERS}}
 return Order
@@ -182,7 +230,7 @@ fn failed_explicit_source_and_independent_reference_proof_leave_id_readable() {
 
 local shop = tq.use('shop')
 local v = shop.Order:with_namespace(tq.file_namespace('view'))
-v.id = shop.Order.id
+v.identifier = shop.Order.id.key[1]
 return v
 "#;
     let compile = |model: &Model| {
@@ -221,7 +269,7 @@ return v
     let alternative = broken.replace(
         "return Order",
         r#"local other = shop.Item:materialized_as{database = 'fixture', table = 'other'}
-other.ID = Item.id
+other.ID = Item.id.key[1]
 tables.OTHER = other
 return Order"#,
     );
@@ -250,7 +298,7 @@ return tq.Unit
 fn use_options_name_only_existing_metrics() {
     let provider = r#"
 local shop = tq.namespace('shop')
-shop.Item = tq.dimension()
+shop.Item = tq.dimension{key=tq.Integer}
 local Item = shop.Item:with_namespace(shop)
 Item:declare('amount', tq.Integer)
 Item:declare('name', tq.String)
@@ -320,7 +368,7 @@ return Item
 fn namespace_view_options_name_only_existing_metrics() {
     let provider = r#"
 local shop = tq.namespace('shop')
-shop.Item = tq.dimension()
+shop.Item = tq.dimension{key=tq.Integer}
 local Item = shop.Item:with_namespace(shop)
 Item:declare('amount', tq.Integer)
 Item:declare('name', tq.String)

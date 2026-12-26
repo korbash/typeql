@@ -6,7 +6,7 @@ tq.set_default_namespace(s)
 local W = tq.use("probe_world").build(s, dwh)
 local User, user, Bot, bot, Svc, svc, Deal, deal, ref = W.User, W.user, W.Bot, W.bot, W.Svc, W.svc, W.Deal, W.deal, W.ref
 local O = tq.file_namespace("output")
-local lt = tq.tuple(ref, deal.tag):lag{order_by = deal.id}
+local lt = tq.tuple(ref, deal.tag):lag{order_by = deal.id.key[1]}
 local I = lt:image{"who", "tag"}
 I.n = Deal:count{by = lt}
 return I

@@ -57,7 +57,7 @@ n[22] = n[16]:or_(n[16])
 n[23] = n[10]:gt(1)
 n[24] = n[23]:choose(n[2], n[16])
 n[25] = P:case{{n[3], n[24]}, {n[24], n[23]}}
-n[26] = n[13]:lag{partition_by = p.g, order_by = p.id}
+n[26] = n[13]:lag{partition_by = p.g, order_by = p.id.key[1]}
 n[27] = n[23]:eq(n[25])
 n[28] = (p.y + n[26])
 n[29] = n[1]:and_(n[23])

@@ -7,6 +7,6 @@ local W = tq.use("probe_w3").build(s, dwh)
 local G, g = W.G, W.g
 local O = tq.file_namespace("output")
 local out = G:with_namespace(O)
-out.id = g.id
+out.identifier = g.id.key[1]
 out.c = tq.tuple(g.ok:choose(tq.tuple(g.a, g.k), tq.unit), 1)
 return out

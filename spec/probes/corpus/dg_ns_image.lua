@@ -10,7 +10,7 @@ local T, t = W2.T, W2.t
 local O = tq.file_namespace("output")
 
 local m = tq.namespace("mg")
-local r = m.Ghost:with_namespace(m).id:inverse(deal.aid)
+local r = m.Ghost:with_namespace(m).id.key[1]:inverse(deal.aid)
 local I = r:image()
 I.n = Deal:count{by = r}
 return I

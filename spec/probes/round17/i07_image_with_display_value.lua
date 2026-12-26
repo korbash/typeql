@@ -3,7 +3,6 @@ local f = tq.use("probe_u16").build({{tag = "i", kind = "int", table = "T_INT"},
 local p = f.probe
 local native = f.Probe:case{{p.tag:eq("i"), p.n}, {p.tag:eq("s"), p.s}, {p.tag:eq("p"), tq.tuple{a = p.a, b = p.b}}, {p.tag:eq("d"), tq.tuple{a = p.a, d = tq.tuple{b = p.b, c = p.c}}}}
 local x = f.fact(p.tag, native)
-f.Target._value = f.target.value
 local out = x:image{"t"}
 out.cnt = f.Probe:count{by = x}
 return out

@@ -39,8 +39,6 @@ env:
     value: raw.BATCHES
   - name: TYPEQL_REFRESH_DELIVERY
     value: coordinated
-  - name: TYPEQL_REFRESH_SCHEMA_APPROVALS
-    value: /etc/approvals/approved.json
   - name: TZ
     value: UTC
 persistence:
@@ -78,13 +76,13 @@ extraVolumes:
     persistentVolumeClaim:
       claimName: typeql-pr-adapter
       readOnly: true
-  - name: approvals
+  - name: certificates
     configMap:
-      name: typeql-approvals
+      name: typeql-certificates
 extraVolumeMounts:
   - name: queue
     mountPath: /opt/queue
     readOnly: true
-  - name: approvals
-    mountPath: /etc/approvals
+  - name: certificates
+    mountPath: /etc/certificates
     readOnly: true

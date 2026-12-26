@@ -1,7 +1,7 @@
 //! One computation per row body (sql-generation.md §7.2, «Одно тело строк»).
 //! The rows of a select are fixed by its body: the input, the joins and
 //! WHERE. Two selects with one body compute the same rows, whatever they
-//! project or group. A plain select of a body (no grouping, DISTINCT, order
+//! project or group. A plain select of a body (no grouping, order
 //! or limit) is the one computation of those rows: every other select with
 //! the same body reads it instead of joining again, with the columns it
 //! needs added to the plain select's projection. Valid for any data: the
@@ -45,7 +45,10 @@ fn body(select: &Select) -> Option<Body> {
         join.expressions_mut(&mut rename);
         match join {
             JoinClause::Cross(target) | JoinClause::Role(target) => *target = renamed(target),
-            JoinClause::Equal { target, .. } | JoinClause::Temporal { target, .. } | JoinClause::On { target, .. } => *target = renamed(target),
+            JoinClause::Equal { target, .. }
+            | JoinClause::Full { target, .. }
+            | JoinClause::Temporal { target, .. }
+            | JoinClause::On { target, .. } => *target = renamed(target),
         }
     }
     let mut condition = condition.unwrap_or_default();
@@ -54,8 +57,7 @@ fn body(select: &Select) -> Option<Body> {
 }
 
 fn plain(select: &Select) -> bool {
-    !select.distinct
-        && !select.inline
+    !select.inline
         && select.clauses.iter().all(|clause| matches!(clause, Clause::Where(_)))
         && !select.projection.iter().any(Sql::contains_group_aggregate)
 }
@@ -112,9 +114,9 @@ impl Sharing {
     /// the body's, already placed.
     fn readers(&mut self, query: &Query, own: Option<&String>) -> Query {
         match query.0.as_ref() {
-            Node::Union { inputs, all } => {
+            Node::Union { inputs } => {
                 let inputs = inputs.iter().map(|input| self.readers(input, own)).collect();
-                Query::union(inputs, *all)
+                Query::union(inputs)
             }
             Node::Select(_) => {
                 let Some(provider) = provider_of(query, &self.providers).filter(|provider| Some(provider) != own) else {

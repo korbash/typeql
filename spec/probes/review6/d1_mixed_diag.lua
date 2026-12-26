@@ -12,6 +12,6 @@ local O = tq.file_namespace("output")
 local m = tq.namespace("mg")
 local gv = m.Ghost:with_namespace(m)
 local I = deal.tag:image{"tag"}
-I.m = tq.tuple(deal.amt, deal.id):max{by = deal.tag}
-I.g = gv.id:count{by = gv.label}
+I.m = tq.tuple(deal.amt, deal.id.key[1]):max{by = deal.tag}
+I.g = gv.id.key[1]:count{by = gv.label}
 return I

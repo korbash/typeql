@@ -72,12 +72,11 @@ local db = tq.namespace("inventory")
 tq.use(n)
 tq.set_default_namespace(n)
 
-local Row = tq.dimension()
+local Row = tq.dimension{key = tq.Integer}
 n.Row = Row
-Row:declare("id", tq.Integer, {inverse=true})
 Row:declare("raw_level", tq.Integer | nil)
 local t = Row:materialized_as{database="main", table="cache"}
-t.ID = Row.id
+t.ID = Row.id.key[1]
 t.LEVEL = Row.raw_level
 db.readings = t
 n.Measured = Row:filter(Row.raw_level:is_not())
@@ -99,13 +98,12 @@ n.Measured.level = n.Measured.raw_level:as_type(tq.Integer)
 типа `String`. Читатель требует показание у каждого работающего прибора.
 
 ```lua
-local Active = tq.dimension()
+local Active = tq.dimension{key = tq.Integer}
 n.Active = Active
-Active:declare("id", tq.Integer, {inverse=true})
 Active:declare("mode", tq.String)
 Active:declare("level", tq.Integer)
 local a = Active:materialized_as{database="main", table="cache"}
-a.ID = Active.id
+a.ID = Active.id.key[1]
 a.MODE = Active.mode
 a.LEVEL = Active.level
 a:with_inverse(function(r) return r:filter(r.MODE:eq("on")) end)
@@ -152,8 +150,12 @@ CLI и сервер получают один манифест версии 1 и
 Исход `static` применяется, например, к каталогу в модели. Для `no_evidence`
 см. причину в `reason`. Сама выдача SQL ещё не проверяет данные.
 
-Для [исполнимого примера со скидкой](fact-contracts.md#примеры-прежнего-протокола) выведите
-проверки версии и условий свойств.
+Для [объединения с контрактом непересечения](data-contract-tests.md#непересечение-ветвей)
+проверьте записи с видом `partition`. Если нужен обычный набор без
+повторяющихся фактов и ветви могут пересекаться, используйте в модели `A | B`.
+
+Для [примера со скидкой](fact-contracts.md#хранение-и-проверки) в варианте
+с явным условием `when` выведите проверки версии и условий свойств.
 
 ```sh
 typeql data-tests --sql fact_version
@@ -271,8 +273,8 @@ typeql data-tests --sql when
 строка неотрицательных целых счётчиков с именами и порядком колонок из задания.
 Совпадение на локальном стенде не подтверждает эквивалентность произвольного
 SQL в Snowflake и SQLite.
-Без независимого хэша хотя бы одной части, включая пустую, подтвердить
-соответствие истории нельзя. У фикстуры нет подтверждённой границы полноты
+Соответствие истории подтверждает только независимое
+[декодирование строк входа](history-input.md#7-проверки) по объявлениям. У фикстуры нет подтверждённой границы полноты
 `complete_through`. Обязательная проверка `max_lag` даст `no_evidence`
 и заблокирует открытие релиза.
 [Тест](../app/src/model_builder/callable_rebuild_tests/history/verification.rs)

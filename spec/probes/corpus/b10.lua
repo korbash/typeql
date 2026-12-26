@@ -10,7 +10,7 @@ local T, t = W2.T, W2.t
 local O = tq.file_namespace("output")
 
 local out = Deal:with_namespace(O)
-out.id = deal.id
-out.l = deal.id:row_number{order_by = deal.id}:lag{order_by = deal.id}
-out.p = deal.id:row_number{partition_by = deal.tag:lag{order_by = deal.id}, order_by = deal.id}
+out.identifier = deal.id.key[1]
+out.l = deal.id.key[1]:row_number{order_by = deal.id.key[1]}:lag{order_by = deal.id.key[1]}
+out.p = deal.id.key[1]:row_number{partition_by = deal.tag:lag{order_by = deal.id.key[1]}, order_by = deal.id.key[1]}
 return out

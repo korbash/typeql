@@ -9,9 +9,9 @@ local W2 = tq.use("probe_w2").build(s, dwh)
 local T, t = W2.T, W2.t
 local O = tq.file_namespace("output")
 local F = Deal
-for i = 1, 500 do F = F:filter(deal.id:gt(i - 500)) end
+for i = 1, 500 do F = F:filter(deal.id.key[1]:gt(i - 500)) end
 s.Fch = F
 local out = s.Fch:with_namespace(O)
-out.id = deal.id
+out.identifier = deal.id.key[1]
 out.big = deal.amt
 return out

@@ -11,6 +11,6 @@ local v = s.V:with_namespace(s)
 s.V2 = s.V:filter(v.k:ne(1))
 local v2 = s.V2:with_namespace(s)
 local out = s.V2:with_namespace(O)
-out.id = v2.id
+out.identifier = v2.id.key[1]
 out.f = v2.ds:to_date()
 return out

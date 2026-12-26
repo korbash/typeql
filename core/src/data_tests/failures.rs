@@ -77,6 +77,7 @@ pub(super) fn check_record(
             representation: &representation,
             row_key: RowKey {
                 rule: RowKeyRule::SingleRow,
+                null_excludes_row: false,
                 parts: vec![],
                 fixed: None,
                 premises: vec![],

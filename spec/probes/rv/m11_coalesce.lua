@@ -11,7 +11,7 @@ local P, p = base("Q", tq.Integer, {d1 = tq.String | nil, d2 = tq.String, ok = t
 })
 local d2 = p.d2:to_date()
 local out = P:with_namespace(tq.file_namespace("output"))
-out.id = p.id
+out.identifier = p.id.key[1]
 out.c = p.d1:to_date():coalesce(d2)
 out.e = p.ok:choose(d2, nil)
 out.f = P:case{{p.k:eq(2), d2:to_month()}, {p.k:eq(3), d2}, default = tq.value(tq.Day, "2000-01-01")}

@@ -64,7 +64,7 @@ n[29] = P:case{{n[12], n[21]}, default = p.y}
 n[30] = P:case{{n[25], n[9]}}:max{by = p.g}:at(p.g)
 n[31] = P:case{{n[15], n[24]}, {n[20], n[30]}}
 n[32] = (n[29] - n[29])
-n[33] = n[32]:lag{order_by = p.id}
+n[33] = n[32]:lag{order_by = p.id.key[1]}
 n[34] = n[33]:sum{by = p.g}:at(p.g)
 n[35] = n[15]:choose(q, n[9])
 n[36] = n[35]:coalesce(n[35], D0)

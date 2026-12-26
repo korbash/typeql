@@ -61,11 +61,13 @@ impl Graph {
         inputs.push(Cell(self.scalar_argument(
             entries.get(&Name("default".into())).unwrap_or(&null),
         )?));
-        Self::scope_case_values(&mut inputs, Some(site))?;
-        Ok(CellFormula {
+        // Branches are scoped by the conditions as they are read on the fact.
+        let mut formula = self.lift_totals(CellFormula {
             operation: Operation::Case,
             inputs,
-        })
+        })?;
+        Self::scope_case_values(&mut formula.inputs, Some(site))?;
+        Ok(formula)
     }
 
     pub(in crate::module_graph) fn scope_case_values(
@@ -113,7 +115,9 @@ impl Graph {
             let invalid = matches!(store.require_result(&value)?.value, Value::Error(_));
             // The evaluator narrows ordinary legal values in place. A mixed
             // product projection also needs a branch-specific SQL carrier.
-            if !invalid && !Self::case_has_mixed_projection(value)? {
+            // A name with several definitions is selected again for the
+            // narrowed receiver (semantics §3.2, §7.5).
+            if !invalid && !Self::case_needs_branch_read(value)? {
                 return Ok(value);
             }
             let mut memo = BTreeMap::new();
@@ -172,7 +176,7 @@ impl Graph {
         ))
     }
 
-    fn case_has_mixed_projection(value: CellId) -> Result<bool> {
+    fn case_needs_branch_read(value: CellId) -> Result<bool> {
         use crate::semantic_plan::evaluation::current_fact_input;
         use crate::semantic_plan::values::StaticType;
         use crate::storage::CellInput::Cell;
@@ -188,6 +192,9 @@ impl Graph {
                     && Self::scalar_case(&c.store.require_result(&cell)?.r#type)?
                 {
                     continue;
+                }
+                if matches!(&formula.operation, Operation::PiecewiseMember(member) if member.scope.is_some()) {
+                    return Ok(true);
                 }
                 if matches!(&formula.operation, Operation::Member(member) if member.projection) {
                     if let StaticType::Metric(dtype) = c.store.require_result(&cell)?.r#type {
@@ -238,9 +245,14 @@ impl Graph {
             }
             let mut result = cell;
             if changed {
-                if matches!(&refined.operation, Operation::Member(member) if !member.projection)
-                    && matches!(before.r#type, StaticType::Error)
-                {
+                let reselected = match &refined.operation {
+                    Operation::Member(member) => {
+                        !member.projection && matches!(before.r#type, StaticType::Error)
+                    }
+                    Operation::PiecewiseMember(member) => member.scope.is_some(),
+                    _ => false,
+                };
+                if reselected {
                     refined = cell_evaluator()?
                         .select_decision(&refined, store.names(), fetch)?
                         .formula;
@@ -259,7 +271,7 @@ impl Graph {
                 };
                 result = complete_if(refinement, None, |refined| {
                     matches!(refined.r#type, StaticType::Metric(_))
-                        && refined.type_hash != value.type_hash
+                        && refined.type_id() != value.type_id()
                 })?
                 .unwrap_or(result);
             }
@@ -280,10 +292,16 @@ impl Graph {
         if alternatives.is_empty() {
             return Err("tq.one_of expects a non-empty array of dimensions".into());
         }
-        let inputs = alternatives
-            .into_iter()
-            .map(|input| self.syntax_cell(input).map(crate::storage::CellInput::Cell))
-            .collect::<Result<Vec<_>>>()?;
+        let mut inputs = Vec::with_capacity(alternatives.len());
+        for input in alternatives {
+            let branch = self.syntax_cell(input.clone())?;
+            if let crate::lua_boundary::DimensionInput::Address(address) = input {
+                if self.local_dimension(branch, false)? {
+                    self.united.insert(address);
+                }
+            }
+            inputs.push(crate::storage::CellInput::Cell(branch));
+        }
         self.complete_union(site, name, inputs)
     }
 }

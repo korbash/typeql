@@ -6,8 +6,8 @@ tq.set_default_namespace(s)
 local W = tq.use("probe_w9").build(s, dwh)
 local P, p, Cal, cal, Num, num = W.P, W.p, W.Cal, W.cal, W.Num, W.num
 local O = tq.file_namespace("output")
-local function cn(k) return cal.id:inverse(k):with_namespace(s) end
-local function nn(k) return num.id:inverse(k):with_namespace(s) end
+local function cn(k) return cal.id.key[1]:inverse(k):with_namespace(s) end
+local function nn(k) return num.id.key[1]:inverse(k):with_namespace(s) end
 s.A0 = P:filter(p.v:eq(0):or_(p.ok:and_(p.c:eq(1))))
 s.A1 = P:filter(p.v:eq(1):or_(p.ok:and_(p.c:eq(2))))
 s.A2 = P:filter(p.v:eq(2):or_(p.ok:and_(p.c:eq(3))))
@@ -91,6 +91,6 @@ s.A79 = P:filter(p.v:eq(79):or_(p.ok:and_(p.c:eq(2))))
 s.U = s.A0 | s.A1 | s.A2 | s.A3 | s.A4 | s.A5 | s.A6 | s.A7 | s.A8 | s.A9 | s.A10 | s.A11 | s.A12 | s.A13 | s.A14 | s.A15 | s.A16 | s.A17 | s.A18 | s.A19 | s.A20 | s.A21 | s.A22 | s.A23 | s.A24 | s.A25 | s.A26 | s.A27 | s.A28 | s.A29 | s.A30 | s.A31 | s.A32 | s.A33 | s.A34 | s.A35 | s.A36 | s.A37 | s.A38 | s.A39 | s.A40 | s.A41 | s.A42 | s.A43 | s.A44 | s.A45 | s.A46 | s.A47 | s.A48 | s.A49 | s.A50 | s.A51 | s.A52 | s.A53 | s.A54 | s.A55 | s.A56 | s.A57 | s.A58 | s.A59 | s.A60 | s.A61 | s.A62 | s.A63 | s.A64 | s.A65 | s.A66 | s.A67 | s.A68 | s.A69 | s.A70 | s.A71 | s.A72 | s.A73 | s.A74 | s.A75 | s.A76 | s.A77 | s.A78 | s.A79
 local u = s.U:with_namespace(s)
 local out = s.U:with_namespace(O)
-out.id = u.id
+out.identifier = u.id.key[1]
 out.x = cn(s.U:case{{u.ok, u.ds:to_date()}}).name
 return out

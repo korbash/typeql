@@ -1,4 +1,4 @@
--- Review O, F1: a display formula reads a stage on another fact; the stage
+-- Review O, F1: an explicit metric reads a stage on another fact; the stage
 -- restricted by the image filter must still serve it.
 local s = tq.namespace("s")
 local dwh = tq.namespace("dwh")
@@ -17,10 +17,10 @@ local days = e.day:image{"day"}
 days.total = e.amount:sum{by = e.day}
 s.Days = days
 local d = s.Days:with_namespace(s)
-Prev._value = total:at(p.id)
+p.total = total:at(p.id.key[1])
 O.Rows = s.Days:filter(d.day:eq(2))
 local out = O.Rows:with_namespace(O)
 out.day = d.day
 out.total = d.total
-out.p = p.id:inverse(d.day - 1)
+out.p = p.id.key[1]:inverse(d.day - 1):with_namespace(s).total
 return out

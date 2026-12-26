@@ -15,6 +15,11 @@
 //! Local promotion selects a verified package. The store link named main
 //! is independent of the GitHub main branch.
 use super::{walk, write_package, Result};
+#[path = "../../../app/src/descriptor.rs"]
+#[allow(dead_code)]
+mod contract;
+#[path = "../../../app/src/sdk_lock.rs"]
+mod sdk_lock;
 use sha2::{Digest, Sha256};
 use std::{
     collections::BTreeSet,
@@ -78,11 +83,7 @@ fn revision_arg(args: &[String]) -> Result<&str> {
 }
 
 pub(crate) fn check_revision(revision: &str) -> Result<()> {
-    if revision.len() == 40
-        && revision
-            .bytes()
-            .all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
-    {
+    if contract::valid_revision(revision) {
         Ok(())
     } else {
         Err(format!("expected a full 40-character lowercase commit id, got {revision:?}").into())
@@ -236,8 +237,7 @@ fn verify(entry: &Path, revision: &str) -> Result<()> {
     if sums(entry)? != listed {
         return Err(format!("{}: files do not match SHA256SUMS", entry.display()).into());
     }
-    let metadata: serde_json::Value =
-        serde_json::from_slice(&fs::read(entry.join("sdk/sdk.json"))?)?;
+    let metadata = sdk_lock::object(&fs::read_to_string(entry.join("sdk/sdk.json"))?)?;
     if metadata["development"] != false {
         return Err(format!("{}: expected a packaged SDK", entry.display()).into());
     }
@@ -338,18 +338,17 @@ fn pinned(root: &Path) -> Result<BTreeSet<String>> {
     };
     let mut pins = BTreeSet::new();
     for path in list.lines() {
-        let bytes = fs::read(path).map_err(|e| {
+        let source = fs::read_to_string(path).map_err(|e| {
             format!(
                 "cannot read registered lock {path:?}: {e}. If retired, unregister it in {}",
                 registry.display()
             )
         })?;
-        let lock: serde_json::Value = serde_json::from_slice(&bytes)
+        let lock = sdk_lock::verified(&source, true)
             .map_err(|e| format!("invalid registered lock {path:?}: {e}"))?;
         let revision = lock["revision"]
             .as_str()
             .ok_or_else(|| format!("missing revision in registered lock {path:?}"))?;
-        check_revision(revision).map_err(|e| format!("invalid registered lock {path:?}: {e}"))?;
         pins.insert(revision.to_owned());
     }
     Ok(pins)
@@ -529,6 +528,34 @@ mod tests {
         fs::write(path.join("SHA256SUMS"), sums(&path).unwrap()).unwrap();
         assert!(verify(&path, &revision).is_err());
         fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[test]
+    fn invalid_pins_leave_packages_and_promotion_untouched() {
+        let root = scratch("ambiguous-pins");
+        let old = "a".repeat(40);
+        let new = "b".repeat(40);
+        entry(&root, &old, 1);
+        entry(&root, &new, 2);
+        let lock = root.join("consumer.lock");
+        fs::write(root.join("consumers"), format!("{}\n", lock.display())).unwrap();
+        for line in include_str!("../sdk-lock-cases.tsv").lines() {
+            let (kind, source) = line.split_once('\t').unwrap();
+            fs::write(&lock, source).unwrap();
+            if kind == "reject" {
+                assert!(prune(&root, 1).is_err(), "{line}");
+                assert!(promote(&root, &new, 1).is_err(), "{line}");
+                assert_eq!(main_revision(&root), None);
+            } else {
+                assert_eq!(pinned(&root).unwrap(), BTreeSet::from([old.clone()]));
+                prune(&root, 1).unwrap();
+            }
+            assert!(
+                root.join(&old).is_dir() && root.join(&new).is_dir(),
+                "{line}"
+            );
+        }
+        fs::remove_dir_all(root).unwrap();
     }
 
     #[test]

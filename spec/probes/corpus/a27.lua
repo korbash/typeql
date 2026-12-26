@@ -9,9 +9,9 @@ local W2 = tq.use("probe_w2").build(s, dwh)
 local T, t = W2.T, W2.t
 local O = tq.file_namespace("output")
 
-local u = user.id:inverse(deal.aid)
+local u = user.id.key[1]:inverse(deal.aid)
 local out = User:with_namespace(O)
-out.id = user.id
+out.identifier = user.id.key[1]
 out.n = Deal:count{by = u}
 out.m = deal.amt:max{by = u}
 return out

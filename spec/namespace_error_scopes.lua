@@ -4,7 +4,7 @@ local first,second=tq.namespace('first'),tq.namespace('second')
 assert(first~=second,'independent namespace declarations must remain distinct')
 tq.use('first',{prefix='first_'});tq.use('second',{prefix='second_'})
 for _,ns in ipairs{first,second} do
-  ns.Row=tq.dimension();local Row=ns.Row:with_namespace(ns);Row:declare('text',tq.String)
+  ns.Row=tq.dimension{key = tq.Integer};local Row=ns.Row:with_namespace(ns);Row:declare('text',tq.String)
   expect.raises_exact('no metric missing_one',function() return Row.text.missing_one end)
   expect.raises_exact('no metric missing_one',function() return Row.text.missing_one end)
   expect.raises_exact('expected callback to fail',function() expect.raises_exact('unreachable: the callback succeeds',function() return Row.text end) end)

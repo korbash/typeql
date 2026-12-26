@@ -8,6 +8,6 @@ local User, user, Bot, bot, Svc, svc, Deal, deal, ref = W.User, W.user, W.Bot, W
 local O = tq.file_namespace("output")
 local v = Deal:case{{deal.isu:is(true), deal.aid}, {deal.isu:is(false), deal.tag}}
 local out = Deal:with_namespace(O)
-out.id = deal.id
+out.identifier = deal.id.key[1]
 out.v = deal.isu:is(true):choose(v, Deal:case{{deal.day:is(99), deal.aid}})
 return out

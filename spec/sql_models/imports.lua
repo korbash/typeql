@@ -3,23 +3,23 @@ local fixture = tq.use('sql_fixtures')
 local query = fixture.queries('imports')
 local input = tq.file_namespace('input')
 local tables = 'sql.imports.tables'
-input.ARow = tq.dimension()
-input.B = tq.dimension()
-input.Person = tq.dimension()
+input.ARow = tq.dimension{key = tq.Number}
+input.B = tq.dimension{key = tq.String}
+input.Person = tq.dimension{key = tq.String}
 
 -- The storage of A keeps copies of one fact: its rows are a base of their
 -- own keyed by the load number, and A collapses the copies by its id.
 local ARow = input.ARow:with_namespace(input)
-ARow:declare('load_id', tq.Number, {inverse=true})
-ARow:declare('id', tq.Number)
+ARow.load_id = ARow.id.key[1]
+ARow:declare('identifier', tq.Number)
 ARow:declare('amount', tq.Number)
 ARow:declare('backend', tq.String)
 ARow:require_storage{from = {fixture.table(input.ARow, ARow, tables, 'ImportA', {table='ImportAStorage'},
-  {{'load_id'}, {'id'}, {'amount'}, {'backend'}})}}
+  {{'load_id', ARow.id.key[1]}, {'id', 'identifier'}, {'amount'}, {'backend'}})}}
 local decoded = tq.file_namespace('grouped_a')
 tq.set_default_namespace(decoded)
-local key = ARow.id
-local grouped = key:image{'id'}
+local key = ARow.identifier
+local grouped = key:image{'identifier'}
 -- Copies have identical values for each declared key.
 grouped.amount = ARow.amount:min{by=key}
 grouped.backend = ARow.backend:min{by=key}
@@ -27,20 +27,20 @@ input:with_fields_in(decoded).A = grouped
 local A = input.A:with_namespace(decoded)
 
 local B = input.B:with_namespace(input)
-B:declare('id', tq.String, {inverse=true})
+B.identifier = B.id.key[1]
 B:declare('amount', tq.Number)
 B:declare('extra', tq.Bool)
 B:require_storage{from = {fixture.table(input.B, B, tables, 'ImportB', {table='ImportBStorage'},
   {{'id'}, {'amount'}, {'extra'}})}}
 
 local both = tq.one_of{input.A,input.B}
-both.id = both:case{{both:is(input.A),A.id},{both:is(input.B),B.id}}
+both.identifier = both:case{{both:is(input.A),A.identifier},{both:is(input.B),B.id.key[1]}}
 input:with_fields_in(tq.namespace('sql.imports.logical_identifiers')).Both=both
 both=input.Both
-local id = both:case{{both:is(input.A),A.id:to_string()},{both:is(input.B),B.id}}
+local id = both:case{{both:is(input.A),A.identifier:to_string()},{both:is(input.B),B.id.key[1]}}
 local amount = both:case{{both:is(input.A),A.amount},{both:is(input.B),B.amount}}
-local public = query('public', both, {id=id,amount=amount,extra=B.extra})
-query('diagnostic', both, {id=id,backend=A.backend})
+local public = query('public', both, {identifier=id,amount=amount,extra=B.extra})
+query('diagnostic', both, {identifier=id,backend=A.backend})
 query('empty_count', tq.Unit, {value=both:count()})
 query('hidden_identity', both, {label='same'})
 
@@ -52,12 +52,12 @@ local renamed = input.Filtered:with_namespace(computed:rename{twice='double_amou
 query('filtered', input.Filtered, {amount=public.amount,double_amount=renamed.double_amount})
 
 local Person = input.Person:with_namespace(input)
-Person:declare('id', tq.String, {inverse=true})
+Person.identifier = Person.id.key[1]
 Person:require_storage{from = {fixture.table(input.Person, Person, tables, 'ImportPeople', {}, {{'id'}})}}
 local aliases = Person:with_namespace(tq.file_namespace('aliases'))
-aliases.user = Person.id:inverse(Person.id)
+aliases.user = Person.id.key[1]:inverse(Person.id.key[1])
 aliases.user_id = aliases.user
-local selected = Person:filter(Person.id:eq('u1'))
-query('membership', Person, {id=Person.id,selected=aliases.user:is(selected)})
+local selected = Person:filter(Person.id.key[1]:eq('u1'))
+query('membership', Person, {identifier=Person.id.key[1],selected=aliases.user:is(selected)})
 local matching = Person:filter(aliases.user_id:is(selected))
-query('identity_aliases', matching, {id=Person.id})
+query('identity_aliases', matching, {identifier=Person.id.key[1]})

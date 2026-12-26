@@ -22,6 +22,7 @@ mod printer;
 mod share;
 #[path = "relation/simplify.rs"]
 mod simplify;
+pub(in crate::sql) use facts::excludes_null;
 pub(in crate::sql) use lookup::{hoist_lookups, Lookup, LookupKind};
 use names::{readable, remember_hint};
 #[cfg(test)]
@@ -92,6 +93,7 @@ struct Properties {
     nullable: bool,
     row_dependent: bool,
     failure: FailureProfile,
+    missing_key: bool,
     literal: Option<Arc<Literal>>,
 }
 
@@ -187,6 +189,10 @@ pub(super) enum ValueOp {
     /// The first operand is read only when the second holds. Removed when
     /// lookup demand has been collected, before scalar lowering.
     LookupDemand,
+    /// A fact found by another key: the operand is null exactly where the
+    /// fact is absent, but its local key is not stored here. Only a presence
+    /// test may read it (`Sql::missing_key`).
+    MissingKey,
     IsNull(bool),
     Equal(bool),
     Boolean {
@@ -303,6 +309,18 @@ impl Expression {
         profile
     }
 
+    /// Whether the value depends on a local key that is not stored.
+    fn missing_key(&self) -> bool {
+        match self {
+            Self::Value(ValueOp::MissingKey, _) => true,
+            Self::Value(ValueOp::IsNull(_), _) => false,
+            Self::Native(_, parts) | Self::Value(_, parts) => parts.iter().any(Sql::missing_key),
+            Self::Alias { value, .. } | Self::GroupAggregate(value) => value.missing_key(),
+            Self::Found(lookup, _) => lookup.probes().into_iter().any(Sql::missing_key),
+            _ => false,
+        }
+    }
+
     /// Direct literal or a constant carried from a typed column.
     fn known_literal(&self, carrier: PhysicalType) -> Option<Arc<Literal>> {
         let literal = match self {
@@ -390,7 +408,7 @@ impl ValueOp {
             Self::TypeName | Self::Display { .. } => (P::Text, any_null()),
             Self::JsonScalar => (P::Text, false),
             Self::Count | Self::DistinctCount => (P::Int, true),
-            Self::Order { .. } | Self::WindowResult | Self::LookupDemand | Self::TypedLayout(_) => {
+            Self::Order { .. } | Self::WindowResult | Self::LookupDemand | Self::MissingKey | Self::TypedLayout(_) => {
                 (args[0].physical(), args[0].nullable())
             }
             Self::Window {
@@ -442,6 +460,7 @@ impl Sql {
                 nullable,
                 row_dependent,
                 failure: expression.failure(row_dependent),
+                missing_key: expression.missing_key(),
                 literal: expression.known_literal(physical),
             };
             let id = SqlId {
@@ -483,6 +502,10 @@ impl Sql {
     /// A failing expression made only of literals is independent of the row.
     pub(super) fn row_may_raise(&self) -> bool {
         self.local_failure() || self.has_fallible_lookup()
+    }
+
+    pub(super) fn missing_key(&self) -> bool {
+        self.2.missing_key
     }
 
     pub(super) fn nullable(&self) -> bool {
@@ -760,7 +783,7 @@ impl Sql {
             Expression::Alias { value, .. } => {
                 value.nulls_with(input)
             }
-            Expression::Value(ValueOp::Scalar { .. } | ValueOp::Cast(_), parts)
+            Expression::Value(ValueOp::Scalar { .. } | ValueOp::Cast(_) | ValueOp::MissingKey, parts)
             | Expression::Native(NativeOp::Cast(_), parts) => parts[0].nulls_with(input),
             _ => false,
         }
@@ -794,6 +817,29 @@ impl Sql {
 
     pub(super) fn typed_nullable(self, carrier: PhysicalType, nullable: bool) -> Self {
         Sql::value(ValueOp::Scalar { carrier, nullable }, [self])
+    }
+
+    /// The same value with the given nullability. A column is retyped in
+    /// place, so no rewrite that looks through typing annotations can
+    /// recover a different nullability of the same column.
+    pub(super) fn with_nullable(self, nullable: bool) -> Self {
+        match self.0.as_ref() {
+            Expression::Column(column) => Self::column_in_range(
+                &column.relation,
+                &column.name,
+                column.physical,
+                nullable,
+                column.literal.clone(),
+            ),
+            Expression::Value(ValueOp::Scalar { carrier, .. }, operands) => {
+                let inner = operands[0].clone().with_nullable(nullable);
+                inner.typed_nullable(*carrier, nullable)
+            }
+            _ => {
+                let carrier = self.physical();
+                self.typed_nullable(carrier, nullable)
+            }
+        }
     }
 
     /// A column carrying a logical fact or product through the existing plan.
@@ -1044,7 +1090,8 @@ impl PartialOrd for Query {
 #[derive(Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 enum Node {
     Select(Select),
-    Union { inputs: Vec<Query>, all: bool },
+    /// Always UNION ALL. Duplicates are removed only by joins and grouping.
+    Union { inputs: Vec<Query> },
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
@@ -1097,6 +1144,12 @@ pub(super) enum JoinClause {
         keys: Vec<JoinKey>,
         inner: bool,
     },
+    /// Every row of both sides once: a matched pair is one row. The first
+    /// relation is then as optional as the target.
+    Full {
+        target: From,
+        keys: Vec<JoinKey>,
+    },
     Temporal {
         target: From,
         probe: Sql,
@@ -1116,6 +1169,7 @@ impl JoinClause {
             Self::Cross(target)
             | Self::Role(target)
             | Self::Equal { target, .. }
+            | Self::Full { target, .. }
             | Self::Temporal { target, .. }
             | Self::On { target, .. } => {
                 target.alias.as_deref()
@@ -1128,6 +1182,7 @@ impl JoinClause {
             Self::Cross(target)
             | Self::Role(target)
             | Self::Equal { target, .. }
+            | Self::Full { target, .. }
             | Self::Temporal { target, .. }
             | Self::On { target, .. } => {
                 target
@@ -1138,7 +1193,7 @@ impl JoinClause {
     fn visit_columns(&self, visit: &mut impl FnMut(&ColumnRef)) {
         match self {
             Self::Cross(_) | Self::Role(_) => {}
-            Self::Equal { target, keys, .. } => {
+            Self::Equal { target, keys, .. } | Self::Full { target, keys } => {
                 for key in keys {
                     key.probe.visit_columns(visit);
                     if let Some(alias) = &target.alias {
@@ -1160,7 +1215,7 @@ impl JoinClause {
     fn expressions_mut(&mut self, visit: &mut impl FnMut(&mut Sql)) {
         match self {
             Self::Cross(_) | Self::Role(_) => {}
-            Self::Equal { keys, .. } => {
+            Self::Equal { keys, .. } | Self::Full { keys, .. } => {
                 for key in keys {
                     visit(&mut key.probe);
                 }
@@ -1172,7 +1227,7 @@ impl JoinClause {
 
     pub(super) fn equality_keys(&mut self) -> &mut [JoinKey] {
         match self {
-            Self::Equal { keys, .. } => keys,
+            Self::Equal { keys, .. } | Self::Full { keys, .. } => keys,
             _ => &mut [],
         }
     }
@@ -1225,27 +1280,27 @@ pub(super) struct Select {
     pub(super) from: Option<From>,
     pub(super) joins: Vec<JoinClause>,
     pub(super) clauses: Vec<Clause>,
-    pub(super) distinct: bool,
     pub(super) inline: bool,
     /// The common row input of independently planned consumers.
     pub(super) shared_rows: bool,
-    /// The WHERE still qualifies physical rows, even through a shared scan CTE.
-    pub(super) scan_filter: bool,
     /// Proof for estimating these rows. Never part of SQL identity.
     pub(super) cost_origin: cost::Origin,
 }
 
 impl Select {
+    /// Whether a full join can leave the first relation without a row.
+    pub(super) fn from_may_be_absent(&self) -> bool {
+        self.joins.iter().any(|join| matches!(join, JoinClause::Full { .. }))
+    }
+
     pub(super) fn new(projection: Vec<Sql>) -> Self {
         Self {
             projection,
             from: None,
             joins: Vec::new(),
             clauses: Vec::new(),
-            distinct: false,
             inline: false,
             shared_rows: false,
-            scan_filter: false,
             cost_origin: cost::Origin::default(),
         }
     }
@@ -1344,7 +1399,7 @@ impl Select {
         moved
     }
 
-    fn require_inputs(&self, requirements: &mut HashMap<String, Columns>) {
+    fn input_columns(&self) -> InputColumns<'_> {
         let mut used = HashMap::<String, HashSet<String>>::new();
         let mut whole = HashSet::new();
         for value in &self.projection {
@@ -1367,7 +1422,16 @@ impl Select {
         for join in &self.joins {
             join.visit_columns(&mut require);
         }
+        for source in self.from.iter().chain(self.joins.iter().map(JoinClause::target)) {
+            if let RelationRef::Flatten(value) = &source.relation {
+                value.visit_columns(&mut require);
+            }
+        }
+        (used, whole)
+    }
 
+    fn require_inputs(&self, requirements: &mut HashMap<String, Columns>) {
+        let (mut used, whole) = self.input_columns();
         for input in self
             .from
             .iter()
@@ -1395,7 +1459,7 @@ impl Select {
     pub(super) fn expressions(&self) -> impl Iterator<Item = &Sql> {
         let joins = self.joins.iter().flat_map(|join| {
             let (keys, terms): (&[JoinKey], &[Sql]) = match join {
-                JoinClause::Equal { keys, .. } => (keys, &[]),
+                JoinClause::Equal { keys, .. } | JoinClause::Full { keys, .. } => (keys, &[]),
                 JoinClause::Temporal { probe, .. } => (&[], std::slice::from_ref(probe)),
                 JoinClause::On { condition, .. } => (&[], condition),
                 JoinClause::Cross(_) | JoinClause::Role(_) => (&[], &[]),
@@ -1405,6 +1469,8 @@ impl Select {
         self.projection.iter().chain(self.clauses.iter().flat_map(Clause::expressions)).chain(joins)
     }
 }
+
+type InputColumns<'a> = (HashMap<String, HashSet<String>>, HashSet<&'a str>);
 
 #[derive(Default)]
 enum Columns {
@@ -1495,12 +1561,11 @@ impl Query {
     ) -> std::result::Result<Self, E> {
         match self.0.as_ref() {
             Node::Select(select) => rewrite(select.clone()),
-            Node::Union { inputs, all } => Ok(Self::union(
+            Node::Union { inputs } => Ok(Self::union(
                 inputs
                     .iter()
                     .map(|query| query.try_rewrite_selects(rewrite))
                     .collect::<std::result::Result<_, E>>()?,
-                *all,
             )),
         }
     }
@@ -1554,15 +1619,15 @@ impl Query {
                         JoinClause::Cross(from)
                         | JoinClause::Role(from)
                         | JoinClause::Equal { target: from, .. }
+                        | JoinClause::Full { target: from, .. }
                         | JoinClause::Temporal { target: from, .. }
                         | JoinClause::On { target: from, .. } => rewrite(from),
                     }
                 }
                 select.query()
             }
-            Node::Union { inputs, all } => Self::union(
+            Node::Union { inputs } => Self::union(
                 inputs.iter().map(|input| input.map_sources(replace)).collect(),
-                *all,
             ),
         }
     }
@@ -1576,7 +1641,7 @@ impl Query {
                     .filter_map(|from| from.alias.as_deref())
                     .collect::<HashSet<_>>();
                 for join in &select.joins {
-                    if let JoinClause::Equal { keys, .. } = join {
+                    if let JoinClause::Equal { keys, .. } | JoinClause::Full { keys, .. } = join {
                         // A probe is a column of an input before the join,
                         // or a literal compared in the join itself.
                         if keys.is_empty() || keys.iter().any(|key| {
@@ -1633,60 +1698,19 @@ impl Query {
         }).count() as u64
     }
 
-    /// The keys of DISTINCT determine row identity inside the relation.
-    /// Only expose the named outputs that the enclosing query reads.
-    fn project_distinct(self, needed: &Columns, stages: &mut DistinctInputs) -> Self {
-        let (Columns::Named(needed), Some(fields)) = (needed, self.output_projection()) else {
-            return self;
-        };
-        let Some(keys) = fields.iter().map(|value| {
-            let name = value.output_name()?;
-            Some(Sql::column_like("distinct_rows", name, value))
-        }).collect::<Option<Vec<_>>>() else {
-            return self;
-        };
-        let mut projection = keys.iter()
-            .filter(|value| needed.contains(value.output_name().unwrap()))
-            .cloned()
-            .collect::<Vec<_>>();
-        if projection.len() == keys.len() {
-            return self;
-        }
-        if projection.is_empty() {
-            projection.push(Sql::int(1).aliased("__row"));
-        }
-        let input = match self.0.as_ref() {
-            Node::Select(select) => {
-                let mut select = select.clone();
-                debug_assert!(select.clauses.iter().all(|clause| {
-                    !matches!(clause, Clause::Order(_) | Clause::Limit(_))
-                }));
-                select.distinct = false;
-                select.query()
-            }
-            Node::Union { inputs, .. } => Self::union(inputs.clone(), true),
-        };
-        let mut select = Select::new(projection);
-        select.from = Some(From::aliased(stages.place(input, &keys), "distinct_rows"));
-        select.clauses.push(Clause::Group(keys));
-        select.query()
-    }
-
     fn retain_outputs(
         &self,
         needed: &Columns,
         requirements: &mut HashMap<String, Columns>,
-        stages: &mut DistinctInputs,
     ) -> Self {
         match self.0.as_ref() {
             Node::Select(select) => {
                 let mut select = select.clone();
                 if let Columns::Named(needed) = needed {
-                    if !select.distinct
-                        && select
-                            .projection
-                            .iter()
-                            .all(|value| value.output_name().is_some())
+                    if select
+                        .projection
+                        .iter()
+                        .all(|value| value.output_name().is_some())
                     {
                         let has_group = select.clauses.iter().any(|clause| {
                             matches!(clause, Clause::Group(_) | Clause::GroupingSets { .. })
@@ -1720,55 +1744,30 @@ impl Query {
                 }
                 select.prune_lookups();
                 select.require_inputs(requirements);
-                let distinct = select.distinct;
-                let query = select.query();
-                if distinct { query.project_distinct(needed, stages) } else { query }
+                select.query()
             }
-            Node::Union { inputs, all } => {
-                let branch_outputs = if *all && self.output_names().is_some() {
+            Node::Union { inputs } => {
+                let branch_outputs = if self.output_names().is_some() {
                     needed
                 } else {
                     &Columns::All
                 };
-                let query = Self::union(
+                Self::union(
                     inputs.iter()
-                        .map(|input| input.retain_outputs(branch_outputs, requirements, stages))
+                        .map(|input| input.retain_outputs(branch_outputs, requirements))
                         .collect(),
-                    *all,
-                );
-                if *all { query } else { query.project_distinct(needed, stages) }
+                )
             }
         }
     }
 
-    pub(super) fn union(mut inputs: Vec<Self>, all: bool) -> Self {
+    /// UNION ALL of the inputs; a single input is itself.
+    pub(super) fn union(mut inputs: Vec<Self>) -> Self {
         if inputs.len() == 1 {
             inputs.pop().unwrap()
         } else {
-            Self::new(Node::Union { inputs, all })
+            Self::new(Node::Union { inputs })
         }
-    }
-}
-
-#[derive(Default)]
-struct DistinctInputs {
-    pending: Vec<(String, Query)>,
-    sequence: usize,
-}
-
-impl DistinctInputs {
-    fn place(&mut self, input: Query, keys: &[Sql]) -> RelationRef {
-        let needed = Columns::Named(keys.iter()
-            .map(|key| key.output_name().unwrap().to_owned())
-            .collect());
-        crate::interrupt::count_work_units(
-            crate::interrupt::WorkKind::UnreadCteColumns,
-            input.unread_columns(&needed),
-        );
-        self.sequence += 1;
-        let name = numbered_name("__typeql_distinct_input_", self.sequence);
-        self.pending.push((name.clone(), input));
-        RelationRef::Cte(name)
     }
 }
 
@@ -1831,7 +1830,7 @@ fn merge_projections(ctes: Vec<(String, Query)>, query: Query) -> (Vec<(String, 
             result.push((name, input));
             continue;
         };
-        if select.shared_rows || select.distinct
+        if select.shared_rows
             || select
                 .projection
                 .iter()
@@ -1970,7 +1969,7 @@ fn share_projection_columns(
     for (name, query) in ctes {
         let query = rename_input_columns(&query, &aliases);
         let query = match query.0.as_ref() {
-            Node::Select(select) if !select.distinct => {
+            Node::Select(select) => {
                 let mut select = select.clone();
                 let mut seen = HashMap::<(Sql, PhysicalType), String>::new();
                 let mut renamed = HashMap::new();
@@ -2013,6 +2012,7 @@ fn renamed_aliases(mut select: Select, name: impl Fn(usize) -> Option<String>) -
             let (JoinClause::Cross(target)
             | JoinClause::Role(target)
             | JoinClause::Equal { target, .. }
+            | JoinClause::Full { target, .. }
             | JoinClause::Temporal { target, .. }
             | JoinClause::On { target, .. }) = join;
             (index + 1, target)
@@ -2251,8 +2251,7 @@ fn combine_grouping_sets(
             let Node::Select(select) = query.0.as_ref() else {
                 return None;
             };
-            (!select.distinct
-                && select.clauses.iter().all(|clause| matches!(clause, Clause::Where(_)))
+            (select.clauses.iter().all(|clause| matches!(clause, Clause::Where(_)))
                 && select
                     .projection
                     .iter()
@@ -2281,8 +2280,7 @@ fn combine_grouping_sets(
         let Some(select) = select else {
             continue;
         };
-        if select.distinct
-            || select.from.is_none()
+        if select.from.is_none()
             || select
                 .projection
                 .iter()
@@ -2558,7 +2556,11 @@ fn read_through_copies(ctes: Vec<(String, Query)>, output: Query) -> (Vec<(Strin
     for query in ctes.iter().map(|(_, query)| query).chain([&output]) {
         query.rewrite_selects(&mut |select| {
             for join in &select.joins {
+                if let (JoinClause::Full { .. }, Some(From { relation: RelationRef::Cte(name), .. })) = (join, &select.from) {
+                    joined.insert(name.clone());
+                }
                 if let JoinClause::Equal { target: From { relation: RelationRef::Cte(name), .. }, .. }
+                | JoinClause::Full { target: From { relation: RelationRef::Cte(name), .. }, .. }
                 | JoinClause::Temporal { target: From { relation: RelationRef::Cte(name), .. }, .. } = join {
                     joined.insert(name.clone());
                 }
@@ -2593,7 +2595,7 @@ fn read_through_copies(ctes: Vec<(String, Query)>, output: Query) -> (Vec<(Strin
         let from = select.from.as_ref()?;
         // A copy of a CTE adds no sharing, even as the common row input of
         // several consumers: the CTE it copies is already one read.
-        if !select.joins.is_empty() || !select.clauses.is_empty() || select.distinct || select.inline {
+        if !select.joins.is_empty() || !select.clauses.is_empty() || select.inline {
             return None;
         }
         let RelationRef::Cte(name) = &from.relation else {
@@ -2639,7 +2641,7 @@ fn read_through_copies(ctes: Vec<(String, Query)>, output: Query) -> (Vec<(Strin
             for join in &mut select.joins {
                 match join {
                     JoinClause::Cross(from) | JoinClause::Role(from) | JoinClause::On { target: from, .. } => rewrite(from, None),
-                    JoinClause::Equal { target, keys, .. } => rewrite(target, Some(keys)),
+                    JoinClause::Equal { target, keys, .. } | JoinClause::Full { target, keys } => rewrite(target, Some(keys)),
                     JoinClause::Temporal { target, .. } => rewrite(target, None),
                 }
             }
@@ -2715,7 +2717,18 @@ impl Plan {
     }
 
     pub(super) fn print(&self) -> Result<String> {
-        printer::print_validated(&self.reversed_ctes, &self.output, &self.summary)
+        printer::print_validated(&self.reversed_ctes, &self.output, &self.summary, None)
+    }
+
+    pub(super) fn print_with_reads(&self) -> Result<(String, Vec<super::RelationRead>)> {
+        let mut reads = Vec::new();
+        let sql = printer::print_validated(
+            &self.reversed_ctes,
+            &self.output,
+            &self.summary,
+            (self.dialect() == Dialect::Snowflake).then_some(&mut reads),
+        )?;
+        Ok((sql, reads))
     }
 
     pub(super) fn weight(&self) -> usize {
@@ -2765,19 +2778,17 @@ pub(super) fn normalize_for(
     // After simplification: a condition of both sides of a pair is its `ON`.
     let (ctes, query) = pairs::pair_conditions(ctes, query);
     let mut requirements = HashMap::new();
-    let mut stages = DistinctInputs::default();
-    let query = query.retain_outputs(&Columns::All, &mut requirements, &mut stages);
+    let query = query.retain_outputs(&Columns::All, &mut requirements);
     query.validate_joins()?;
-    let mut normalized = stages.pending.drain(..).rev().collect::<Vec<_>>();
+    let mut normalized = Vec::new();
     for (name, input) in ctes.iter().rev() {
         if let Some(needed) = requirements.remove(name) {
-            let input = input.retain_outputs(&needed, &mut requirements, &mut stages);
+            let input = input.retain_outputs(&needed, &mut requirements);
             crate::interrupt::count_work_units(
                 crate::interrupt::WorkKind::UnreadCteColumns,
                 input.unread_columns(&needed),
             );
             normalized.push((name.clone(), input));
-            normalized.extend(stages.pending.drain(..).rev());
         }
     }
     // Pruning can leave a CTE that copies the surviving columns of another.

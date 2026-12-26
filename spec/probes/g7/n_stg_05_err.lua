@@ -40,7 +40,7 @@ n[5] = p.c:and_(n[2])
 n[6] = n[2]:choose(p.x, n[4])
 n[7] = p.c:choose(q, q2)
 n[8] = n[5]:choose(n[3], p.b)
-n[9] = n[4]:lag{partition_by = p.g, order_by = p.id}
+n[9] = n[4]:lag{partition_by = p.g, order_by = p.id.key[1]}
 n[10] = P:case{{p.c, q}, {n[8], n[7]}}
 n[11] = (n[9] - n[9])
 n[12] = n[8]:and_(n[8])
@@ -50,7 +50,7 @@ n[15] = P:case{{n[12], n[4]}, default = p.x}
 n[16] = P:case{{n[8], n[6]}, default = n[4]}
 n[17] = p.b:eq(n[13])
 n[18] = n[15]:coalesce(n[16], 0)
-n[19] = n[6]:lag{partition_by = p.g, order_by = p.id}
+n[19] = n[6]:lag{partition_by = p.g, order_by = p.id.key[1]}
 n[20] = n[17]:choose(n[17], n[5])
 n[21] = n[1]:to_month()
 n[22] = (n[16] * 2)

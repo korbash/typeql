@@ -15,6 +15,6 @@ local Q, q = base("Q", tq.Integer, {v = tq.String | nil, n = tq.Integer | nil, x
   {ID = 5, V = "", N = -1, X = 1e300, ZONE = "Mars/Phobos", AT = tq.value(tq.Time, "2026-01-01T00:00:00Z")},
   {ID = 6, V = "a\\\"b'c", N = 42, X = -0.25, F = false, D = tq.value(tq.Day, "2026-12-31"), ZONE = "UTC", AT = tq.value(tq.Time, "2026-12-31T23:00:00Z"), OK = true}})
 local out = Q:with_namespace(O)
-out.id = q.id
+out.identifier = q.id.key[1]
 out.c = Q:case{{q.ok, tq.tuple{v = q.v, n = q.n, x = q.x, f = q.f, d = q.d, t = q.at:to_timezone(q.zone):to_day(), u = tq.unit}}}
 return out

@@ -11,9 +11,9 @@ local O = tq.file_namespace("output")
 local g = t:case{{t.ok, t.ds:to_date()}}
 
 local out = T:with_namespace(O)
-out.id = t.id
+out.identifier = t.id.key[1]
 local x = t:case{{t.b, g}, default = g}
 out.a = x:to_string()
 out.b = tq.tuple(x, t.b)
-out.c = Deal:count{by = deal.day}:at(t.id)
+out.c = Deal:count{by = deal.day}:at(t.id.key[1])
 return out

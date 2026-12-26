@@ -45,7 +45,7 @@ n[10] = n[9]:sum{by = p.g}:at(p.g)
 n[11] = P:case{{n[6], n[4]}, {p.c, q2}}
 n[12] = P:case{{p.e, n[8]}, {p.b, n[3]}, default = n[8]}
 n[13] = n[8]:choose(n[7], n[8])
-n[14] = n[1]:lag{partition_by = p.g, order_by = p.id}
+n[14] = n[1]:lag{partition_by = p.g, order_by = p.id.key[1]}
 n[15] = n[7]:or_(n[7])
 n[16] = P:case{{n[15], n[8]}, {n[13], n[12]}}
 n[17] = n[14]:gt(3)

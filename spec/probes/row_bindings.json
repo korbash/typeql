@@ -6,7 +6,7 @@
   "reason": "A full binding reads NULL and 0 of the column as the amount 0: the filter on 0 keeps both rows.",
   "columns": [
    {
-    "name": "id",
+    "name": "identifier",
     "nullable": false,
     "type": "Integer"
    }
@@ -42,7 +42,7 @@
     "type": "Number"
    },
    {
-    "name": "id",
+    "name": "identifier",
     "nullable": false,
     "type": "Integer"
    }
@@ -120,7 +120,7 @@
     "type": "String"
    },
    {
-    "name": "id",
+    "name": "identifier",
     "nullable": false,
     "type": "Integer"
    }
@@ -165,7 +165,7 @@
   "reason": "A property with one value for the whole table is a full binding with a literal on the left.",
   "columns": [
    {
-    "name": "id",
+    "name": "identifier",
     "nullable": false,
     "type": "Integer"
    },
@@ -225,7 +225,7 @@
     "type": "String"
    },
    {
-    "name": "id",
+    "name": "identifier",
     "nullable": false,
     "type": "Integer"
    }
@@ -275,7 +275,7 @@
   "reason": "An expression on the left and a formula with an explicit inverse on the right: the property is the inverse of the value of the expression.",
   "columns": [
    {
-    "name": "id",
+    "name": "identifier",
     "nullable": false,
     "type": "Integer"
    },
@@ -415,7 +415,7 @@
     "type": "Number"
    },
    {
-    "name": "id",
+    "name": "identifier",
     "nullable": false,
     "type": "Integer"
    }
@@ -478,7 +478,7 @@
   "reason": "An expression reads two columns, one of which is also bound directly.",
   "columns": [
    {
-    "name": "id",
+    "name": "identifier",
     "nullable": false,
     "type": "Integer"
    },
@@ -548,7 +548,7 @@
     "type": "Number"
    },
    {
-    "name": "id",
+    "name": "identifier",
     "nullable": false,
     "type": "Integer"
    }
@@ -609,7 +609,7 @@
     "type": "Number"
    },
    {
-    "name": "id",
+    "name": "identifier",
     "nullable": false,
     "type": "Integer"
    }
@@ -651,7 +651,7 @@
     "type": "Number"
    },
    {
-    "name": "id",
+    "name": "identifier",
     "nullable": false,
     "type": "Integer"
    }
@@ -707,7 +707,7 @@
     "type": "Number"
    },
    {
-    "name": "id",
+    "name": "identifier",
     "nullable": false,
     "type": "Integer"
    }
@@ -758,7 +758,7 @@
   "reason": "A parse promised by the column type is evaluated on rows the storage inverse excludes too: the query does not fail.",
   "columns": [
    {
-    "name": "id",
+    "name": "identifier",
     "nullable": false,
     "type": "Integer"
    },
@@ -801,7 +801,7 @@
     "type": "Number"
    },
    {
-    "name": "id",
+    "name": "identifier",
     "nullable": false,
     "type": "Integer"
    }
@@ -852,7 +852,7 @@
     "type": "Number"
    },
    {
-    "name": "id",
+    "name": "identifier",
     "nullable": false,
     "type": "Integer"
    }
@@ -903,7 +903,7 @@
     "type": "Bool"
    },
    {
-    "name": "id",
+    "name": "identifier",
     "nullable": false,
     "type": "Integer"
    }
@@ -949,7 +949,7 @@
   "reason": "Aggregates and filters see the property of missing rows: total bonus per buyer 1: 0+20, 2: 0+0, 3: 0, user 4 has no deals (null); deals with bonus 0 per buyer 1: 1, 2: 2, 3: 1.",
   "columns": [
    {
-    "name": "id",
+    "name": "identifier",
     "nullable": false,
     "type": "Integer"
    },
@@ -1055,7 +1055,7 @@
     "type": "Number"
    },
    {
-    "name": "id",
+    "name": "identifier",
     "nullable": false,
     "type": "Integer"
    }
@@ -1112,7 +1112,7 @@
     "type": "Number"
    },
    {
-    "name": "id",
+    "name": "identifier",
     "nullable": false,
     "type": "Integer"
    }
@@ -1147,7 +1147,7 @@
   "reason": "The parse of a tq.String(tq.Number) column runs on missing rows as NULL: 5 and 7 for deals 1 and 2, coalesce gives 0 to the others.",
   "columns": [
    {
-    "name": "id",
+    "name": "identifier",
     "nullable": false,
     "type": "Integer"
    },

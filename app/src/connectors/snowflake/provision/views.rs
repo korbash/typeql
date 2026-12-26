@@ -1,106 +1,27 @@
 //! Slot-local views never use the public active route as an input. An old
 //! reader must see its own accepted prefix even after another release opens.
 use super::super::program;
-use super::{registry, Address, Definition, Result};
-use serde::Deserialize;
-use serde_json::value::RawValue;
+use super::{Address, Definition, Result};
 use std::collections::{BTreeMap, BTreeSet};
 use typeql_protocol::{
     read_manifest::generation_table,
-    refresh::{fingerprint, HistorySchema, RefreshPlan, SchemaProfile},
+    refresh::{fingerprint, RefreshPlan},
 };
 
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
-struct Format {
-    source: String,
-    schema_version: u64,
-    version: u64,
-    input_table: String,
-    layout: Box<RawValue>,
-    columns: Box<RawValue>,
-}
-
-type Formats = BTreeMap<u64, HistorySchema>;
 #[derive(Default)]
 pub(crate) struct Catalog {
-    formats: BTreeMap<String, Formats>,
     checks: BTreeMap<String, String>,
     projections: BTreeMap<String, (Vec<Address>, Option<String>)>,
 }
 
 impl Catalog {
-    pub fn parse(bytes: &[u8], input: &str) -> Result<Self> {
-        let rows: Vec<Format> =
-            serde_json::from_slice(bytes).map_err(|_| "server: invalid --schemas array")?;
-        let mut catalog = Self::default();
-        let mut used = BTreeSet::new();
-        for row in rows {
-            let (path, name) = row
-                .source
-                .rsplit_once('.')
-                .ok_or("server: expected qualified source")?;
-            if path != input
-                || name.is_empty()
-                || row.schema_version == 0
-                || row.input_table.trim().is_empty()
-                || row.input_table.contains(['.', '\0'])
-                || row.input_table.chars().count() > 255
-                || matches!(row.input_table.as_str(), "SCHEMAS" | "BATCHES")
-                || !used.insert(row.input_table.clone())
-            {
-                return Err("server: invalid or shared history carrier in --schemas".into());
-            }
-            let schema = HistorySchema {
-                version: row.version,
-                address: Address {
-                    database: path.into(),
-                    table: row.input_table,
-                },
-                layout: registry::parse_layout(row.layout.get()).map_err(|e| e.to_string())?,
-                columns: registry::unique(row.columns.get()).map_err(|e| e.to_string())?,
-            };
-            schema.validate_state_columns()?;
-            if catalog
-                .formats
-                .entry(row.source)
-                .or_default()
-                .insert(row.schema_version, schema)
-                .is_some()
-            {
-                return Err("server: repeated input schema version".into());
-            }
-        }
-        Ok(catalog)
-    }
     pub fn observe(&mut self, plan: &RefreshPlan) -> Result<()> {
         let d = &plan.definition;
         if !d.view {
             self.projections
                 .insert(d.target.clone(), (plan.reads.clone(), None));
         } else {
-            if let Some(input) = &d.input {
-                let formats = self
-                    .formats
-                    .get(&input.scan())
-                    .ok_or_else(|| format!("server: missing --schemas for {}", input.scan()))?;
-                for schema in formats.values() {
-                    d.validate_history_schema(schema, SchemaProfile::Snowflake)?;
-                }
-                let versions: BTreeSet<_> = formats.values().map(|s| s.version).collect();
-                if !versions.iter().eq(d
-                    .history
-                    .as_ref()
-                    .ok_or("server: missing view history")?
-                    .branches
-                    .keys())
-                {
-                    return Err(format!(
-                        "server: incomplete history formats for {}",
-                        input.scan()
-                    ));
-                }
-            } else if plan
+            if plan
                 .view_query
                 .as_deref()
                 .is_none_or(|sql| !program::one_query(sql.trim().trim_end_matches(';')))
@@ -132,10 +53,6 @@ impl Catalog {
     pub fn query(&self, d: &Definition) -> Option<&String> {
         self.projections.get(&d.target)?.1.as_ref()
     }
-    pub fn formats(&self, d: &Definition) -> Option<&Formats> {
-        self.formats.get(&d.input.as_ref()?.scan())
-    }
-
     // Only edges between views affect creation order. Physical tables have
     // already been provisioned and are independent of their refresh order.
     pub fn ordered<'a>(

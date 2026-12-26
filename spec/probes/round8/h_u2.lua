@@ -13,6 +13,6 @@ local u = s.U:with_namespace(s)
 s.V = s.U:filter(u.ds:to_date():gt(tq.value(tq.Day, "2026-01-01")))
 local v = s.V:with_namespace(s)
 local out = s.V:with_namespace(O)
-out.id = v.id
+out.identifier = v.id.key[1]
 out.f = v.at:to_timezone(v.zone):to_day()
 return out

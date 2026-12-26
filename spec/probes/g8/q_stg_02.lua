@@ -48,7 +48,7 @@ n[13] = n[1]:or_(n[6])
 n[14] = n[2]:coalesce(q2, D0)
 n[15] = n[13]:choose(n[11], n[13])
 n[16] = n[3]:to_month()
-n[17] = n[5]:lag{order_by = p.id}
+n[17] = n[5]:lag{order_by = p.id.key[1]}
 n[18] = n[5]:gt(3)
 n[19] = n[13]:choose(n[15], n[18])
 n[20] = n[11]:eq(n[12])

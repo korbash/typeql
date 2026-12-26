@@ -8,7 +8,7 @@ local Fact, fact = base("Fact", tq.Integer, {a=tq.String | nil,b=tq.String | nil
 })
 local key = tq.tuple{a=fact.a, b=fact.b}
 local out = Fact:with_namespace(tq.file_namespace("output"))
-out.id = fact.id
+out.identifier = fact.id.key[1]
 out.scalar = fact.amount:sum{by=fact.a}:at(fact.a)
 out.tuple = fact.amount:sum{by=key}:at(key)
 return out

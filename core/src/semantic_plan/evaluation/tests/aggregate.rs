@@ -155,7 +155,7 @@ fn saved_aggregates_have_key_domains_pre_group_null_filters_and_direct_tuple_inp
     };
     let filtered_formula = call(&filtered, &filtered_key, "sum");
     let filtered_result = evaluate(&mut evaluator, &filtered_formula, &cells);
-    assert_eq!(filtered_result.type_hash, result.type_hash);
+    assert_eq!(filtered_result.type_id(), result.type_id());
     assert_ne!(filtered_formula.id().unwrap(), formula.id().unwrap());
     let Value::Metric(plan) = &filtered_result.value else {
         panic!("metric")
@@ -172,7 +172,7 @@ fn saved_aggregates_have_key_domains_pre_group_null_filters_and_direct_tuple_inp
     let changed = constant(&mut cells, &domain, &item, &types["Integer"], 8);
     let changed_formula = call(&changed, &nullable_key, "sum");
     let changed_result = evaluate(&mut evaluator, &changed_formula, &cells);
-    assert_eq!(changed_result.type_hash, result.type_hash);
+    assert_eq!(changed_result.type_id(), result.type_id());
     assert_ne!(changed_formula.id().unwrap(), formula.id().unwrap());
     let repeated = evaluate(&mut evaluator, &formula, &cells);
     assert_eq!(

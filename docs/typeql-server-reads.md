@@ -86,7 +86,11 @@ SQLite и двух- и трёхчастные пути Snowflake. Публика
 Примеры с собственной SQLite работают отдельно.
 
 **Snowflake.** Задать `TYPEQL_READ_SCOPE` и обычное подключение Explorer,
-включая явные базу, схему и роль. Переменную SQLite опустить. Для адаптера
+включая явные базу, схему и роль. Переменную SQLite опустить. Для чтения
+производственного релиза с управляемыми входами передать Explorer
+`TYPEQL_SNOWFLAKE_OWNER` с путём к [подтверждённым описаниям слотов](typeql-server-snowflake-production.md).
+Клиенту нужен доступ на чтение этого файла. Для изменения пути остановить
+Explorer командой `typeql --web-stop` и запустить снова. Для адаптера
 чтения предусматриваются таблицы метаданных `TQ_SERVER_ACTIVE(RELEASE)`
 и `TQ_SERVER_RELEASES(RELEASE, MANIFEST, SCOPE, PROFILE, ROUTE)` в текущей схеме.
 `MANIFEST`, `SCOPE` и `ROUTE` содержат JSON в текстовых колонках, профиль

@@ -33,7 +33,7 @@ local n = {}
 local q, q2 = p.d:to_date(), p.d2:to_date()
 local J1, J2, J3, D0 = day("2026-01-01"), day("2026-01-02"), day("2026-01-03"), day("2000-01-01")
 n[1] = P:case{{p.b, p.b}, {p.e, p.c}, default = p.b}
-n[2] = p.x:lag{partition_by = p.g, order_by = p.id}
+n[2] = p.x:lag{partition_by = p.g, order_by = p.id.key[1]}
 n[3] = (p.y - p.x)
 n[4] = P:case{{n[1], n[1]}, {p.c, p.e}, default = n[1]}
 n[5] = n[4]:or_(p.b)

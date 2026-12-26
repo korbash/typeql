@@ -9,7 +9,7 @@ local W2 = tq.use("probe_w2").build(s, dwh)
 local T, t = W2.T, W2.t
 local O = tq.file_namespace("output")
 
-local l = deal.amt:lag{order_by = deal.id}
+local l = deal.amt:lag{order_by = deal.id.key[1]}
 local k1 = tq.tuple{l = l, t = tq.unit}
 local k2 = tq.tuple{l = tq.unit, t = deal.tag}
 local I1 = k1:image()

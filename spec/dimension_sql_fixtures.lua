@@ -12,7 +12,7 @@ local function table_fixture(name, columns, rows)
   end
   return {database='DEFAULT',name=name,fields=fields,rows=records}
 end
-local dimension_columns={profiles={'id','email','registered'},confirmed={'id','confirmed'},sales={'email','revenue','deals'},bots={'name'},narrowed={'id','name','upper_name'},inverse={'deal','email'},membership={'id','present','email_is_null'}}
+local dimension_columns={profiles={'identifier','email','registered'},confirmed={'identifier','confirmed'},sales={'email','revenue','deals'},bots={'name'},narrowed={'identifier','name','upper_name'},inverse={'deal','email'},membership={'identifier','present','email_is_null'}}
 local function queries(namespace, view, expected, columns)
   local result = {}
   local names={};for name in pairs(expected) do names[#names+1]=name end;table.sort(names)
@@ -47,18 +47,18 @@ local dimensions = {normalize_dates=false,tables={
 local expected = {
   countries={}, shared={}, outside={}, grid={}, self_product={}, nested={},
   values={
-    {id=1,next_id=2,upper='ALICE',rounded=10,active=false},
-    {id=2,next_id=3,upper='BOB',rounded=7,active=true},
-    {id=3,next_id=4,upper='',rounded=2,active=null},
+    {identifier=1,next_id=2,upper='ALICE',rounded=10,active=false},
+    {identifier=2,next_id=3,upper='BOB',rounded=7,active=true},
+    {identifier=3,next_id=4,upper='',rounded=2,active=null},
   },
   daily={
     {day='2026-01-31',active=false,total=10.5,count=1},
     {day='2026-01-31',active=true,total=7.25,count=1},
   },
   temporal={
-    {id=1,aligned_hour=0,second='2026-01-31T23:45:30Z',quarter='2026-01-01',minute='2026-01-31T23:45:00Z',hour='2026-01-31T23:00:00Z',day='2026-01-31',week='2026-01-26',month='2026-01-01',year='2026-01-01',next_hour='2026-02-01T00:00:00Z',finer='2026-01-31T23:01:00Z',next_month='2026-02-01',work_seconds=7200,elapsed_seconds=3600,optional_hour=null},
-    {id=2,aligned_hour=0,second='2026-01-31T23:15:00Z',quarter='2026-01-01',minute='2026-01-31T23:15:00Z',hour='2026-01-31T23:00:00Z',day='2026-01-31',week='2026-01-26',month='2026-01-01',year='2026-01-01',next_hour='2026-02-01T00:00:00Z',finer='2026-01-31T23:01:00Z',next_month='2026-02-01',work_seconds=14400,elapsed_seconds=3600,optional_hour='2026-01-31T23:00:00Z'},
-    {id=3,aligned_hour=1,second='2026-06-01T00:00:00Z',quarter='2026-04-01',minute='2026-06-01T00:00:00Z',hour='2026-06-01T00:00:00Z',day='2026-06-01',week='2026-06-01',month='2026-06-01',year='2026-01-01',next_hour='2026-06-01T01:00:00Z',finer='2026-06-01T00:01:00Z',next_month='2026-07-01',work_seconds=0,elapsed_seconds=3600,optional_hour='2026-06-01T00:00:00Z'},
+    {identifier=1,aligned_hour=0,second='2026-01-31T23:45:30Z',quarter='2026-01-01',minute='2026-01-31T23:45:00Z',hour='2026-01-31T23:00:00Z',day='2026-01-31',week='2026-01-26',month='2026-01-01',year='2026-01-01',next_hour='2026-02-01T00:00:00Z',finer='2026-01-31T23:01:00Z',next_month='2026-02-01',work_seconds=7200,elapsed_seconds=3600,optional_hour=null},
+    {identifier=2,aligned_hour=0,second='2026-01-31T23:15:00Z',quarter='2026-01-01',minute='2026-01-31T23:15:00Z',hour='2026-01-31T23:00:00Z',day='2026-01-31',week='2026-01-26',month='2026-01-01',year='2026-01-01',next_hour='2026-02-01T00:00:00Z',finer='2026-01-31T23:01:00Z',next_month='2026-02-01',work_seconds=14400,elapsed_seconds=3600,optional_hour='2026-01-31T23:00:00Z'},
+    {identifier=3,aligned_hour=1,second='2026-06-01T00:00:00Z',quarter='2026-04-01',minute='2026-06-01T00:00:00Z',hour='2026-06-01T00:00:00Z',day='2026-06-01',week='2026-06-01',month='2026-06-01',year='2026-01-01',next_hour='2026-06-01T01:00:00Z',finer='2026-06-01T00:01:00Z',next_month='2026-07-01',work_seconds=0,elapsed_seconds=3600,optional_hour='2026-06-01T00:00:00Z'},
   },
 }
 for _, c in ipairs({'DE','FR','JP','SG'}) do

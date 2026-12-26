@@ -154,7 +154,7 @@ local P, p = base("P", tq.Integer, {k = tq.Integer | nil, b = tq.Bool | nil, t =
   {ID = 215, T = true, V = 2150, D1 = "bad"}})
 local Cal, cal = base("Cal", tq.Day, {name = tq.String, n = tq.String | nil}, {{ID = tq.value(tq.Day, "2026-01-01"), NAME = "jan1", N = "1"}, {ID = tq.value(tq.Day, "2026-01-02"), NAME = "jan2", N = "2"}, {ID = tq.value(tq.Day, "2026-01-03"), NAME = "jan3", N = "3"}, {ID = tq.value(tq.Day, "2026-01-04"), NAME = "jan4"}})
 local O = tq.file_namespace("output")
-local function cn(k) return cal.id:inverse(k):with_namespace(s) end
+local function cn(k) return cal.id.key[1]:inverse(k):with_namespace(s) end
 local report = tq.use("probe_cube").build
 local function roles(input) return {kk = input:case{{cn(input.d2:to_date()).name:eq("jan1"), cn(input.d1:to_date()).name}}, bb = input:case{{input.b, input:case{{cn(input:case{{input.b, input.d1}}:to_date()).name:eq("jan1"), cn(input.d2:to_date()).n}}}}} end
 local cube = report(P, s, roles, {"kk", "bb"}, {{}, {"kk"}, {"bb"}, {"kk", "bb"}}, {cnt = function(input, key) return input:count{by = key} end, sm = function(input, key) return input.v:sum{by = key} end})

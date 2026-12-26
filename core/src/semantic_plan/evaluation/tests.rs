@@ -2,6 +2,7 @@ mod aggregate;
 mod application;
 mod case;
 mod case_sharing;
+mod conditions;
 mod dates;
 mod dimension_product;
 mod membership;
@@ -643,8 +644,8 @@ fn saved_product_preserves_exact_literals_and_ordered_shape() {
     *scalar = cell_operation::Datum::Boolean(true);
     assert_ne!(formula.id().unwrap(), other.id().unwrap());
     assert_ne!(
-        result.type_hash,
-        evaluate(&mut evaluator, &other, &Cells::new()).type_hash
+        result.type_id(),
+        evaluate(&mut evaluator, &other, &Cells::new()).type_id()
     );
 }
 #[test]
@@ -712,7 +713,7 @@ fn coalesce_null_fallback_retains_domain_and_distinct_formula_hashes() {
         };
         assert!(!plan.properties.nullable);
         let formula_id = formula.id().unwrap();
-        let type_hash = result.type_hash.clone();
+        let type_hash = result.type_id();
         let total = insert(&mut cells, formula.clone(), result);
         let compile = |table: &str| {
             let graph = sql_fixture::dimension(&cells, &total, "fallback", |_, _| {
@@ -727,7 +728,7 @@ fn coalesce_null_fallback_retains_domain_and_distinct_formula_hashes() {
         assert_ne!(compile("one.items"), compile("two.items"));
         assert_eq!(cells[&total].0.id().unwrap(), formula_id);
         assert_eq!(
-            cells[&total].1.type_hash, type_hash,
+            cells[&total].1.type_id(), type_hash,
             "physical binding cannot decide logical coalesce type"
         );
         for (receiver_type, is_null) in [
@@ -1059,7 +1060,7 @@ fn saved_chain_recomputes_values_with_stable_types_and_direct_input_leaves() {
     let changed_formula = add(&changed_a, &b);
     let changed = evaluate(&mut evaluator, &changed_formula, &cells);
     assert_ne!(changed_formula.id().unwrap(), c);
-    assert_eq!(changed.type_hash, result_c.type_hash);
+    assert_eq!(changed.type_id(), result_c.type_id());
 }
 #[test]
 fn literal_operands_are_owned_nodes_without_synthetic_cell_edges() {
@@ -1317,7 +1318,7 @@ fn direct_input_saved_chain_compiles_like_the_flat_owned_plan_with_local_inputs(
     assert_eq!(compile(&d, "one.items"), compile(&flat, "one.items"));
     assert_ne!(compile(&d, "one.items"), compile(&d, "two.items"));
     assert_eq!(cells[&d].0, formula_d);
-    assert_eq!(cells[&d].1.type_hash, result_d.type_hash);
+    assert_eq!(cells[&d].1.type_id(), result_d.type_id());
     assert_eq!(
         formula_d.inputs,
         vec![CellInput::Cell(c), formula_d.inputs[1].clone()]
@@ -1455,12 +1456,16 @@ fn lookup_checks_domains_and_unselected_body_edits_keep_identity() {
     );
     bindings.insert(later_key.clone(), vec![narrow.clone()]);
     let nested = select(&mut evaluator, &changed, &bindings);
-    assert_ne!(
-        first.id().unwrap(),
-        nested.id().unwrap(),
-        "the fully covering narrower declaration wins"
-    );
-    assert!(nested.inputs.contains(&CellInput::Cell(narrow.clone())));
+    let Some(SelectionCondition::RejectedNameConflict { conflicts }) = nested.operation.condition()
+    else {
+        panic!("a narrower domain inside the selected one gives no priority");
+    };
+    for key in [&broad_key, &later_key] {
+        assert!(conflicts[0].bindings.contains(key));
+    }
+    for candidate in [&broad, &narrow] {
+        assert!(nested.inputs.contains(&CellInput::Cell(candidate.clone())));
+    }
     bindings.insert(later_key.clone(), vec![]);
     assert_eq!(
         first.id().unwrap(),
@@ -1478,8 +1483,11 @@ fn lookup_checks_domains_and_unselected_body_edits_keep_identity() {
                 save(db, cells, input);
             }
         }
-        assert_eq!(db.cell_put(&cells[id].0).unwrap(), *id);
-        db.cell_complete(id, &cells[id].1).unwrap();
+        assert_eq!(
+            db.save_cell(cells[id].0.clone(), cells[id].1.clone())
+                .unwrap(),
+            *id
+        );
     }
     for id in cells.keys() {
         save(&db, &cells, id);
@@ -1502,9 +1510,8 @@ fn lookup_checks_domains_and_unselected_body_edits_keep_identity() {
         },
     )
     .unwrap();
-    let read = db.cell_put(&first).unwrap();
-    let value = evaluate(&mut evaluator, &first, &cells);
-    db.cell_complete(&read, &value).unwrap();
+        let value = evaluate(&mut evaluator, &first, &cells);
+    let read = db.save_cell(first.clone(), value).unwrap();
     db.cell_bind(
         "fixture",
         "lookup",
@@ -1802,7 +1809,7 @@ fn saved_basic_operations_share_types_plans_and_primary_errors_with_local_inputs
             tag
         );
         let repeated = evaluate(&mut evaluator, &formula, &cells);
-        assert_eq!(result.type_hash, repeated.type_hash);
+        assert_eq!(result.type_id(), repeated.type_id());
     }
     for (method, hint) in [("eq", "x:is()"), ("ne", "x:is_not()")] {
         let formula = formula(cell_operation::Operation::Call {
@@ -1956,8 +1963,8 @@ fn name_cycle_visits_follow_new_alias_edges() {
     let mut cells = Cells::new();
     let cell = domain(&mut cells, &item);
     let db = &crate::context::current().store;
-    db.cell_put(&cells[&cell].0).unwrap();
-    db.cell_complete(&cell, &cells[&cell].1).unwrap();
+    db.save_cell(cells[&cell].0.clone(), cells[&cell].1.clone())
+        .unwrap();
     let evaluator = || Evaluator::new(&types).unwrap();
     let publish = |key: &CellNameKey, source| {
         db.cell_put_name(key, &CellName {

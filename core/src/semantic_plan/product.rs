@@ -214,23 +214,49 @@ pub(crate) fn projections_cover(
     stored: &std::collections::BTreeSet<Vec<String>>,
     null: &Type,
 ) -> Result<bool> {
-    if stored.contains(path.as_slice()) {
-        return Ok(true);
+    Ok(empty_encoding(dtype, path, Some(stored), null)?.is_some())
+}
+
+/// A split history field stores every leaf, with no intermediate columns.
+pub(crate) fn leaves_preserve_presence(dtype: &Type, null: &Type) -> Result<bool> {
+    Ok(empty_encoding(dtype, &mut Vec::new(), None, null)?.is_some())
+}
+
+/// Return the subset encoded entirely by NULL slots, or None if these
+/// projections cannot distinguish the values. A whole stored subtree
+/// preserves its own presence, even if all of its children are nullable.
+fn empty_encoding(
+    dtype: &Type,
+    path: &mut Vec<String>,
+    stored: Option<&std::collections::BTreeSet<Vec<String>>>,
+    null: &Type,
+) -> Result<Option<Type>> {
+    if stored.is_some_and(|paths| paths.contains(path.as_slice())) {
+        return Ok(Some(dtype.intersection(null)?));
     }
-    // A role of a null value is null; only a product decomposes.
-    if path.len() > 64 || dtype.subtype(null)? {
-        return Ok(false);
+    if stored.is_some() && path.len() > 64 {
+        return Ok(None);
     }
     let Some(fields) = dtype.product_layout(null)? else {
-        return Ok(false);
+        return if stored.is_none() {
+            Ok(Some(dtype.intersection(null)?))
+        } else {
+            Ok(None)
+        };
     };
-    for field in fields.iter() {
+    let mut fields = fields.into_owned();
+    for field in &mut fields {
         path.push(field.name.clone());
-        let result = projections_cover(&field.dtype, path, stored, null)?;
+        let result = empty_encoding(&field.dtype, path, stored, null)?;
         path.pop();
-        if !result {
-            return Ok(false);
-        }
+        let Some(empty) = result else { return Ok(None) };
+        field.dtype = empty;
     }
-    Ok(true)
+    // Intersect with the original type: each role can admit NULL without
+    // any single alternative admitting NULL in every role simultaneously.
+    let present = dtype.intersection(&Type::product_from_roles(fields))?;
+    if dtype.disjoint(null)? {
+        return Ok(Some(present));
+    }
+    Ok(present.is_empty()?.then(|| null.clone()))
 }

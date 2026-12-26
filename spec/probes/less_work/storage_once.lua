@@ -8,16 +8,16 @@ tq.set_default_namespace(s)
 local O = tq.file_namespace("output")
 local key = tq.product{source = tq.value(tq.String, "a"), native = tq.Integer}
   | tq.product{source = tq.value(tq.String, "b"), native = tq.Integer}
-s.Ev = tq.dimension()
+s.Ev = tq.dimension{key = key}
 local ev = s.Ev:with_namespace(s)
-ev:declare("id", key, {inverse = true})
+
 ev:declare("kind", tq.String)
 ev:declare("moment", tq.Time)
 ev:declare("v", tq.Integer | nil)
 local function part(label, name)
-  local stored = s.Ev:filter(ev.id.source:eq(label))
+  local stored = s.Ev:filter(ev.id.key.source:eq(label))
     :materialized_as{database = "fixture", table = name, key = {"ID"}}
-  stored.ID = stored.id.native
+  stored.ID = stored.id.key.native
   stored.KIND = ev.kind
   stored.MOMENT = ev.moment
   stored.V = ev.v
@@ -29,8 +29,8 @@ ev:require_storage{from = {part("a", "LW_EA"), part("b", "LW_EB")}}
 local start = tq.value(tq.Time, "2024-01-02T00:00:00+00:00")
 O.Recent = s.Ev:filter(ev.moment:gte(start))
 local out = O.Recent:with_namespace(O)
-out.native = ev.id.native
-out.source = ev.id.source
+out.native = ev.id.key.native
+out.source = ev.id.key.source
 out.v = ev.v
 out.kind_total = ev.v:sum{by = ev.kind}:at(ev.kind)
 return out

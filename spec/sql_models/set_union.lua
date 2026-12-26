@@ -6,9 +6,9 @@ tq.set_default_namespace(group_keys)
 
 local function base(namespace, table_name)
   local schema = tq.namespace(namespace)
-  schema.Fact = tq.dimension()
+  schema.Fact = tq.dimension{key = tq.Number}
   local Fact = schema.Fact:with_namespace(schema)
-  Fact:declare('id', tq.Number, {inverse=true})
+  Fact.identifier = Fact.id.key[1]
   Fact:declare('amount', tq.Number)
   Fact:declare('optional', tq.Bool | nil)
   Fact:require_storage{from = {fixture.table(schema.Fact, Fact, namespace .. '.tables', 'Facts',
@@ -19,21 +19,21 @@ end
 local A, first_base = base('sql.union.first', 'UnionFactsStorage')
 local B, second_base = base('sql.union.second', 'OtherUnionFactsStorage')
 local _, copied_base = base('sql.union.copy', 'UnionFactsStorage')
-local low = A:filter(A.id:lte(2))
-local high = A:filter(A.id:gte(2))
-local overlap = tq.one_of{low,high}
+local low = A:filter(A.id.key[1]:lte(2))
+local high = A:filter(A.id.key[1]:gte(2))
+local overlap = low | high
 local function count(name, dimension)
   query(name, tq.Unit, {value=dimension:count()})
 end
-query('overlap', overlap, {id=A.id,amount=A.amount,optional=A.optional})
+query('overlap', overlap, {identifier=A.id.key[1],amount=A.amount,optional=A.optional})
 query('projection', overlap, {amount=A.amount})
 query('sum', tq.Unit, {value=overlap:with_namespace(tq.namespace('sql.set_union.overlap')).amount:sum()})
 count('count', overlap)
-count('repeated', tq.one_of{first_base,first_base})
-count('nested', tq.one_of{overlap,first_base})
+count('repeated', first_base | first_base)
+count('nested', overlap | first_base)
 local distinct = tq.one_of{first_base,second_base}
 query('distinct', distinct, {
-  id=distinct:case{{distinct:is(first_base),A.id},{distinct:is(second_base),B.id}},
+  identifier=distinct:case{{distinct:is(first_base),A.id.key[1]},{distinct:is(second_base),B.id.key[1]}},
   amount=distinct:case{{distinct:is(first_base),A.amount},{distinct:is(second_base),B.amount}},
 })
 count('distinct_count', distinct)
@@ -41,20 +41,20 @@ count('independent_count', tq.one_of{first_base,copied_base})
 
 local total = A.amount:sum{by=A.optional}
 local grouped = A.optional:image{'key'}
-local groups = tq.one_of{grouped,grouped}
+local groups = grouped | grouped
 query('groups', groups, {key=grouped.key, total=total})
 
 local report = tq.use('fixture_grouped_report').build
 local cube = report(A, tq.namespace('sql.union.first'), function(input) return {key=input.optional} end,
   {'key'}, {{},{'key'}},
   {value=function(input,key) return input.amount:sum{by=key} end})
-count('cube_count', tq.one_of{cube,cube})
+count('cube_count', cube | cube)
 
 local tags = tq.namespace('sql.union.tags')
 tq.use(tags)
-tags.Tag = tq.dimension()
+tags.Tag = tq.dimension{key = tq.String}
 local Tag = tags.Tag:with_namespace(tags)
-Tag:declare('label', tq.String, {inverse=true})
+Tag.label = Tag.id.key[1]
 Tag:require_storage{from = {fixture.rows(tags.Tag, Tag, 'sql.union.tables', 'Tags', {{label='tag'}}, {{'label'}})}}
 
 local grid = tq.product{item=first_base,tag=tags.Tag}
@@ -62,15 +62,15 @@ tags:with_fields_in(tq.file_namespace("grid_fields")).Grid = grid
 local tagged = tags.Grid:with_namespace(tq.namespace("sql.union.tagged"))
 tagged.tag_label = grid.tag.label
 local included = tagged.tag_label:defined()
-count('product_count', tq.one_of{included,included})
+count('product_count', included | included)
 query('empty_projection', overlap, {})
 
-tags.Letter = tq.dimension()
+tags.Letter = tq.dimension{key = tq.String}
 local Letter = tags.Letter:with_namespace(tags)
-Letter:declare('id', tq.String, {inverse=true})
+Letter.identifier = Letter.id.key[1]
 Letter:require_storage{from = {fixture.rows(tags.Letter, Letter, 'sql.union.tables', 'Letters', {{id='a'},{id='b'},{id='c'}}, {{'id'}})}}
-local ab = Letter:filter(Letter.id:lte('b'))
-local bc = Letter:filter(Letter.id:gte('b'))
-local finite = tq.one_of{ab,bc}
-query('finite_overlap', finite, {letter=Letter.id})
+local ab = Letter:filter(Letter.id.key[1]:lte('b'))
+local bc = Letter:filter(Letter.id.key[1]:gte('b'))
+local finite = ab | bc
+query('finite_overlap', finite, {letter=Letter.id.key[1]})
 count('finite_count', finite)

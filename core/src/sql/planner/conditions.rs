@@ -17,7 +17,7 @@ mod walk;
 
 use super::scope::StageInput;
 use crate::semantic_plan::subject::Term;
-use crate::semantic_plan::evaluation::{Evaluator, FilterAssumptions, Interval};
+use crate::semantic_plan::evaluation::{Evaluator, FilterAssumptions, Interval, Known};
 use crate::semantic_plan::values::{Source, StaticType, Value as Plan};
 use crate::semantic_plan::{Expr, Type};
 use crate::storage::cell_operation::{Argument, Method, Operation};
@@ -45,12 +45,6 @@ pub(super) type Conjunction = Vec<(CellId, Constraint)>;
 pub(super) struct Restricted {
     pub predicate: CellId,
     pub conjunctions: Vec<Conjunction>,
-}
-
-/// What is known of a value on the rows of a reader.
-pub(super) struct Known {
-    dtype: Option<Type>,
-    range: Option<Interval>,
 }
 
 /// The roles of a key and the metric giving each on the input facts. A
@@ -228,7 +222,7 @@ pub(super) fn current_roles(attempt: &super::Attempt<'_>, dtype: &Type, facts: &
     let parent = Arc::new(identity.term.clone());
     identity.roles.iter().map(|role| {
         let term = Term::Project { parent: parent.clone(), role: role.clone() };
-        Ok((role.clone(), Known { dtype: facts.bound_of(&term)?, range: facts.range(&term) }))
+        Ok((role.clone(), facts.known(&term)?))
     }).collect()
 }
 
@@ -267,7 +261,7 @@ pub(super) fn known(
         true => None,
         false => facts.range(&crate::semantic_plan::subject::term(cell, fetch)?),
     };
-    Ok(Known { dtype, range })
+    Ok((dtype, range))
 }
 
 /// The roles of the fact of an image (population `image`) on rows with
@@ -319,7 +313,7 @@ pub(super) fn value_roles(
     facts: &FilterAssumptions,
 ) -> Result<Vec<(String, Known)>> {
     let whole = known(evaluator, fetch, value, facts)?;
-    let Some(dtype) = whole.dtype.clone() else { return Ok(Vec::new()) };
+    let Some(dtype) = whole.0.clone() else { return Ok(Vec::new()) };
     let null = Type::builtin(crate::semantic_plan::identity::BuiltinKind::Null);
     let names = dtype.product_layout(&null)?.map(|fields| {
         fields.iter().map(|field| field.name.clone()).collect::<Vec<_>>()
@@ -346,7 +340,7 @@ pub(super) fn value_roles(
         });
         return identity.roles.iter().map(|role| {
             let term = Term::Project { parent: parent.clone(), role: role.clone() };
-            Ok((role.clone(), Known { dtype: facts.bound_of(&term)?, range: facts.range(&term) }))
+            Ok((role.clone(), facts.known(&term)?))
         }).collect();
     };
     let term = crate::semantic_plan::subject::term(value, fetch)?;
@@ -360,7 +354,7 @@ pub(super) fn value_roles(
             term => Some(Term::Project { parent: Arc::new(term.clone()), role: name.clone() }),
         };
         let range = role_term.and_then(|term| facts.range(&term));
-        roles.push((name, Known { dtype: role_type, range }));
+        roles.push((name, (role_type, range)));
     }
     Ok(roles)
 }
@@ -456,8 +450,7 @@ pub(super) fn restricted_source(input: &Source, predicate: CellId) -> Source {
 /// key keeps NULL: a known type that admits Null gives no literal set there.
 /// A range comes from a comparison, which fails on NULL, so a range proves
 /// the value present.
-fn constraint_of(declared: &Type, known: Known, role: &str) -> Option<Constraint> {
-    let Known { dtype: narrowed, range } = known;
+fn constraint_of(declared: &Type, (narrowed, range): Known, role: &str) -> Option<Constraint> {
     let null = Type::builtin(crate::semantic_plan::identity::BuiltinKind::Null);
     let clean = |dtype: &Type| dtype.without_null(&null).ok();
     let declared = clean(declared)?;
@@ -659,7 +652,7 @@ mod tests {
     }
 
     fn known(dtype: Option<Type>, range: Option<Interval>) -> Known {
-        Known { dtype, range }
+        (dtype, range)
     }
 
     fn nullable(dtype: Type) -> Type {

@@ -16,6 +16,6 @@ local total = e.amount:sum{by = e.day}
 local key = tq.tuple{day = e.day, user = e.user}
 O.Rows = Sale:filter(e.day:is(tq.value(tq.Integer, 2) | nil))
 local out = O.Rows:with_namespace(O)
-out.id = e.id
+out.identifier = e.id.key[1]
 out.cell = e.amount:sum{by = key}:at(tq.tuple{day = e.day, user = e.user})
 return out

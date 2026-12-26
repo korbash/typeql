@@ -39,7 +39,7 @@ pub(super) fn query(query: &Query) -> usize {
     }
     for join in &select.joins {
         bytes += match join {
-            JoinClause::Equal { keys, .. } => {
+            JoinClause::Equal { keys, .. } | JoinClause::Full { keys, .. } => {
                 array(keys) + keys.iter().map(|k| k.column.capacity()).sum::<usize>()
             }
             JoinClause::On { condition, .. } => array(condition),

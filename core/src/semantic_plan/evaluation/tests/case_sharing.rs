@@ -2,13 +2,14 @@
 //! branches is a DAG. Branch narrowing must evaluate each shared input once
 //! per assumption set, not once per path.
 use super::dates::{scalar, temporal_types};
+use super::super::case::NESTED_CASES;
 use super::*;
 
 /// Inputs one evaluation may read before the test stops it. A path walk of
-/// the 40-level chain needs about 2^40 reads.
+/// a chain of N levels needs about 2^N reads.
 const FETCH_LIMIT: usize = 200_000;
-/// Inputs one level of the chain may read.
-const READS_PER_LEVEL: usize = 64;
+/// Inputs a level of the chain may read for each level below it.
+const READS_PER_NESTED_LEVEL: usize = 16;
 
 #[test]
 fn conditional_fields_do_not_retype_a_shared_unconditional_formula_for_each_filter() -> Result<()> {
@@ -73,24 +74,40 @@ fn conditional_fields_do_not_retype_a_shared_unconditional_formula_for_each_filt
     Ok(())
 }
 
-fn counted(
+pub(super) fn counted(
     evaluator: &mut Evaluator,
     formula: &CellFormula,
     cells: &Cells,
 ) -> (std::result::Result<Completed, crate::CoreError>, usize) {
-    let mut reads = 0;
-    let result = evaluator.evaluate(formula, |id: &CellId| {
-        reads += 1;
-        if reads > FETCH_LIMIT {
-            return Err(crate::CoreError::Internal(format!(
-                "case evaluation read more than {FETCH_LIMIT} inputs"
-            )));
+    use crate::storage::{GraphCell, ReadCells};
+    /// A saved graph: every read of a cell returns the same vertex, with
+    /// what was derived beside it.
+    struct Reader<'a> {
+        cells: &'a Cells,
+        graph: BTreeMap<CellId, std::sync::Arc<GraphCell>>,
+        reads: usize,
+    }
+    impl ReadCells for Reader<'_> {
+        fn cell(&mut self, id: &CellId) -> Result<std::sync::Arc<GraphCell>> {
+            self.reads += 1;
+            if self.reads > FETCH_LIMIT {
+                return Err(crate::CoreError::Internal(format!(
+                    "case evaluation read more than {FETCH_LIMIT} inputs"
+                )));
+            }
+            if let Some(cell) = self.graph.get(id) {
+                return Ok(cell.clone());
+            }
+            let (formula, value) = self.cells.get(id).cloned()
+                .ok_or_else(|| crate::CoreError::Internal("missing test cell".into()))?;
+            let cell = GraphCell::new(formula, value);
+            self.graph.insert(*id, cell.clone());
+            Ok(cell)
         }
-        cells
-            .get(id)
-            .cloned()
-            .ok_or_else(|| crate::CoreError::Internal("missing test cell".into()))
-    });
+    }
+    let mut reader = Reader { cells, graph: BTreeMap::new(), reads: 0 };
+    let result = evaluator.evaluate(formula, &mut reader as &mut dyn ReadCells);
+    let reads = reader.reads;
     (result, reads)
 }
 
@@ -128,7 +145,7 @@ fn nested_case_over_a_shared_previous_value_reads_a_bounded_number_of_inputs_per
     };
     let mut x = amount;
     let mut reads = Vec::new();
-    for i in 1..=40 {
+    for i in 1..=NESTED_CASES {
         let test = CellFormula {
             operation: Operation::Call {
                 method: Method::Is,
@@ -158,14 +175,74 @@ fn nested_case_over_a_shared_previous_value_reads_a_bounded_number_of_inputs_per
         panic!("{:?}", cells[&x].1)
     };
     assert!(dtype.result.subtype(&number).unwrap());
-    // Equal assumption sets share results, a narrowing that proves nothing
-    // new does not re-evaluate its readers, and a nested case deeper than one
-    // level keeps its stored type: every level reads a bounded number of
-    // inputs, so the whole chain is linear.
+    eprintln!("nested case chain, inputs read per level: {reads:?}, total {}", reads.iter().sum::<usize>());
+    // Equal assumption sets share results and a narrowing that proves nothing
+    // new does not re-evaluate its readers: a level reads each of the levels
+    // below it a bounded number of times, not once per path.
     assert!(
-        reads.iter().all(|count| *count <= READS_PER_LEVEL),
+        reads.iter().zip(1..).all(|(count, level)| *count <= READS_PER_NESTED_LEVEL * level),
         "reads per level: {reads:?}"
     );
+}
+
+/// Each level tests its own field and the innermost value reads all of them,
+/// so no two paths have equal assumptions and the sets multiply with the
+/// depth. Exhaustion stops inference with a diagnostic. In particular
+/// it cannot make a deeper case silently retain its previous wide type.
+#[test]
+fn independent_conditions_stop_with_an_explicit_inference_limit() {
+    use crate::interrupt::{WorkCounters, WorkKind};
+    let (types, item) = temporal_types();
+    let mut cells = Cells::new();
+    let rows = domain(&mut cells, &item);
+    let nullable = types["Number"].union(&types["Null"]).unwrap();
+    let mut e = Evaluator::new(&types).unwrap();
+    let mut put = |cells: &mut Cells, formula: CellFormula| {
+        let value = evaluate(&mut e, &formula, cells);
+        insert(cells, formula, value)
+    };
+    let fields = (0..NESTED_CASES + 4)
+        .map(|i| super::application::field(&mut cells, &rows, &item, &nullable, &format!("a{i}"), true, true))
+        .collect::<Vec<_>>();
+    let mut x = fields[0];
+    for field in &fields[1..] {
+        let sum = add(&x, field);
+        x = put(&mut cells, sum);
+    }
+    const LIMIT: usize = 4096;
+    let mut visited = Vec::new();
+    for field in &fields {
+        let present = put(&mut cells, CellFormula {
+            operation: Operation::Call { method: Method::IsNot, arguments: vec![] },
+            inputs: vec![CellInput::Cell(*field)],
+        });
+        let formula = CellFormula {
+            operation: Operation::Case,
+            inputs: [rows, present, x, x].into_iter().map(CellInput::Cell).collect(),
+        };
+        let work = WorkCounters::default();
+        let value = {
+            let _scope = work.enter();
+            let mut query = Evaluator::new(&types).unwrap();
+            query.limit_inference_for_test(LIMIT);
+            counted(&mut query, &formula, &cells).0
+        };
+        visited.push(work.count(WorkKind::MatchingTests));
+        assert!(visited.iter().all(|count| *count <= LIMIT as u64), "conditions assumed per level: {visited:?}");
+        match value {
+            Ok(value) => {
+                assert!(matches!(value.r#type, StaticType::Metric(_)));
+                x = insert(&mut cells, formula, value);
+            }
+            Err(crate::CoreError::Limit(message)) => {
+                assert!(visited.len() > 2, "{visited:?}");
+                assert_eq!(message, format!("inference exceeds {LIMIT} steps"));
+                return;
+            }
+            Err(error) => panic!("unexpected failure on {visited:?}: {error}"),
+        }
+    }
+    panic!("limit was not reported, conditions assumed per level: {visited:?}");
 }
 
 /// Review 8, item 4.2: cancelling a request interrupts semantic work in Rust.

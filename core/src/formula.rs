@@ -595,6 +595,14 @@ expression_kinds! {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         input_source: Option<S> => optional_source,
     },
+    "first" => First {
+        metric: E => expr,
+        order_by: Vec<E> => exprs,
+        n: u64 => data,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        group_key: Option<E> => optional_expr,
+        metric_source: S => source,
+    },
 }
 
 impl<E, P, S> Expression<E, P, S> {

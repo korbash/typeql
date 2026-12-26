@@ -22,7 +22,7 @@ local Cal, cal = base("Cal", tq.Day, {name = tq.String}, {
   {ID = tq.value(tq.Day, "2026-01-02"), NAME = "two"}})
 local ds = {e.d1, e.d2, e.d3, e.d4, e.d5}
 local P = {}
-for j = 1, N do P[j] = cal.id:inverse(ds[j]:to_date()):with_namespace(s).name end
+for j = 1, N do P[j] = cal.id.key[1]:inverse(ds[j]:to_date()):with_namespace(s).name end
 local arms = {}
 for i = 1, K do
   local value = P[(i + N - 2) % N + 1]
@@ -34,6 +34,6 @@ for i = 1, K do
 end
 local O = tq.file_namespace("output")
 local out = Ev:with_namespace(O)
-out.id = e.id
+out.identifier = e.id.key[1]
 out.label = Ev:case(arms)
 return out

@@ -1,0 +1,10 @@
+{
+  "dependencies": ["web/package.json", "web/package-lock.json", "web/vendor"],
+  "sources": [
+    "web/src",
+    "web/shared",
+    "web/angular.json",
+    "web/tsconfig.json",
+    "protocol/explorer.schema.json"
+  ]
+}

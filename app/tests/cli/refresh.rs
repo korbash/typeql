@@ -19,14 +19,13 @@ fn project() -> TempProject {
 local dwh = tq.namespace("dwh")
 tq.use(dwh)
 tq.set_default_namespace(dwh)
-dwh.User = tq.dimension()
+dwh.User = tq.dimension{key=tq.Integer}
 local User = dwh.User
-User:declare("id", tq.Integer, {inverse = true})
 User:declare("version", tq.Integer)
 local users = User:materialized_as {
     database = "dwh", table = "USERS", refresh={mode="full"},
 }
-users.ID = User.id
+users.ID = User.id.key[1]
 users.VERSION = User.version
 dwh.USERS = users
 "#,
@@ -146,7 +145,7 @@ fn full_retry_keeps_the_profile_when_discovering_fresh_base_inputs() {
         .replace(r#", refresh={mode="full"}"#, "")
         + r#"
 local Versions = User.version:image{"v"}
-Versions.total = User.id:sum{by=User.version}
+Versions.total = User.id.key[1]:sum{by=User.version}
 dwh.Versions = Versions
 local totals = Versions:materialized_as{
     database="dwh", table="TOTALS", refresh={mode="incremental"}}

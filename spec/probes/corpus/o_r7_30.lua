@@ -10,7 +10,7 @@ local s42 = Deal:case{{deal.tag:is("a"), "42"}, default = "x"}
 local v = Deal:case{{deal.isu:is(true), deal.aid}, {deal.isu:is(false), s42}}
 local w = Deal:case{{deal.isu:is(true), deal.tag}, {deal.isu:is(false), deal.aid}}
 local out = Deal:with_namespace(O)
-out.id = deal.id
+out.identifier = deal.id.key[1]
 out.eq = v:eq(w)
 out.v = v
 out.w = w

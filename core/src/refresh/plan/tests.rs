@@ -1,4 +1,5 @@
 use super::*;
+mod documents;
 mod fact_identity;
 mod fixed_reset;
 use crate::{Engine, Transaction};
@@ -51,9 +52,9 @@ fn model_with_records(
     let mut records = vec![
         json!({"kind":"namespace","ref":"@typeql:ns","name":"orders","location":location}),
         json!({"kind":"dimension","ref":"@typeql:d","namespace":"shop","name":"Order",
-            "arguments":0,"location":location}),
+            "arguments":1,"options":{"kind":"table","entries":{"s:key":{"dimension":{"$typeql_builtin":"Number"}}}},"location":location}),
         json!({"kind":"field","ref":"@typeql:id","domain":"@typeql:d","namespace":"shop",
-            "name":"id","returns":integer,"location":location,
+            "name":"serial","returns":integer,"location":location,
             "options":{"kind":"table","entries":{"s:inverse":{"value":true}}}}),
         json!({"kind":"field","ref":"@typeql:amount","domain":"@typeql:d","namespace":"shop",
             "name":"amount","returns":{"$typeql_builtin":"Number"},"location":location}),
@@ -116,7 +117,6 @@ fn request(name: &str) -> RefreshRequest {
 fn binding(plan: &RefreshPlan) -> Discovery {
     Discovery {
         version: plan.version,
-        history: None,
         plan_id: plan.plan_id.clone(),
         scope: plan.request.scope.clone().unwrap(),
         capabilities: Capabilities {

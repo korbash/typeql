@@ -15,13 +15,13 @@ local Sale, d = base("Sale", tq.Integer, {k = tq.Integer | nil, t = tq.Integer |
   {ID = 6, K = 2, T = 2, TS = "zz", AMT = 32},
   {ID = 7, T = 1, TS = "A", AMT = 64}})
 local o = Sale:with_namespace(O)
-o.id = d.id
-local AB = Sale:case{{d.k:eq(1), a.id:inverse(d.t)}, {d.k:eq(2), b.id:inverse(d.t)}}
+o.identifier = d.id.key[1]
+local AB = Sale:case{{d.k:eq(1), a.id.key[1]:inverse(d.t)}, {d.k:eq(2), b.id.key[1]:inverse(d.t)}}
 local V, v = base("Visit", tq.Integer, {k = tq.Integer, t = tq.Integer}, {{ID = 1, K = 1, T = 1}, {ID = 2, K = 9, T = 1}, {ID = 3, K = 2, T = 2}})
-local p = Sale:case{{d.k:eq(1), a.id:inverse(d.t)}, {d.k:eq(2), b.id:inverse(d.t)}, default = d.id:literal("A", tq.String)}
-local vp = V:case{{v.k:eq(1), a.id:inverse(v.t)}, {v.k:eq(2), b.id:inverse(v.t)}, default = v.id:literal("A", tq.String)}
+local p = Sale:case{{d.k:eq(1), a.id.key[1]:inverse(d.t)}, {d.k:eq(2), b.id.key[1]:inverse(d.t)}, default = d.id.key[1]:literal("A", tq.String)}
+local vp = V:case{{v.k:eq(1), a.id.key[1]:inverse(v.t)}, {v.k:eq(2), b.id.key[1]:inverse(v.t)}, default = v.id.key[1]:literal("A", tq.String)}
 local m = d.amt:sum{by = p}
 local ov = V:with_namespace(O)
-ov.id = v.id
+ov.identifier = v.id.key[1]
 ov.s = m:at(vp)
 return ov

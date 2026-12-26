@@ -21,6 +21,6 @@ local g = s.G:with_namespace(s)
 local V = g.amount:sum{by = g.day}
 O.Rows = Sale:filter(e.day:gte(3))
 local out = O.Rows:with_namespace(O)
-out.id = e.id
+out.identifier = e.id.key[1]
 out.v = V:at(e.day)
 return out

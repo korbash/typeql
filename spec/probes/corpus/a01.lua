@@ -12,9 +12,9 @@ local O = tq.file_namespace("output")
 s.Gold = User:filter(user.tier:eq("gold"))
 local gold = s.Gold:with_namespace(s)
 
-local g = gold.id:inverse(deal.aid)
+local g = gold.id.key[1]:inverse(deal.aid)
 local out = Deal:with_namespace(O)
-out.id = deal.id
+out.identifier = deal.id.key[1]
 out.g = g
 out.gn = g:with_namespace(s).name
 out.c = Deal:count{by = g}:at(g)

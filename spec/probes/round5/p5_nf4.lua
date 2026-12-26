@@ -15,7 +15,7 @@ local v3 = s.V3:with_namespace(s)
 s.V4 = s.V3:filter((v3.big * v3.big):gt(0))
 local v4 = s.V4:with_namespace(s)
 local out = s.V4:with_namespace(O)
-out.id = v4.id
+out.identifier = v4.id.key[1]
 out.d = v4.ds:to_date()
 out.m = (v4.big * v4.big)
 return out

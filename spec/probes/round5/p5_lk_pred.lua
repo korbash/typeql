@@ -9,10 +9,10 @@ local W2 = tq.use("probe_w2").build(s, dwh)
 local T, t = W2.T, W2.t
 local O = tq.file_namespace("output")
 
-s.V = Deal:filter(user.id:inverse(deal.aid):with_namespace(s).tier:eq("gold"))
+s.V = Deal:filter(user.id.key[1]:inverse(deal.aid):with_namespace(s).tier:eq("gold"))
 local vv = s.V:with_namespace(s)
 local out = s.V:with_namespace(O)
-out.id = vv.id
-out.n = user.id:inverse(vv.aid):with_namespace(s).name
-out.sc = user.id:inverse(vv.aid):with_namespace(s).score
+out.identifier = vv.id.key[1]
+out.n = user.id.key[1]:inverse(vv.aid):with_namespace(s).name
+out.sc = user.id.key[1]:inverse(vv.aid):with_namespace(s).score
 return out

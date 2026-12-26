@@ -10,6 +10,6 @@ local T, t = W2.T, W2.t
 local O = tq.file_namespace("output")
 
 local out = Deal:with_namespace(O)
-out.id = deal.id
-for i = 1, 400 do out["c" .. i] = tq.tuple{a = deal.amt / i, b = deal.amt * i + 0.5, c = deal.tag, d = deal.isu, e = deal.day / 7, f = user.id:inverse(deal.aid)} end
+out.identifier = deal.id.key[1]
+for i = 1, 400 do out["c" .. i] = tq.tuple{a = deal.amt / i, b = deal.amt * i + 0.5, c = deal.tag, d = deal.isu, e = deal.day / 7, f = user.id.key[1]:inverse(deal.aid)} end
 return out

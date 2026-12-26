@@ -10,11 +10,11 @@ local D, d = base("D", tq.Integer, {day = tq.Day | nil, at = tq.Time | nil}, {
   {ID = 2, DAY = tq.value(tq.Day, "1999-12-31"), AT = tq.value(tq.Time, "2026-06-01T23:59:59.123Z")},
   {ID = 3}})
 local out = D:with_namespace(O)
-out.id = d.id
+out.identifier = d.id.key[1]
 out.p = tq.tuple(d.day, d.at)
 out.m = tq.tuple{month = d.day:to_month(), hour = d.at:to_hour(), y = d.day:to_year()}
-out.mixed = d:case{{d.id:eq(1), d.day}, default = d.id}
-out.mixed2 = d:case{{d.id:eq(1), d.at}, default = "x"}
+out.mixed = d:case{{d.id.key[1]:eq(1), d.day}, default = d.id.key[1]}
+out.mixed2 = d:case{{d.id.key[1]:eq(1), d.at}, default = "x"}
 out.dstr = d.day:to_string()
 out.tstr = d.at:to_string()
 return out

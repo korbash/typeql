@@ -6,7 +6,6 @@ mod suite;
 fn main() -> std::process::ExitCode {
     let backend = suite::Backend {
         query: typeql_lsp::connectors::snowflake::query,
-        hash_sql: typeql_lsp::connectors::snowflake::registry::fixture_hash_sql,
         carrier: typeql_protocol::refresh::SchemaProfile::snowflake_type,
     };
     if suite::run(backend, &uuid::Uuid::new_v4().simple().to_string()).is_err() {

@@ -172,7 +172,6 @@ pub(crate) fn compile_test(
 ) -> std::result::Result<CompiledQuery, crate::CoreError> {
     super::super::relation::with_interning(|| {
         crate::semantic_plan::Type::with_proof_memo(|| {
-            let formulas = DisplayFormulas::default();
             let conditions = HashMap::new();
             // The root is a pinned ImplementationRead. No choice pass,
             // query cache or assumptions from the displayed model.
@@ -181,7 +180,6 @@ pub(crate) fn compile_test(
             let mut planner = planner(
                 &context,
                 temporary,
-                &formulas,
                 &conditions,
                 &decisions,
                 None,
@@ -189,7 +187,7 @@ pub(crate) fn compile_test(
             .map_err(Failure::into_error)?;
             planner.untrusted = Some(untrusted);
             let (mut query, shown) = planner
-                .display(root, columns, &[], None, None)
+                .display(root, columns, &[], None)
                 .map_err(Failure::into_error)?;
             let ctes = planner.finish(&mut query).map_err(Failure::into_error)?;
             let mut wrapped = Wrap {
@@ -213,6 +211,7 @@ pub(crate) fn compile_test(
             Ok(CompiledQuery {
                 dialect: plan.dialect().as_str().into(),
                 sql: plan.print()?,
+                reads: Vec::new(),
                 parameters: std::mem::take(&mut planner.parameters),
                 result_columns,
                 materializations: Vec::new(),
@@ -268,13 +267,11 @@ pub(in crate::sql) fn row_scalars(
     column: impl Fn(&str) -> super::super::Result<Sql>,
 ) -> super::super::Result<BTreeMap<CellId, Sql>> {
     let context = Attempt::direct(store);
-    let formulas = DisplayFormulas::default();
     let conditions = HashMap::new();
     let decisions = materializations::Decisions::default();
     let mut planner = planner(
         &context,
         temporary,
-        &formulas,
         &conditions,
         &decisions,
         None,
@@ -325,3 +322,132 @@ pub(in crate::sql) fn row_scalars(
     scalars.values_mut().for_each(&mut substitute);
     Ok(scalars)
 }
+
+/// Keep every row until the final grouping. In particular neither display
+/// coercions nor an inverse lookup may identify two different typed keys.
+impl Planner<'_> {
+    /// Enumerate each immediate member independently. Resolving the whole
+    /// union first would erase the very intersections we are checking.
+    /// The branch number is an observation, never part of a fact's identity.
+    pub(super) fn partition_contract(&mut self, root: &CellId, parts: &[usize]) -> Result<Query> {
+        use crate::semantic_plan::{source, values::{Source, Value as Plan}};
+        use crate::sql::relation::{Clause, NativeOp};
+        let cell = self.fetch().cell(root)?;
+        let Plan::Set { source: Some(Source::Union(members)), .. } = &cell.result.value else {
+            return defect("one_of contract without its declared members");
+        };
+        let mut keys = Vec::new();
+        let mut scopes = Vec::new();
+        for &index in parts {
+            let member = &members[index];
+            let recipe = source::resolve(member, &cell.formula, self.fetch())?;
+            for scope in self.rows_with_conditions(&cell.formula, member, Some(&recipe), &mut Vec::new())? {
+                keys.push(self.fact_of(recipe.address(), scope.rows)?);
+                scopes.push((scope, index));
+            }
+        }
+        if scopes.is_empty() {
+            let mut empty = Select::new(vec![Sql::int(0).aliased("branches")]);
+            empty.clauses.push(Clause::Where(vec![Sql::bool(false)]));
+            return Ok(empty.query());
+        }
+        let (_, values) = self.union_inputs(&keys);
+        let mut selects = Vec::with_capacity(scopes.len());
+        for ((scope, index), key) in scopes.into_iter().zip(values) {
+            selects.push(self.select(vec![
+                key.aliased("fact"),
+                Sql::int(index as i64).aliased("branch"),
+            ], scope)?);
+        }
+        let rows = self.cte(&Query::union(selects), "one_of_members")?;
+        let branch = Sql::column("m", "branch", PhysicalType::Int, false);
+        let count = Sql::native(NativeOp::DistinctCount, [branch]).group_aggregate();
+        let mut grouped = Select::new(vec![count.aliased("branches")]);
+        grouped.from = Some(From::aliased(rows, "m"));
+        grouped.clauses.push(Clause::Group(vec![
+            Sql::column("m", "fact", PhysicalType::Variant, true),
+        ]));
+        let groups = self.cte(&grouped.query(), "one_of_facts")?;
+        let branches = Sql::column("g", "branches", PhysicalType::Int, false);
+        let mut bad = Select::new(vec![branches.clone().aliased("branches")]);
+        bad.from = Some(From::aliased(groups, "g"));
+        bad.clauses.push(Clause::Where(vec![
+            Sql::binary(crate::formula::Operator::Greater, branches, Sql::int(1), false),
+        ]));
+        Ok(bad.query())
+    }
+
+    /// Check the promised subset independently. Its predicate is evaluated
+    /// on the enumeration of Known, never on a receiver typed as the subset.
+    pub(super) fn history_reference_contract(&mut self, root: &CellId, field: &CellId, target: &CellId) -> Result<Query> {
+        use crate::semantic_plan::identity::BaseIdentity;
+        let source = crate::history::domain(*root, self.fetch())?;
+        let linked = crate::history::reference_domain(*target, self.fetch())?.ok_or("missing target")?;
+        let base = BaseIdentity::Declared(crate::history::role(&linked.family,"key"));
+        let mut keys = Vec::new();
+        let population = self.fetch().cell(target)?;
+        for scope in self.populations(target)? {
+            // A reader may never have projected the ID of the public
+            // population. Take the key from the enumerated fact directly.
+            let member = self.fact(&population, scope.rows)?;
+            let key = self.carried_key(&member, &base, &linked.id)?;
+            keys.push(self.select(vec![key.sql.aliased("key"), Sql::int(1).aliased("present")], scope)?);
+        }
+        let reference = self.cte(&Query::union(keys), "allowed_keys")?;
+        let mut violations = Vec::new();
+        for mut scope in self.populations(root)? {
+            let fact = self.cell(field, scope.rows)?;
+            let probe = self.carried_key(&fact, &base, &linked.id)?;
+            let matched = super::super::relation::Lookup::equal(reference.clone(), probe.sql.clone(), "key", false, "member");
+            scope.conditions.push(probe.sql.clone().is_null(true));
+            scope.conditions.push(Sql::found(&matched, "present", PhysicalType::Int).is_null(false));
+            let mut columns = Vec::new();
+            if let Some(source) = &source {
+                let id = self.cell(&source.fields["id"], scope.rows)?;
+                let revision = self.cell(&source.fields["revision"], scope.rows)?;
+                columns.push(id.sql.aliased("source_key"));
+                columns.push(revision.sql.aliased("revision"));
+            }
+            columns.push(probe.sql.aliased("target_key"));
+            violations.push(self.select(columns, scope)?);
+        }
+        Ok(Query::union(violations))
+    }
+
+    pub(super) fn inverse_contract(&mut self, root: &CellId, metric: &CellId) -> Result<Query> {
+        use crate::sql::relation::{Call, Clause, From, Select};
+        let scopes = self.populations(root)?;
+        let keys = scopes.iter().map(|s| self.cell(metric, s.rows)).collect::<Result<Vec<_>>>()?;
+        let (_, values) = self.union_inputs(&keys);
+        let parts = scopes.into_iter().zip(values).map(|(scope, value)| {
+            self.select(vec![value.aliased("key")], scope)
+        }).collect::<Result<Vec<_>>>()?;
+        let rows = self.cte(&Query::union(parts), "inverse_rows")?;
+        let key = Sql::column("r", "key", PhysicalType::Variant, true);
+        let count = Sql::call(Call::Count, [Sql::int(1)]).group_aggregate();
+        // For a scalar, count the actual values. A logical IS NULL can
+        // fold to false using the very totality promise under test.
+        let dtype = self.declared_value_type(metric)?.ok_or("missing inverse key type")?;
+        let missing = if dtype.has_product_type() || dtype.needs_fact_key() || dtype.is_unit_carrier() {
+            key.clone().is_null(false)
+        } else {
+            let present = Sql::call(Call::Count, [key.clone()]).group_aggregate();
+            Sql::binary(crate::formula::Operator::NotEqual, present, count.clone(), false)
+        };
+        let mut groups = Select::new(vec![
+            missing.aliased("missing"),
+            count.aliased("occurrences"),
+        ]);
+        groups.from = Some(From::aliased(rows, "r"));
+        groups.clauses.push(Clause::Group(vec![key]));
+        let grouped = self.cte(&groups.query(), "inverse_groups")?;
+        let occurrences = Sql::column("g", "occurrences", PhysicalType::Int, false);
+        let missing = Sql::column("g", "missing", PhysicalType::Bool, false);
+        let repeated = Sql::binary(crate::formula::Operator::Greater, occurrences.clone(), Sql::int(1), false);
+        let mut bad = Select::new(vec![missing.clone().aliased("missing"), occurrences.aliased("occurrences")]);
+        bad.from = Some(From::aliased(grouped, "g"));
+        bad.clauses.push(Clause::Where(vec![Sql::predicates(false, false, [missing, repeated])]));
+        Ok(bad.query())
+    }
+}
+

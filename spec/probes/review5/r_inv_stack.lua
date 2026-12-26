@@ -12,8 +12,8 @@ s.V = G:filter(g.ok)
 local vv = s.V:with_namespace(s)
 s.W = s.V:filter(vv.k:gt(1))
 local ww = s.W:with_namespace(s)
-local r = cal.id:inverse(ww.at:to_day():lag{order_by = ww.id})
+local r = cal.id.key[1]:inverse(ww.at:to_day():lag{order_by = ww.id.key[1]})
 local out = s.W:with_namespace(O)
-out.id = ww.id
+out.identifier = ww.id.key[1]
 out.n = r:with_namespace(s).name
 return out

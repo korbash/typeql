@@ -26,7 +26,7 @@ fn assert_both_planners(
             .unwrap()
             .query_map([], |r| {
                 Ok((
-                    r.get::<_, i64>("id")?,
+                    r.get::<_, i64>("identifier")?,
                     r.get::<_, Option<String>>("country")?,
                 ))
             })
@@ -47,7 +47,7 @@ fn stored_city_country_finishes_both_buyer_paths_even_with_a_city_key() {
     );
     let with_key = source.replace(
         "dwh.DEALS = d",
-        "d.CITY_ID = Deal.buyer.city.id\ndwh.DEALS = d",
+        "d.CITY_ID = Deal.buyer.city.id.key[1]\ndwh.DEALS = d",
     );
     for (lua, city_key) in [(&source, false), (&with_key, true)] {
         let mut project = report(lua, CITY);
@@ -88,22 +88,21 @@ local shop = tq.namespace("shop")
 tq.use(shop)
 tq.set_default_namespace(shop)
 local dwh = tq.namespace("dwh")
-shop.User = tq.dimension()
+shop.User = tq.dimension{key=tq.Integer}
 local User = shop.User
-User:declare("id", tq.Integer, {inverse=true})
 User:declare("manager", User | nil)
 User:declare("region", tq.String | nil)
 local u = User:materialized_as{database="dwh", table="USERS", max_lag=tq.minutes(10)}
-u.ID = User.id
-u.MANAGER_ID = User.manager.id
+u.ID = User.id.key[1]
+u.MANAGER_ID = User.manager.id.key[1]
 u.REGION = User.region
 dwh.USERS = u
 local w = User:materialized_as{database="dwh", table="EVENTS_WIDE", max_lag=tq.hours(2)}
-w.ID = User.id
+w.ID = User.id.key[1]
 w.COUNTRY = User.manager.region:lower()
 dwh.EVENTS_WIDE = w
 local report = User:with_namespace(tq.file_namespace("output"))
-report.id = User.id
+report.identifier = User.id.key[1]
 report.country = User.manager.region:lower()
 return report
 "#;
@@ -158,8 +157,8 @@ return report
 fn a_direct_city_key_works_without_a_key_for_the_buyer() {
     let source = model_source(CITY, "")
         .replace(
-            "d.BUYER_ID = Deal.buyer.id",
-            "d.CITY_ID = Deal.buyer.city.id",
+            "d.BUYER_ID = Deal.buyer.id.key[1]",
+            "d.CITY_ID = Deal.buyer.city.id.key[1]",
         )
         .replace(
             "dwh.USERS = u",
@@ -192,7 +191,7 @@ fn a_partial_country_cannot_stand_in_for_every_buyers_city_country() {
     // even for a user whose city has a known country.
     let source = model_source(CITY, "").replace(
         "c.COUNTRY = City.country",
-        "shop.Selected = User:filter(User.id:eq(10))\nshop.Selected.country = User.city.country\nu.REGION = User.country",
+        "shop.Selected = User:filter(User.id.key[1]:eq(10))\nshop.Selected.country = User.city.country\nu.REGION = User.country",
     );
     let mut project = report(&source, CITY);
     let model = Model::new(&mut project);

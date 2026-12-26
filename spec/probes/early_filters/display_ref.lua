@@ -1,4 +1,4 @@
--- Review O, F1: a display formula of a referenced fact reads the aggregate
+-- Review O, F1: an explicit metric of a referenced fact reads the aggregate
 -- at another day than the filter keeps.
 local s = tq.namespace("s")
 local dwh = tq.namespace("dwh")
@@ -13,10 +13,10 @@ local Sale, e = base("Sale", tq.Integer, {day = tq.Integer | nil, user = tq.Inte
   {ID = 7, DAY = 4, USER = 2, AMOUNT = 20}, {ID = 8, USER = 1, AMOUNT = 23, PD = 2}})
 local total = e.amount:sum{by = e.day}
 local Prev, p = base("Prev", tq.Integer, {name = tq.String}, {{ID = 1, NAME = "a"}, {ID = 2, NAME = "b"}, {ID = 3, NAME = "c"}, {ID = 4, NAME = "d"}})
-Prev._value = total:at(p.id)
+p.total = total:at(p.id.key[1])
 O.Rows = Sale:filter(e.day:eq(2))
 local out = O.Rows:with_namespace(O)
-out.id = e.id
+out.identifier = e.id.key[1]
 out.cell = total:at(e.day)
-out.prev = p.id:inverse(e.pd)
+out.prev = p.id.key[1]:inverse(e.pd):with_namespace(s).total
 return out

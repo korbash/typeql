@@ -9,7 +9,7 @@ local O = tq.file_namespace("output")
 s.X = tq.one_of{User, Bot}
 local X = s.X
 X.d = X:case{{X:is(Bot), user.score}, {X:is(User), bot.power}}
-X.e = X:case{{X:is(User), user.id}, {X:is(Bot), X.d}}
+X.e = X:case{{X:is(User), user.id.key[1]}, {X:is(Bot), X.d}}
 local key = tq.tuple{d = X.d, e = X.e}
 local I = key:image()
 I.n = X:count{by = key}

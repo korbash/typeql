@@ -144,27 +144,11 @@ pub fn file(settings: &Settings, value: &Value) -> ApiResult<Value> {
 pub fn list(settings: &Settings) -> ApiResult<Value> {
     let workspace =
         crate::workspace::Workspace::load(&settings.root).map_err(ApiError::internal)?;
-    // Enumerate the same modules as the saved builder, without reading a
-    // metadata stamp for every file or applying VCS or hidden-file filters.
+    // The same modules as the saved builder, without a metadata stamp per file.
     let mut files = Vec::new();
-    let root = workspace.root.clone();
-    let entries = ignore::WalkBuilder::new(&root)
-        .standard_filters(false)
-        .filter_entry(move |entry| {
-            let path = entry.path();
-            match entry.file_type() {
-                Some(kind) if kind.is_dir() => workspace.project_path(path),
-                Some(kind) if kind.is_file() => workspace.module_name(path).is_some(),
-                _ => false,
-            }
-        })
-        .build();
-    for entry in entries {
-        let entry = entry.map_err(ApiError::internal)?;
-        if entry.file_type().is_some_and(|kind| kind.is_file()) {
-            let path = entry.path().strip_prefix(&root).map_err(ApiError::internal)?;
-            files.push(crate::platform::normalized(path));
-        }
+    for path in workspace.modules().map_err(ApiError::internal)? {
+        let path = path.strip_prefix(&workspace.root).map_err(ApiError::internal)?;
+        files.push(crate::platform::normalized(path));
     }
     files.sort();
     Ok(json!(files))

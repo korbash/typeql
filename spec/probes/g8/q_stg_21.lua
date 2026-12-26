@@ -44,7 +44,7 @@ n[9] = n[8]:and_(n[7])
 n[10] = (n[4] + n[4])
 n[11] = n[3]:sum{by = p.g}:at(p.g)
 n[12] = n[9]:and_(n[8])
-n[13] = n[3]:lag{order_by = p.id}
+n[13] = n[3]:lag{order_by = p.id.key[1]}
 n[14] = n[1]:eq(J1)
 n[15] = (n[13] - 2)
 n[16] = n[9]:and_(n[14])

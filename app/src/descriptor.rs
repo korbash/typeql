@@ -56,14 +56,11 @@ pub fn parse(source: &str) -> Result<serde_json::Value, String> {
     let object = value.as_object().unwrap();
     // The execution section belongs to Snowflake execution alone; its errors,
     // including repeated keys, are reported when the limits are resolved.
-    if let Some(path) = first_duplicate_key(source).filter(|path| path[0] != "execution") {
+    if let Some(path) = duplicate_key(source, |path| path[0] != "execution") {
         return Err(format!("duplicate descriptor field: {}", path.join(".")));
     }
     for (key, value) in object {
-        if !matches!(
-            key.as_str(),
-            "project" | "library" | "sdk" | "execution"
-        ) {
+        if !matches!(key.as_str(), "project" | "library" | "sdk" | "execution") {
             return Err(format!("unknown descriptor field: {key}"));
         }
         if key == "execution" {
@@ -87,10 +84,10 @@ pub fn parse(source: &str) -> Result<serde_json::Value, String> {
                 }
             }
             let revision = sdk["revision"].as_str().unwrap();
-            if !matches!(revision.len(), 40 | 64)
-                || !revision.bytes().all(|b| b.is_ascii_hexdigit())
-            {
-                return Err("sdk revision must be a full hexadecimal commit ID".into());
+            if !valid_revision(revision) {
+                return Err(
+                    "sdk revision must be a 40-character lowercase hexadecimal commit ID".into(),
+                );
             }
         } else if !value.is_null() && !value.is_string() {
             return Err(format!("descriptor {key} must be a string"));
@@ -98,10 +95,21 @@ pub fn parse(source: &str) -> Result<serde_json::Value, String> {
     }
     Ok(value)
 }
+/// Version 1 of the lock and the package store use the same revision spelling.
+pub fn valid_revision(revision: &str) -> bool {
+    revision.len() == 40
+        && revision
+            .bytes()
+            .all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
+}
 /// Path of the first object key repeated within one JSON object, or None for
 /// valid JSON without repetitions. Plain text scan: the editor adapter shares
 /// this file and depends on serde_json alone.
 pub fn first_duplicate_key(source: &str) -> Option<Vec<String>> {
+    duplicate_key(source, |_| true)
+}
+
+fn duplicate_key(source: &str, report: impl Fn(&[String]) -> bool) -> Option<Vec<String>> {
     serde_json::from_str::<&serde_json::value::RawValue>(source).ok()?;
     enum Frame {
         Object {
@@ -142,7 +150,10 @@ pub fn first_duplicate_key(source: &str) -> Option<Vec<String>> {
                     let repeated = !keys.insert(name.clone());
                     *key = Some(name);
                     if repeated {
-                        return Some(path(&stack));
+                        let repeated_path = path(&stack);
+                        if report(&repeated_path) {
+                            return Some(repeated_path);
+                        }
                     }
                 }
             }
@@ -237,6 +248,11 @@ mod tests {
             )
         );
         assert_eq!(first_duplicate_key(r#"{"a":{"b":1},"c":{"b":1}}"#), None);
+        let both = r#"{"execution":{"max_rows":1,"max_rows":2},"sdk":{"revision":"a","revi\u0073ion":"b"}}"#;
+        assert_eq!(
+            parse(both).unwrap_err(),
+            "duplicate descriptor field: sdk.revision"
+        );
     }
     #[test]
     fn dependency_requires_an_exact_complete_declaration() {
@@ -251,8 +267,10 @@ mod tests {
             assert!(parse(&missing.to_string()).is_err(), "{field}");
         }
         let mut partial = valid.clone();
-        partial["sdk"]["revision"] = "abc".into();
-        assert!(parse(&partial.to_string()).is_err());
+        for revision in ["abc".to_owned(), "A".repeat(40), "a".repeat(64)] {
+            partial["sdk"]["revision"] = revision.into();
+            assert!(parse(&partial.to_string()).is_err());
+        }
         let mut typo = valid;
         typo["sdk"]["versions"] = "0.3.0".into();
         assert!(parse(&typo.to_string()).is_err());

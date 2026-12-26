@@ -56,11 +56,11 @@ n[21] = n[17]:coalesce(n[6], D0)
 n[22] = (p.x - n[2])
 n[23] = n[22]:sum{by = p.g}:at(p.g)
 n[24] = P:case{{n[16], n[20]}, default = n[22]}
-n[25] = p.y:lag{order_by = p.id}
+n[25] = p.y:lag{order_by = p.id.key[1]}
 n[26] = n[16]:coalesce(n[5])
 n[27] = n[20]:sum{by = p.g}:at(p.g)
 n[28] = q2:to_month()
-n[29] = n[22]:lag{order_by = p.id}
+n[29] = n[22]:lag{order_by = p.id.key[1]}
 n[30] = n[27]:sum{by = p.g}:at(p.g)
 n[31] = n[15]:choose(n[12], n[26])
 n[32] = n[15]:choose(n[17], n[28])

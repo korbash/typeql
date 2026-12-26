@@ -14,6 +14,6 @@ local Sale, e = base("Sale", tq.Integer, {day = tq.Integer | nil, user = tq.Inte
 e.day_total = e.amount:sum{by = e.day}:at(e.day)
 O.Rows = Sale:filter(e.day:eq(2))
 local out = O.Rows:with_namespace(O)
-out.id = e.id
+out.identifier = e.id.key[1]
 out.day_total = e.day_total
 return out

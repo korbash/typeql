@@ -116,6 +116,91 @@ fn metric_plan(value: &Completed) -> &MetricPlan {
     };
     plan
 }
+
+#[test]
+fn null_fact_survives_membership_publication_application_and_defined() -> Result<()> {
+    use crate::semantic_plan::identity::BuiltinKind;
+    use crate::storage::CellNameKey;
+    use cell_operation::SetRecipe;
+
+    let (types, item) = setup();
+    let mut e = Evaluator::new(&types)?;
+    let mut cells = Cells::new();
+    let call = |method| Operation::Call { method, arguments: vec![] };
+    let mut save = |operation, inputs: &[CellId]| {
+        let formula = CellFormula {
+            operation,
+            inputs: inputs.iter().copied().map(CellInput::Cell).collect(),
+        };
+        let value = evaluate(&mut e, &formula, &cells);
+        insert(&mut cells, formula, value)
+    };
+    let null = save(Operation::Set(SetRecipe::Base(BaseIdentity::Builtin(BuiltinKind::Null))), &[]);
+    let empty = save(Operation::Set(SetRecipe::Structural(Type::empty())), &[]);
+    let empty_checks = [Method::Is, Method::IsNot].map(|method| save(call(method), &[empty]));
+    let rows = save(Operation::SetExpression {
+        operator: crate::lua_boundary::SetOperator::PublicUnion,
+        fields: vec![],
+    }, &[empty, null]);
+    let missing = save(call(Method::Is), &[rows]);
+    let present = save(call(Method::IsNot), &[rows]);
+    let published = save(Operation::Formula { unique: false }, &[rows, missing]);
+    let literal = save(Operation::Literal(Datum::Null), &[null]);
+    let at = Operation::Call { method: Method::At, arguments: vec![Syntax::Input(1)] };
+    let applied = save(at.clone(), &[published, literal]);
+    let on_empty = save(at.clone(), &[published, empty]);
+    let defined = save(Operation::Defined, &[published]);
+    let count = save(call(Method::Count), &[defined]);
+    let (read, scope, scope_cell) = file_selection(
+        &mut cells, &rows, Some("missing"), None, vec![imported("demo")],
+    );
+    let members = BTreeMap::from([
+        (CellNameKey::metric("demo", "missing", rows), vec![published]),
+        (scope, vec![scope_cell]),
+    ]);
+    let selected = e.select(
+        &read,
+        |key| Ok(name_rows(key, &members)),
+        |id: &CellId| Ok(cells[id].clone()),
+    )?;
+    let named = evaluate(&mut e, &selected, &cells);
+    let result = |value: &Completed| {
+        let StaticType::Metric(dtype) = &value.r#type else { panic!("{value:?}") };
+        dtype.result.clone()
+    };
+    for value in [&cells[&missing].1, &cells[&published].1, &cells[&applied].1, &named] {
+        assert_eq!(result(value), types["Bool"].literal(&true.into())?);
+        assert!(!metric_plan(value).properties.nullable);
+    }
+    assert_eq!(result(&cells[&present].1), types["Bool"].literal(&false.into())?);
+    for cell in [on_empty, empty_checks[0], empty_checks[1]] {
+        assert_eq!(result(&cells[&cell].1), Type::empty());
+        assert!(!metric_plan(&cells[&cell].1).properties.nullable);
+    }
+    assert!(matches!(cells[&defined].1.r#type, StaticType::Set(ref t) if t == &types["Null"]));
+    assert_eq!(result(&cells[&count].1), types["Integer"]);
+    assert!(matches!(&metric_plan(&cells[&applied].1).expression,
+        Expr::Apply { receiver, function } if *receiver == literal && *function == published));
+
+    // Missing value on a row is different from a missing argument to that
+    // row's check. The latter is outside the check's exact domain.
+    let source = set(&mut cells, &item);
+    let field = field(&mut cells, &source, &item, &types["Null"], "buyer", false, true);
+    let predicate = CellFormula {
+        operation: call(Method::Is),
+        inputs: vec![CellInput::Cell(field)],
+    };
+    let checked = evaluate(&mut e, &predicate, &cells);
+    assert_eq!(result(&checked), types["Bool"].literal(&true.into())?);
+    let check = insert(&mut cells, predicate, checked);
+    let outside = CellFormula {
+        operation: at,
+        inputs: vec![CellInput::Cell(check), CellInput::Cell(literal)],
+    };
+    assert_eq!(result(&evaluate(&mut e, &outside, &cells)), types["Null"]);
+    Ok(())
+}
+
 #[test]
 fn strict_application_checks_null_wider_disjoint_unknown_and_keeps_direct_sources() {
     let (types, item) = setup();
@@ -615,19 +700,19 @@ fn defined_union_function_domain_keeps_predicates_when_its_static_type_matches_u
 }
 
 #[test]
-fn a_losing_cyclic_member_is_watched_but_not_applied() {
+fn an_inapplicable_cyclic_member_is_watched_but_not_applied() {
     use crate::storage::CellNameKey;
     let (types, item) = setup();
     let mut evaluator = Evaluator::new(&types).unwrap();
     let mut cells = Cells::new();
     let all = set(&mut cells, &item);
-    let some = set(&mut cells, &subset(&item, "Some"));
+    let aside = set(&mut cells, &nominal("Aside"));
     let broad = constant(&mut cells, &all, &item, &types["Integer"], 1);
     let read = |cells: &mut Cells, receiver| {
         file_selection(cells, &receiver, Some("rate"), None, vec![imported("demo")])
     };
     let (wide, scope, scope_cell) = read(&mut cells, all);
-    let (narrow, _, _) = read(&mut cells, some);
+    let (narrow, _, _) = read(&mut cells, aside);
     let (interface, _, _) = file_selection(
         &mut cells,
         &all,
@@ -641,7 +726,11 @@ fn a_losing_cyclic_member_is_watched_but_not_applied() {
         Completed::new(Value::Error("cyclic rate".into()), StaticType::Error).unwrap(),
     );
     let generic = CellNameKey::metric("demo", "rate", all);
-    let special = CellNameKey::metric("demo", "rate", some);
+    let special = CellNameKey::metric("demo", "rate", aside);
+    let family = CellNameKey::MetricFamily {
+        namespace: "demo".into(),
+        name: "rate".into(),
+    };
     let bindings = BTreeMap::from([
         (generic.clone(), vec![broad]),
         (special.clone(), vec![failed]),
@@ -665,10 +754,11 @@ fn a_losing_cyclic_member_is_watched_but_not_applied() {
         let selection = select(read);
         assert!(selection.formula.operation.condition().is_none());
         assert_eq!(selection.names, [(generic.clone(), broad)]);
+        // The family wakes the read if the other declaration ever applies.
         assert!(selection
             .formula
             .inputs
-            .contains(&CellInput::Name(special.clone())));
+            .contains(&CellInput::Name(family.clone())));
         assert!(!selection.formula.inputs.contains(&CellInput::Cell(failed)));
     }
     assert!(matches!(

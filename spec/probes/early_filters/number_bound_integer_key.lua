@@ -16,7 +16,7 @@ local T = e.amount:sum{by = K}
 -- day < 2.5 on an Integer key. expected [cell,id,t]: [5,1,12],[7,2,12],[11,3,24],[11,4,24],[13,5,24]
 O.Rows = Sale:filter(e.day:lt(2.5))
 local out = O.Rows:with_namespace(O)
-out.id = e.id
+out.identifier = e.id.key[1]
 out.cell = T:at(tq.tuple{day = e.day, user = e.user})
 out.t = total:at(e.day)
 return out

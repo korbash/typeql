@@ -8,6 +8,43 @@ pub(in crate::storage) const REFCOUNT: TableDefinition<&[u8; 32], u64> =
     TableDefinition::new("cells.refcount");
 
 impl Store {
+    /// External graph inspection is in definition coordinates. Collapse the
+    /// reader retaining the definition, keeping each declaration's owner.
+    pub(crate) fn definition_users(&self, id: &CellId) -> Result<Vec<User>> {
+        let mut users = BTreeSet::new();
+        for user in self.cell_users(id)? {
+            let reader = match user {
+                User::Resolution(reader) => reader,
+                User::Cell(child) => match self.require_cell(&child)?.resolved.get() {
+                    Some(target) if target == id => child,
+                    Some(_) => continue, // Its definition already has a direct edge.
+                    None => {
+                        users.insert(User::Cell(child));
+                        continue;
+                    }
+                },
+                other => {
+                    users.insert(other);
+                    continue;
+                }
+            };
+            users.extend(self.cell_users(&reader)?.into_iter().filter(|user| {
+                matches!(user, User::Name { .. } | User::Module(_))
+            }));
+        }
+        let mut visible = Vec::new();
+        for user in users {
+            if let User::Name { key, .. } = &user {
+                let Some(holder) = self.published_name(key)? else { continue };
+                if self.definition_id(holder.cell) != *id {
+                    continue;
+                }
+            }
+            visible.push(user);
+        }
+        Ok(visible)
+    }
+
     pub(crate) fn cell_refcount(&self, id: &CellId) -> Result<u64> {
         read!(self, tx, {
             Ok(tx
@@ -122,24 +159,32 @@ impl Store {
             if self.cell_refcount(&id)? != 0 {
                 continue;
             }
-            let Some(formula) = self.formula(&id)? else {
+            let Some(cell) = self.cell(&id) else {
                 continue;
             };
             if !self.cell_users(&id)?.is_empty() {
                 return Err("cell with users has zero refcount".into());
             }
-            for input in formula.inputs.iter().collect::<BTreeSet<_>>() {
+            for input in cell.formula.inputs.iter().collect::<BTreeSet<_>>() {
                 self.cell_remove_user(input, &User::Cell(id.clone()))?;
+            }
+            if let Some(resolved) = cell.resolved.get() {
+                self.remove_expression(id, *resolved, &cell.formula)?;
+                self.graph.borrow_mut().remove(&id);
+                crate::interrupt::observe_cells(|trace| trace.touch(*resolved));
+                continue;
             }
             self.write(|tx| {
                 tx.open_table(CELLS)
                     .map_err(|e| crate::CoreError::Storage(e.to_string()))?
                     .remove(&id.0)
                     .map_err(|e| crate::CoreError::Storage(e.to_string()))?;
+                crate::interrupt::count_work(crate::interrupt::WorkKind::FormulaWrites);
                 tx.open_table(RESULTS)
                     .map_err(|e| crate::CoreError::Storage(e.to_string()))?
                     .remove(&id.0)
                     .map_err(|e| crate::CoreError::Storage(e.to_string()))?;
+                crate::interrupt::count_work(crate::interrupt::WorkKind::ResultWrites);
                 tx.open_table(REFCOUNT)
                     .map_err(|e| crate::CoreError::Storage(e.to_string()))?
                     .remove(&id.0)
@@ -161,15 +206,16 @@ mod tests {
     use serde_json::json;
     fn cell(db: &Store, value: i64, inputs: Vec<Input>) -> CellId {
         let id = db
-            .cell_put(&Formula {
-                operation: crate::storage::cell_operation::Operation::fixture(
-                    "test".into(),
-                    crate::storage::cell_operation::Datum::from(json!(value)),
-                ),
-                inputs,
-            })
-            .unwrap();
-        db.cell_complete(&id, &super::test_result(json!(value)))
+            .save_cell(
+                Formula {
+                    operation: crate::storage::cell_operation::Operation::fixture(
+                        "test".into(),
+                        crate::storage::cell_operation::Datum::from(json!(value)),
+                    ),
+                    inputs,
+                },
+                super::test_result(json!(value)),
+            )
             .unwrap();
         id
     }
@@ -342,21 +388,34 @@ mod tests {
                 Input::Name(miss.clone()),
             ],
         );
-        assert_eq!(db.cell_refcount(&base).unwrap(), 1);
-        assert_eq!(
-            db.cell_users(&base).unwrap(),
-            vec![User::Cell(child.clone())]
-        );
-        assert_eq!(
-            db.name_users(&miss).unwrap(),
-            vec![User::Cell(child.clone())]
-        );
+        // The two repeated input slots are shared within each owner. A
+        // definition uses the operand and its reader must follow replacement
+        // of the lexical operand without redirecting unrelated readers.
+        let selected = db.resolved_id(&child).unwrap();
+        assert_ne!(selected, child);
+        let check_edges = || {
+            assert_eq!(db.cell_refcount(&base).unwrap(), 2);
+            assert_eq!(
+                db.cell_users(&base).unwrap().into_iter().collect::<BTreeSet<_>>(),
+                BTreeSet::from([User::Cell(child), User::Cell(selected)]),
+            );
+            assert_eq!(db.cell_users(&selected).unwrap(), [User::Resolution(child)]);
+            assert_eq!(db.name_users(&miss).unwrap(), [User::Cell(child)]);
+        };
+        check_edges();
         // Reusing an identical formula never duplicates its users.
         assert_eq!(
             cell(&db, 2, db.formula(&child).unwrap().unwrap().inputs),
             child
         );
-        assert_eq!(db.cell_refcount(&base).unwrap(), 1);
+        check_edges();
+        db.cell_collect_garbage().unwrap();
+        assert!(db.name_users(&miss).unwrap().is_empty());
+        for id in [base, selected, child] {
+            assert!(db.cell_users(&id).unwrap().is_empty());
+            assert_eq!(db.cell_refcount(&id).unwrap(), 0);
+            assert!(db.formula(&id).unwrap().is_none());
+        }
     }
     #[test]
     fn rebinding_one_alias_keeps_the_other_then_collects_the_whole_unrooted_chain() {
@@ -424,14 +483,15 @@ mod alias_candidate_tests {
     fn direct_alias_source_edges_replace_atomically_without_an_extra_cell_reference() {
         let db = Store::memory().unwrap();
         let cell = db
-            .cell_put(&Formula {
-                operation: crate::storage::cell_operation::Operation::Literal(
-                    crate::storage::cell_operation::Datum::Integer(1),
-                ),
-                inputs: vec![],
-            })
-            .unwrap();
-        db.cell_complete(&cell, &super::super::test_result(json!(1)))
+            .save_cell(
+                Formula {
+                    operation: crate::storage::cell_operation::Operation::Literal(
+                        crate::storage::cell_operation::Datum::Integer(1),
+                    ),
+                    inputs: vec![],
+                },
+                super::super::test_result(json!(1)),
+            )
             .unwrap();
         let a = NameKey::object("source", "a");
         let b = NameKey::object("source", "b");

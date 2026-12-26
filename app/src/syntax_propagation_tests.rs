@@ -80,13 +80,13 @@ impl Drop for Fixture {
         }
     }
 }
-const MODELS:&str="tq.use('left');tq.use('right')\nlocal function left(p) local Left=tq.dimension();local l=tq.namespace('left');l.Left=Left;local lfield=Left:with_namespace(l);lfield:declare('raw',tq.String);lfield.field=lfield.raw;return Left end\nlocal function right(p) local Right=tq.dimension();local r=tq.namespace('right');r.Right=Right;local rfield=Right:with_namespace(r);rfield:declare('raw',tq.String);rfield.field=rfield.raw;return Right end\nlocal build=tq.namespace('sample_build');build.left=left;build.right=right\n";
+const MODELS:&str="tq.use('left');tq.use('right')\nlocal function left(p) local Left=tq.dimension{key=tq.Integer};local l=tq.namespace('left');l.Left=Left;local lfield=Left:with_namespace(l);lfield:declare('raw',tq.String);lfield.field=lfield.raw;return Left end\nlocal function right(p) local Right=tq.dimension{key=tq.Integer};local r=tq.namespace('right');r.Right=Right;local rfield=Right:with_namespace(r);rfield:declare('raw',tq.String);rfield.field=rfield.raw;return Right end\nlocal build=tq.namespace('sample_build');build.left=left;build.right=right\n";
 
 #[test]
 fn another_declaration_in_the_changed_file_is_current_after_saved_rebuild() {
     let fixture = Fixture::new();
     let path = fixture.0.join("lua/sample/models.lua");
-    let source = "tq.use('left');tq.use('right')\nlocal function left(p)\n local Left=tq.dimension();local l=tq.namespace('left');l.Left=Left;local lfield=Left:with_namespace(l);lfield:declare('raw',tq.String);lfield.field=lfield.raw\n return Left\nend\nlocal function right(p)\n local Right=tq.dimension();local r=tq.namespace('right');r.Right=Right;local rfield=Right:with_namespace(r);rfield:declare('raw',tq.String);rfield.field=rfield.raw\n return Right\nend\nlocal build=tq.namespace('sample_build');build.left=left;build.right=right\n";
+    let source = "tq.use('left');tq.use('right')\nlocal function left(p)\n local Left=tq.dimension{key=tq.Integer};local l=tq.namespace('left');l.Left=Left;local lfield=Left:with_namespace(l);lfield:declare('raw',tq.String);lfield.field=lfield.raw\n return Left\nend\nlocal function right(p)\n local Right=tq.dimension{key=tq.Integer};local r=tq.namespace('right');r.Right=Right;local rfield=Right:with_namespace(r);rfield:declare('raw',tq.String);rfield.field=rfield.raw\n return Right\nend\nlocal build=tq.namespace('sample_build');build.left=left;build.right=right\n";
     fs::write(&path, source).unwrap();
     let mut writer = fixture.worker();
     current(&fixture.hover(&mut writer, "Right"), "String");
@@ -146,7 +146,6 @@ fn a_broken_constructor_invalidates_the_whole_module_without_replay() {
     assert!(fixture.hover(&mut worker, "Right").is_null());
     let counts = fixture.counts();
     assert_eq!(counts["status"], "success", "{counts}");
-    assert_eq!(counts["factory_calls"], 0, "{counts}");
     assert_eq!(counts["modules"], json!(["lua.sample.project"]), "{counts}");
     let report = fixture.1.rebuild(|| false).unwrap();
     let errors = report["errors"].to_string();

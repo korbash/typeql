@@ -16,7 +16,7 @@ local function T(v) return e.at:literal(v, tq.Time) end
 -- at >= day 2026-01-02: id 4 -> [4,8,8]
 O.Rows = Hit:filter(e.at:gte(D("2026-01-02")))
 local out = O.Rows:with_namespace(O)
-out.id = e.id
+out.identifier = e.id.key[1]
 out.w = e.weight:sum{by = tq.tuple{at = e.at, n = e.name}}:at(tq.tuple{at = e.at, n = e.name})
 out.ws = e.weight:sum{by = e.at}:at(e.at)
 return out

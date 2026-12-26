@@ -7,8 +7,8 @@ local saved=require('spec.saved_support')
 describe('Canonical dimension representation',function()
   it('uses named declaration dimensions directly as nullable property types',function()
     local ns=tq.file_namespace('canonical')
-    ns.User=tq.dimension()
-    ns.Event=tq.dimension()
+    ns.User=tq.dimension{key = tq.Integer}
+    ns.Event=tq.dimension{key = tq.Integer}
     local Event=ns.Event:with_namespace(ns)
     Event:declare('user',ns.User|nil)
     expect.truthy(symbolic.is_expr(Event.user))
@@ -18,7 +18,7 @@ describe('Canonical dimension representation',function()
     expect.transport({exchanges=0},function()
       local first,second=native.construction_scope(function()
         local ns=tq.file_namespace('arithmetic')
-        ns.Item=tq.dimension()
+        ns.Item=tq.dimension{key = tq.String}
         local Item=ns.Item:with_namespace(ns)
         Item:declare('amount',tq.Number)
         return Item.amount*2,Item.amount*2
@@ -28,9 +28,9 @@ describe('Canonical dimension representation',function()
 
   it('keeps nested aggregate fields available through ordinary metric reads',function()
     local ns=tq.file_namespace('summary_source')
-    ns.Item=tq.dimension()
+    ns.Item=tq.dimension{key = tq.Integer}
     local Item=ns.Item:with_namespace(ns)
-    Item:declare('id',tq.String,{inverse=true})
+    Item.identifier = Item.id.key[1]
     saved.bind(ns.Item,Item,{'id'},'summary_source')
     local out=tq.Unit:with_namespace(tq.file_namespace('summary'))
     local count=Item:count()

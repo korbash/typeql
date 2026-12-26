@@ -13,7 +13,7 @@ local Sale, e = base("Sale", tq.Integer, {day = tq.Integer | nil, user = tq.Inte
 local per_user = e.amount:sum{by = tq.tuple{day = e.day, user = e.user}}
 local User, u = base("User", tq.Integer, {name = tq.String}, {
   {ID = 1, NAME = "ann"}, {ID = 2, NAME = "bob"}, {ID = 3, NAME = "eve"}})
-u.second_day = per_user:at(tq.tuple{day = 2, user = u.id})
+u.second_day = per_user:at(tq.tuple{day = 2, user = u.id.key[1]})
 local out = User:with_namespace(O)
 out.name = u.name
 out.second_day = u.second_day

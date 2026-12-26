@@ -7,8 +7,8 @@ local W = tq.use("probe_world").build(s, dwh)
 local User, user, Bot, bot, Svc, svc, Deal, deal, ref = W.User, W.user, W.Bot, W.bot, W.Svc, W.svc, W.Deal, W.deal, W.ref
 local O = tq.file_namespace("output")
 -- same, but returned view shows the published metric (visible via tq.use(s))
-s.NoStore = tq.dimension()
+s.NoStore = tq.dimension{key = tq.Integer}
 local ns = s.NoStore:with_namespace(s)
-ns:declare("id", tq.Integer, {inverse = true})
-deal.ghost = ns.id:inverse(deal.aid)
+
+deal.ghost = ns.id.key[1]:inverse(deal.aid)
 return Deal

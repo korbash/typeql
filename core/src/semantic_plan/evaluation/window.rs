@@ -58,7 +58,7 @@ impl Evaluator {
             indexes
                 .into_iter()
                 .map(|index| {
-                    let input = inputs.get(index).ok_or("window lost a key input")?;
+                    let input = inputs.get(index).ok_or_else(broken("window lost a key input"))?;
                     let (key_plan, key_type) = metric(input)?;
                     require_scalar(key_plan.shape, clause)?;
                     null_partition |= clause == "partition_by" && key_plan.properties.nullable;
@@ -131,7 +131,7 @@ impl Evaluator {
     }
 }
 
-fn window_keys(options: &Syntax, option: &str) -> Result<Vec<usize>> {
+pub(super) fn window_keys(options: &Syntax, option: &str) -> Result<Vec<usize>> {
     let Some(syntax) = options.option(option).filter(|value| !value.is_null()) else {
         return Ok(Vec::new());
     };

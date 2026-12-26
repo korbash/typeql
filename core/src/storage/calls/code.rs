@@ -118,21 +118,18 @@ mod tests {
                 values::{Completed, StaticType, Value as V},
                 Expr,
             };
-            let cell = db
-                .cell_put(&CellFormula {
-                    operation: crate::storage::cell_operation::Operation::Literal(number.into()),
-                    inputs: vec![],
-                })
-                .unwrap();
             let expression = Expr::Node(Box::new(crate::formula::Expression {
                 meta: Default::default(),
                 kind: ExpressionKind::Literal {
                     value: number.into(),
                 },
             }));
-            db.cell_complete(
-                &cell,
-                &Completed::new(
+            db.save_cell(
+                CellFormula {
+                    operation: crate::storage::cell_operation::Operation::Literal(number.into()),
+                    inputs: vec![],
+                },
+                Completed::new(
                     V::Literal { expression },
                     StaticType::Literal(crate::semantic_plan::Type::Base(BaseIdentity::Builtin(
                         BuiltinKind::Number,
@@ -140,8 +137,7 @@ mod tests {
                 )
                 .unwrap(),
             )
-            .unwrap();
-            cell
+            .unwrap()
         };
         let old = literal(1);
         let new = literal(2);

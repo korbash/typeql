@@ -10,7 +10,7 @@ local T, t = W2.T, W2.t
 local O = tq.file_namespace("output")
 
 local out = Deal:with_namespace(O)
-out.id = deal.id
+out.identifier = deal.id.key[1]
 out.c001 = tq.tuple(((deal.amt / 2 + 1) * 3 - 2), 1)
 out.c002 = tq.tuple((((deal.amt / 2 + 1) * 3 - 2) / 2 + 3), 2)
 out.c003 = tq.tuple(((((deal.amt / 2 + 1) * 3 - 2) / 2 + 3) * 3 - 4), 3)

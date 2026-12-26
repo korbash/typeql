@@ -11,6 +11,6 @@ local O = tq.file_namespace("output")
 
 local Ph = tq.use("probe_fact").build(tq.file_namespace("ph"))
 local out = Deal:with_namespace(O)
-out.id = deal.id
-out.p = Ph:with_namespace(tq.file_namespace("ph")).id:inverse(deal.aid)
+out.identifier = deal.id.key[1]
+out.p = Ph:with_namespace(tq.file_namespace("ph")).id.key[1]:inverse(deal.aid)
 return out

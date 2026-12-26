@@ -190,7 +190,15 @@ local function wait_for(namespace,name,location,restore)
     for _,frame in ipairs(active_calls) do
       if frame.location then chain[#chain+1]=frame.location end
     end
-    M.deferred={namespace=namespace,name=name,location=location,restore=restore,chain=chain}
+    -- A restored module needs the closures of other modules in turn. Those
+    -- this process still holds are not executed again.
+    local loaded
+    if restore then
+      loaded=J.array()
+      for module in pairs(targets) do loaded[#loaded+1]=module end
+      table.sort(loaded)
+    end
+    M.deferred={namespace=namespace,name=name,location=location,restore=restore,loaded=loaded,chain=chain}
   end
 end
 function M.call_namespace(namespace,name,saved,lookup_site,...)

@@ -10,7 +10,7 @@ local T, t = W2.T, W2.t
 local O = tq.file_namespace("output")
 
 local out = Deal:with_namespace(O)
-out.id = deal.id
+out.identifier = deal.id.key[1]
 out.n = Deal:case{{ref:is(User), ref:with_namespace(s).name}, {ref:is(Bot), ref:with_namespace(s).name}}
 out.t = tq.tuple(ref, deal.isu)
 return out

@@ -162,15 +162,12 @@ mod script_context_tests {
             );
             let cell = root
                 .store
-                .cell_put(&crate::storage::CellFormula {
-                    operation: crate::storage::cell_operation::Operation::Error("cause".into()),
-                    inputs: vec![],
-                })
-                .unwrap();
-            root.store
-                .cell_complete(
-                    &cell,
-                    &crate::semantic_plan::values::Completed::new(
+                .save_cell(
+                    crate::storage::CellFormula {
+                        operation: crate::storage::cell_operation::Operation::Error("cause".into()),
+                        inputs: vec![],
+                    },
+                    crate::semantic_plan::values::Completed::new(
                         crate::semantic_plan::values::Value::Error("cause".into()),
                         crate::semantic_plan::values::StaticType::Error,
                     )

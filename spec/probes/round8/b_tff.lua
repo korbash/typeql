@@ -13,6 +13,6 @@ local v1 = s.V1:with_namespace(s)
 s.V = s.V1:filter((v1.big * 2):gt(0))
 local v = s.V:with_namespace(s)
 local out = s.V:with_namespace(O)
-out.id = v.id
+out.identifier = v.id.key[1]
 out.f = v.ds:to_date()
 return out

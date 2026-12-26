@@ -9,9 +9,9 @@ local W2 = tq.use("probe_w2").build(s, dwh)
 local T, t = W2.T, W2.t
 local O = tq.file_namespace("output")
 
-local r2 = deal.isu:choose(user.id:inverse(deal.aid), svc.id:inverse(deal.aid:to_string()))
+local r2 = deal.isu:choose(user.id.key[1]:inverse(deal.aid), svc.id.key[1]:inverse(deal.aid:to_string()))
 local out = Deal:with_namespace(O)
-out.id = deal.id
-out.j = tq.tuple(r2, deal.id)
+out.identifier = deal.id.key[1]
+out.j = tq.tuple(r2, deal.id.key[1])
 out.o = tq.tuple{r = r2, k = deal.isu}
 return out

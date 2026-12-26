@@ -9,9 +9,9 @@ local W2 = tq.use("probe_w2").build(s, dwh)
 local T, t = W2.T, W2.t
 local O = tq.file_namespace("output")
 
-local r = user.id:inverse(42)
+local r = user.id.key[1]:inverse(42)
 local out = Deal:with_namespace(O)
-out.id = deal.id
+out.identifier = deal.id.key[1]
 out.n = r:with_namespace(s).name
-out.m = user.id:inverse(1000):with_namespace(s).name
+out.m = user.id.key[1]:inverse(1000):with_namespace(s).name
 return out

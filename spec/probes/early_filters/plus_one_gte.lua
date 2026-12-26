@@ -17,7 +17,7 @@ local function L(v) return e.day:literal(v, tq.Integer) end
 -- day + 1 >= 3: ids 3,4,5,6,7
 O.Rows = Sale:filter((e.day + 1):gte(3))
 local out = O.Rows:with_namespace(O)
-out.id = e.id
+out.identifier = e.id.key[1]
 out.cell = T:at(tq.tuple{day = e.day, user = e.user})
 out.t = total:at(e.day)
 return out

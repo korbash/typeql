@@ -60,38 +60,43 @@
 
 ## Запрос для проверки
 
-`history` объединяет проекции трёх ветвей на нужные для отчёта поля.
-Предполагаем, что при приёме уже проверены типы и однозначность
-состояния для пары `(id, revision)`. Каждая пара хранится один раз. `batch_id`
-обозначает единственную поставку состояния.
+`input` повторяет [таблицу входа](history-input.md#2-таблица-входа)
+`DEALS (_batch_id, id, revision, version, params)`, `history` извлекает
+из документа нужные для отчёта поля. Предполагаем, что при приёме уже
+выполнено декодирование и проверена однозначность состояния для пары
+`(id, revision)`. Каждая пара хранится один раз. `batch_id` обозначает
+единственную поставку состояния. Удалений в примере нет, их строки
+имели бы `version = -1` и `params = NULL`.
 
 Для каждого среза `latest` выбирает максимальную ревизию по всем ветвям.
-Только затем `live` исключает `Deleted`. Если применить `status = 'paid'`
+Только затем `live` исключает удаления. Если применить `status = 'paid'`
 до выбора максимума, в итогах останется возвращённая сделка 19.
 В примере старые итоги вычисляются из начальных сделок. В плане обновления
 их можно прочитать из уже опубликованной таблицы.
 
 ```sql
 WITH
-v1(batch_id, id, revision, buyer_id, amount, status) AS (
-  VALUES (1,17,1,7,100,'pending'), (1,18,1,7,40,'paid'),
-         (1,19,1,8,50,'paid'), (1,20,1,9,60,'paid'),
-         (1,21,1,10,5,'cancelled'), (1,22,1,11,20,'paid'),
-         (1,23,1,11,40,'paid'),
-         (2,17,2,7,100,'paid'), (2,19,2,8,50,'refunded'),
-         (2,20,2,9,70,'paid'), (2,21,2,10,9,'cancelled'),
-         (2,22,2,11,30,'paid'), (2,23,2,11,30,'paid')
+input(batch_id, id, revision, version, params) AS (
+  VALUES (1,17,1,1,'{"buyer":7,"amount":100,"status":"pending"}'),
+         (1,18,1,1,'{"buyer":7,"amount":40,"status":"paid"}'),
+         (1,19,1,1,'{"buyer":8,"amount":50,"status":"paid"}'),
+         (1,20,1,1,'{"buyer":9,"amount":60,"status":"paid"}'),
+         (1,21,1,1,'{"buyer":10,"amount":5,"status":"cancelled"}'),
+         (1,22,1,1,'{"buyer":11,"amount":20,"status":"paid"}'),
+         (1,23,1,1,'{"buyer":11,"amount":40,"status":"paid"}'),
+         (2,17,2,1,'{"buyer":7,"amount":100,"status":"paid"}'),
+         (2,19,2,1,'{"buyer":8,"amount":50,"status":"refunded"}'),
+         (2,20,2,1,'{"buyer":9,"amount":70,"status":"paid"}'),
+         (2,21,2,1,'{"buyer":10,"amount":9,"status":"cancelled"}'),
+         (2,22,2,1,'{"buyer":11,"amount":30,"status":"paid"}'),
+         (2,23,2,1,'{"buyer":11,"amount":30,"status":"paid"}'),
+         (2,24,1,2,'{"buyer":12,"amount":null,"status":"paid"}')
 ),
-v2(batch_id, id, revision, buyer_id, amount, status) AS (
-  VALUES (2,24,1,12,NULL,'paid')
-),
-deleted(batch_id, id, revision) AS (SELECT NULL, NULL, NULL WHERE 0),
-history(batch_id, id, revision, branch, buyer_id, amount, status) AS (
-  SELECT batch_id, id, revision, 'V1', buyer_id, amount, status FROM v1
-  UNION ALL
-  SELECT batch_id, id, revision, 'V2', buyer_id, amount, status FROM v2
-  UNION ALL
-  SELECT batch_id, id, revision, 'Deleted', NULL, NULL, NULL FROM deleted
+history(batch_id, id, revision, version, buyer_id, amount, status) AS (
+  SELECT batch_id, id, revision, version,
+         json_extract(params, '$.buyer'), json_extract(params, '$.amount'),
+         json_extract(params, '$.status')
+  FROM input
 ),
 cuts(cut) AS (VALUES (1), (2)),
 latest AS (
@@ -102,7 +107,7 @@ latest AS (
 live AS (
   SELECT l.cut, h.id, h.buyer_id, h.amount, h.status
   FROM latest l JOIN history h ON h.id = l.id AND h.revision = l.revision
-  WHERE h.branch <> 'Deleted'
+  WHERE h.version > 0
 ),
 old_deals AS (SELECT * FROM live WHERE cut = 1),
 new_deals AS (SELECT * FROM live WHERE cut = 2),
@@ -169,7 +174,7 @@ patch AS (
 SELECT * FROM patch ORDER BY buyer_id
 ```
 
-Выполните из корня репозитория. Нужен SQLite с поддержкой `IS DISTINCT FROM`.
+Выполните из корня репозитория. Нужен SQLite с JSON и поддержкой `IS DISTINCT FROM`.
 
 ```sh
 awk '/^```sql$/ {p=1; next} /^```$/ {p=0} p' docs/materialization-refresh-example.md |

@@ -10,6 +10,6 @@ local T, t = W2.T, W2.t
 local O = tq.file_namespace("output")
 
 local out = T:with_namespace(O)
-out.id = t.id
+out.identifier = t.id.key[1]
 for i = 1, 50 do out["c" .. i] = tq.tuple(t:case{{t.n:ne(0), t.x}}, i) end
 return out

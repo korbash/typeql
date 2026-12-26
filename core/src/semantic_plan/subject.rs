@@ -8,7 +8,7 @@
 use super::{
     domains::Domain,
     values::{StaticType, Value},
-    Type,
+    Expr, Type,
 };
 use crate::storage::{
     cell_operation::{Argument, Datum, Method, Operation},
@@ -276,6 +276,59 @@ pub(crate) fn push_conjuncts(formula: &CellFormula, pending: &mut Vec<CellId>) -
     }
 }
 
+/// The fact dimension and role path followed by a structural projection.
+/// Keep the original root while following nested projections, even when
+/// a named read goes through the prepared fields of an image.
+pub(crate) fn fact_projection(
+    mut cell: CellId,
+    fetch: &mut Fetch<'_>,
+) -> Result<Option<(CellId, Vec<String>)>> {
+    let mut reversed = Vec::new();
+    loop {
+        let (formula, value) = fetch.read(&cell)?;
+        if matches!(value.value, Value::Set { .. }) {
+            reversed.reverse();
+            return Ok(Some((cell, reversed)));
+        }
+        let Value::Metric(plan) = value.value else {
+            return Ok(None);
+        };
+        cell = match (&formula.operation, plan.expression) {
+            (Operation::PreparedProjection(path), _) => {
+                reversed.extend(path.iter().rev().cloned());
+                let Some(CellInput::Cell(receiver)) = formula.inputs.first() else {
+                    return Ok(None);
+                };
+                *receiver
+            }
+            (Operation::Member(member), _) if member.projection => {
+                let (Some(role), Some(CellInput::Cell(receiver))) =
+                    (&member.name, formula.inputs.first())
+                else {
+                    return Ok(None);
+                };
+                reversed.push(role.clone());
+                *receiver
+            }
+            (Operation::Member(_), Expr::Apply { function, receiver })
+                if matches!(fetch.read(&receiver)?.1.value, Value::Set { .. }) => function,
+            (Operation::NamedValue { .. }, Expr::Input(input)) => input,
+            _ => return Ok(None),
+        };
+    }
+}
+
+/// A projection of the exact image population, without a change of domain.
+pub(crate) fn image_projection(
+    cell: CellId,
+    fetch: &mut Fetch<'_>,
+) -> Result<Option<(CellId, Domain, Vec<String>)>> {
+    let Some((root, path)) = fact_projection(cell, fetch)? else { return Ok(None); };
+    let Some(image) = Domain::dimension_cell(&root, fetch)? else { return Ok(None); };
+    let Some(domain) = Domain::metric_cell(&cell, fetch)? else { return Ok(None); };
+    Ok((image.is_image() && domain.equivalent(&image)?).then_some((root, domain, path)))
+}
+
 pub(crate) fn cells(formula: &CellFormula) -> Vec<CellId> {
     formula
         .inputs
@@ -287,6 +340,44 @@ pub(crate) fn cells(formula: &CellFormula) -> Vec<CellId> {
         .collect()
 }
 
+/// Outermost filter of a saved dimension, following object aliases.
+pub(crate) fn filter_inputs(
+    mut formula: CellFormula,
+    fetch: &mut Fetch<'_>,
+) -> Result<Option<(CellId, CellId)>> {
+    loop {
+        let mut inputs = formula.inputs.into_iter().filter_map(|input| match input {
+            CellInput::Cell(cell) => Some(cell),
+            CellInput::Name(_) => None,
+        });
+        match (
+            &formula.operation,
+            inputs.next(),
+            inputs.next(),
+            inputs.next(),
+        ) {
+            (
+                Operation::NamedValue { .. } | Operation::PreparedFields(_),
+                Some(selected),
+                _,
+                _,
+            ) => formula = fetch.read(&selected)?.0,
+            (
+                Operation::Call {
+                    method: Method::Filter,
+                    arguments,
+                },
+                Some(receiver),
+                Some(predicate),
+                None,
+            ) if arguments.as_slice() == [Argument::Input(1)] => {
+                return Ok(Some((receiver, predicate)));
+            }
+            _ => return Ok(None),
+        }
+    }
+}
+
 /// A member or interface always has its receiver, even before a
 /// successful selection (for example, while completing a partial name).
 pub(crate) fn member_receiver(formula: &CellFormula) -> Option<&CellId> {
@@ -296,19 +387,26 @@ pub(crate) fn member_receiver(formula: &CellFormula) -> Option<&CellId> {
     })
 }
 
-/// `(receiver, selected metric)` of a member: its cell inputs without the
-/// lookup scope, as the evaluator reads them.
+/// Receiver, then all selected declarations, without the lookup scope.
+pub(crate) fn member_cells(
+    formula: &CellFormula,
+    fetch: &mut Fetch,
+) -> Result<Vec<CellId>> {
+    let mut inputs = Vec::new();
+    for cell in cells(formula) {
+        if !matches!(fetch.cell(&cell)?.formula.operation, Operation::Scope(_)) {
+            inputs.push(cell);
+        }
+    }
+    Ok(inputs)
+}
+
+/// Only a single-declaration application has one selected metric.
 pub(crate) fn member_inputs(
     formula: &CellFormula,
     fetch: &mut Fetch,
 ) -> Result<Option<(CellId, CellId)>> {
-    let mut inputs = Vec::new();
-    for cell in cells(formula) {
-        if !matches!(fetch.read(&cell)?.0.operation, Operation::Scope(_)) {
-            inputs.push(cell);
-        }
-    }
-    Ok(match inputs.as_slice() {
+    Ok(match member_cells(formula, fetch)?.as_slice() {
         [receiver, selected] => Some((*receiver, *selected)),
         _ => None,
     })

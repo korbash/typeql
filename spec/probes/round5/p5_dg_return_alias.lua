@@ -11,7 +11,7 @@ local O = tq.file_namespace("output")
 
 local m = tq.namespace("mg")
 local gv = m.Ghost:with_namespace(m)
-s.GA = m.Ghost:filter(gv.id:gt(1))
+s.GA = m.Ghost:filter(gv.id.key[1]:gt(1))
 local ga = s.GA:with_namespace(s)
 local out = s.GA:with_namespace(O)
 out.lab = gv.label

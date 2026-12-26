@@ -10,6 +10,6 @@ SELECT
   X * 2 + 1 AS a,
   a * a + a AS b,
   b * 3 - a AS c,
-  ID AS id
+  ID AS identifier
 FROM points
 WHERE b > 0

@@ -10,7 +10,7 @@ local T, t = W2.T, W2.t
 local O = tq.file_namespace("output")
 
 local out = Deal:with_namespace(O)
-out.id = deal.id
-out.c001 = tq.tuple(ref, deal.amt / 1):lag{order_by = deal.id}
-out.c002 = tq.tuple(ref, deal.amt / 2):lag{order_by = deal.id}
+out.identifier = deal.id.key[1]
+out.c001 = tq.tuple(ref, deal.amt / 1):lag{order_by = deal.id.key[1]}
+out.c002 = tq.tuple(ref, deal.amt / 2):lag{order_by = deal.id.key[1]}
 return out

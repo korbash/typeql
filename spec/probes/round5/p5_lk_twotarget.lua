@@ -10,8 +10,8 @@ local T, t = W2.T, W2.t
 local O = tq.file_namespace("output")
 
 local out = Deal:with_namespace(O)
-out.id = deal.id
-out.t = tq.tuple(user.id:inverse(deal.aid), bot.id:inverse(deal.aid))
-out.un = user.id:inverse(deal.aid):with_namespace(s).name
-out.bn = bot.id:inverse(deal.aid):with_namespace(s).name
+out.identifier = deal.id.key[1]
+out.t = tq.tuple(user.id.key[1]:inverse(deal.aid), bot.id.key[1]:inverse(deal.aid))
+out.un = user.id.key[1]:inverse(deal.aid):with_namespace(s).name
+out.bn = bot.id.key[1]:inverse(deal.aid):with_namespace(s).name
 return out

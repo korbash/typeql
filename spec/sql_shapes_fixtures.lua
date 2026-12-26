@@ -54,43 +54,43 @@ return {
     -- §3.4: a null or dangling partition reference gives null. Rule 4: a
     -- reference into Vip (country DE) is null for users 2 and 42.
     {selector='sql.shapes.queries.deals', view='sql.shapes.deals', expected={
-      {id=1, qty=2, rn=2, prev=1, vip=1},
-      {id=2, qty=null, rn=null, prev=null, vip=null},
-      {id=3, qty=-3, rn=null, prev=null, vip=null},
-      {id=4, qty=0, rn=1, prev=null, vip=null},
-      {id=5, qty=5, rn=1, prev=null, vip=1},
+      {identifier=1, qty=2, rn=2, prev=1, vip=1},
+      {identifier=2, qty=null, rn=null, prev=null, vip=null},
+      {identifier=3, qty=-3, rn=null, prev=null, vip=null},
+      {identifier=4, qty=0, rn=1, prev=null, vip=null},
+      {identifier=5, qty=5, rn=1, prev=null, vip=1},
     }, shape=shape({windows=2, fact_joins=0, semi_joins=0},
       reads{shape_deals=1, shape_users=1, ['LEFT JOIN']=2})},
     -- A literal with a newline, a tab and \r\n keeps its bytes.
     {selector='sql.shapes.queries.notes', view='sql.shapes.ids', expected={
-      {id=1, note='plain'}, {id=4, note='x'}, {id=5, note='a\nb'},
+      {identifier=1, note='plain'}, {identifier=4, note='x'}, {identifier=5, note='a\nb'},
     }, shape={contains={"<> 'a\nb\tc\r\nd')"}}},
     {selector='sql.shapes.queries.kinds', view='sql.shapes.kinds', expected={
-      {id='line1\nline2', title='tab\there'},
+      {identifier='line1\nline2', title='tab\there'},
     }, shape={contains={"'line1\nline2'", "'cr\r\nlf'"}}},
     -- Two aggregates by one key: each table is read once, one GROUP BY by
     -- the stored BUYER_ID is joined once; dangling and null keys match no user.
     {selector='sql.shapes.queries.users', view='sql.shapes.users', expected={
-      {id=1, n=2, total=11}, {id=2, n=1, total=7}, {id=42, n=null, total=null},
+      {identifier=1, n=2, total=11}, {identifier=2, n=1, total=7}, {identifier=42, n=null, total=null},
     }, shape=shape({fact_joins=0}, reads{shape_deals=1, shape_users=1, ['LEFT JOIN']=1})},
     {selector='sql.shapes.queries.orders', view='sql.shapes.orders', expected={
-      {id=1, is_bot=false, is_user=true, nobuyer=false},
-      {id=2, is_bot=true, is_user=false, nobuyer=false},
-      {id=3, is_bot=false, is_user=false, nobuyer=true},
-      {id=4, is_bot=false, is_user=false, nobuyer=true},
-      {id=5, is_bot=false, is_user=false, nobuyer=true},
-      {id=6, is_bot=false, is_user=false, nobuyer=true},
-      {id=7, is_bot=false, is_user=false, nobuyer=true},
+      {identifier=1, is_bot=false, is_user=true, nobuyer=false},
+      {identifier=2, is_bot=true, is_user=false, nobuyer=false},
+      {identifier=3, is_bot=false, is_user=false, nobuyer=true},
+      {identifier=4, is_bot=false, is_user=false, nobuyer=true},
+      {identifier=5, is_bot=false, is_user=false, nobuyer=true},
+      {identifier=6, is_bot=false, is_user=false, nobuyer=true},
+      {identifier=7, is_bot=false, is_user=false, nobuyer=true},
     }, shape=shape({semi_joins=0, fact_joins=0, computed_join_keys=0},
       reads{shape_orders=1, shape_users=1, shape_bots=1, ['LEFT JOIN']=2})},
     -- The CARD part contradicts `kind = 'cash'`: it is not read.
     {selector='sql.shapes.queries.cash_big', view='sql.shapes.purchases', expected={
-      {id=3, amount=16}, {id=5, amount=40},
+      {identifier=3, amount=16}, {identifier=5, amount=40},
     }, shape=shape({union_alls=0}, {['table:"fixture"."shape_card"']=0, ['table:"fixture"."shape_cash"']=1, ['LEFT JOIN']=0,
       ['read_predicate:"fixture"."shape_cash":AMOUNT:>']=1})},
     -- Every conjunct of a filter chain reaches each part's read.
     {selector='sql.shapes.queries.range', view='sql.shapes.purchases', expected={
-      {id=1, amount=20}, {id=3, amount=16}, {id=4, amount=15},
+      {identifier=1, amount=20}, {identifier=3, amount=16}, {identifier=4, amount=15},
     }, shape=shape({union_alls=1}, {['rhs:>= 10.0']=2, ['rhs:< 30.0']=2,
       ['read_predicate:"fixture"."shape_card":AMOUNT:>=']=1,
       ['read_predicate:"fixture"."shape_card":AMOUNT:<']=1,

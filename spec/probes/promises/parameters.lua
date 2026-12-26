@@ -17,7 +17,7 @@ local Fact, f = base("Fact", tq.Integer, {
   {ID=7, INTEGER="3"},
 })
 local out = Fact:with_namespace(tq.file_namespace("output"))
-out.id = f.id
+out.identifier = f.id.key[1]
 out.int = f.raw:is(tq.String(tq.Integer))
 out.number = f.integer:to_number()
 out.bool = f.raw:is(tq.String(tq.Bool))

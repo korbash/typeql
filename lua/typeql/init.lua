@@ -21,8 +21,28 @@ for _, name in ipairs { "Seconds", "Minutes", "Hours", "Days", "Weeks", "Months"
   M[name:lower()] = function(value) return require("typeql.runtime.declarations").duration(name, value) end
 end
 
+---Declare a root with `tq.dimension{key=tq.Integer}` or a subset with `tq.dimension(parent)`.
+---A root key is a primitive, a flat product of primitives, or `tq.Unit`. Subsets preserve `.id`.
+---Use `.id.type` for the concrete type and `.id.key[1]` for the first key component.
 function M.dimension(...)
   return require('typeql.runtime.declarations').virtual_dimension(...)
+end
+
+---@class TypeQLFamilyOptions
+---@field name string Unique qualified family name.
+---@field key table Stable key type.
+---@field revision table Non-null, totally ordered scalar type.
+---@field versions? integer[] Decoder priority. Defaults to {1}. Optional 0 permits pending objects.
+
+---@class TypeQLFamily
+---@field states table Accepted states, identified by key and revision.
+---@field objects table Known objects, identified by key.
+
+---Declare a family and its two populations. Declare input fields on the states.
+---@param ... TypeQLFamilyOptions Exactly one options table.
+---@return TypeQLFamily
+function M.family(...)
+  return require('typeql.runtime.declarations').family(...)
 end
 
 ---@class TypeQLHistory

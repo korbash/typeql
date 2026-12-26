@@ -32,6 +32,8 @@ use typeql_core::read_model::{ExpressionRead, Namespace, Reference};
 use typeql_core::{ModulePath, ModuleStep};
 
 fn read_editor(host: &Host, request: EditorRead) -> Result<Value, RequestFailure> {
+    use crate::saved::EditorPresentation::{Definition, Hover};
+
     let EditorRead {
         path,
         presentation,
@@ -43,6 +45,34 @@ fn read_editor(host: &Host, request: EditorRead) -> Result<Value, RequestFailure
         return Ok(empty());
     };
     let publication = host.published_revision()?;
+    // Namespace navigation needs locations only. Completion still reads the
+    // full member list and its types through expression_at.
+    let call_sources = match (&presentation, &probe.reference) {
+        (
+            Hover { method: false, .. } | Definition { method: false },
+            Some(Reference::Namespace {
+                namespace,
+                object: None,
+            }),
+        ) if !matches!(namespace, Namespace::Sdk) && probe.declaration.is_none() => {
+            let sources = publication.model.namespace_sources(&path, namespace)?;
+            return Ok(sources
+                .as_ref()
+                .map(|sources| crate::native_lsp::namespace_navigation(&presentation, sources))
+                .unwrap_or_else(empty));
+        }
+        (
+            Hover { .. },
+            Some(Reference::Namespace {
+                namespace: Namespace::Sdk,
+                object: Some(_),
+            }),
+        ) => match probe.call_namespace {
+            Some(namespace) => publication.model.namespace_sources(&path, &namespace)?,
+            None => None,
+        },
+        _ => None,
+    };
     let (sdk_callables, sdk_exports) = match probe.reference.as_ref() {
         Some(Reference::Namespace {
             namespace: Namespace::Sdk,
@@ -74,7 +104,14 @@ fn read_editor(host: &Host, request: EditorRead) -> Result<Value, RequestFailure
     }
     Ok(view
         .as_ref()
-        .and_then(|view| crate::native_lsp::render(&presentation, view, explorer.as_ref()))
+        .and_then(|view| {
+            crate::native_lsp::render(
+                &presentation,
+                view,
+                explorer.as_ref(),
+                call_sources.as_ref(),
+            )
+        })
         .unwrap_or_else(empty))
 }
 fn receive_reply(
@@ -327,7 +364,6 @@ pub struct Worker {
 }
 #[derive(Debug)]
 pub(crate) struct BuildStats {
-    pub(crate) factory_calls: u64,
     pub(crate) constructor_calls: u64,
 }
 
@@ -548,7 +584,6 @@ impl Worker {
                 })
             })?;
             Ok(BuildStats {
-                factory_calls: self.wave.get("factories_executed").copied().unwrap_or(0),
                 constructor_calls: self.wave.get("constructors_executed").copied().unwrap_or(0),
             })
         })();
@@ -595,12 +630,11 @@ impl Worker {
         let core_error = RequestFailure::from;
         match request {
             SavedRequest::Editor(request) => read_editor(&host, request).map(SavedReply::Editor),
-            SavedRequest::Check => host
-                .published()?
-                .checked_diagnostics(None)
-                .map_err(core_error)
-                .and_then(|reply| crate::saved::wire(reply).map_err(RequestFailure::from))
-                .map(SavedReply::Checked),
+            SavedRequest::Check => {
+                crate::model_builder::checked_views(&workspace.root, &host.published()?)
+                    .and_then(|reply| crate::saved::wire(reply).map_err(RequestFailure::from))
+                    .map(SavedReply::Checked)
+            }
             SavedRequest::Diagnostic { path } => {
                 let (source, errors) = host
                     .published()?
@@ -666,7 +700,7 @@ impl Worker {
             SavedRequest::HistoryDelivery {
                 preview,
                 generation,
-                registry,
+                batch,
             } => {
                 let model = host.published()?;
                 let errors = model.diagnostics(None)?;
@@ -676,7 +710,7 @@ impl Worker {
                 Ok(SavedReply::HistoryDelivery(model.history_delivery(
                     &preview,
                     &generation,
-                    &registry,
+                    &batch,
                 )?))
             }
             SavedRequest::ReadBindings { profile } => {
@@ -695,7 +729,7 @@ impl Worker {
                     &predecessors,
                     &database,
                 )?;
-                Ok(SavedReply::Explorer(crate::saved::wire(projection)?))
+                SavedReply::compiled(projection, None)
             }
             SavedRequest::RefreshRelease {
                 scope,
@@ -703,7 +737,7 @@ impl Worker {
                 snapshot,
             } => {
                 let model = host.published()?;
-                let errors = model.checked_diagnostics(None)?;
+                let errors = crate::model_builder::checked_views(&workspace.root, &model)?;
                 if !errors.is_empty() {
                     return Err(crate::saved::wire(errors)?.to_string().into());
                 }
@@ -735,13 +769,19 @@ impl Worker {
                 let plan = host.published()?.verification_manifest(&request, &context)?;
                 Ok(SavedReply::VerificationManifest(Box::new(plan)))
             }
-            SavedRequest::CompileWithCost {
+            SavedRequest::CompileSql {
                 request,
                 statistics,
                 budget_ms,
+                bind_slot,
             } => {
-                // Both acceptance and planning see exactly the same saved model.
+                // Diagnostics, statistics, planning and slot proofs must all
+                // see the same saved revision, even across a concurrent save.
                 let model = host.published()?;
+                let errors = model.diagnostics(None)?;
+                if !errors.is_empty() {
+                    return Err(crate::saved::wire(errors)?.to_string().into());
+                }
                 let snapshot = match statistics {
                     Some(input) => {
                         let (current, context) = input.current(&model)?;
@@ -764,11 +804,18 @@ impl Worker {
                     }
                     None => Default::default(),
                 };
-                let result = model.explorer_with_cost(
-                    typeql_core::read_model::ExplorerRequest::Compile(*request),
-                    typeql_core::statistics::PlanningOptions { snapshot, budget_ms },
-                )?;
-                Ok(SavedReply::Explorer(crate::saved::wire(result)?))
+                let request = typeql_core::read_model::ExplorerRequest::Compile(*request);
+                let result = match budget_ms {
+                    Some(budget_ms) => model.explorer_with_cost(
+                        request, typeql_core::statistics::PlanningOptions { snapshot, budget_ms },
+                    )?,
+                    None => model.explorer(request)?,
+                };
+                let typeql_core::read_model::ExplorerOutput::Compiled(projection) = result else {
+                    return Err("unexpected display response".into());
+                };
+                let bind = bind_slot && projection.query.dialect == "snowflake";
+                SavedReply::compiled(*projection, bind.then_some(&model))
             }
             SavedRequest::Explorer(request) => host
                 .published()?
@@ -901,11 +948,6 @@ impl Worker {
             json!({"operation":operation,"elapsed_ms":unit_started.elapsed().as_millis(),"reason":match &result {Ok(v) if v["ok"]==true=>"completed",Ok(_)=>"calculation error",Err(e)=>e.message.as_str()},"storage":result.as_ref().ok().map(|v|&v["storage"])}),
         );
         if let Ok(value) = &result {
-            if !builder {
-                for module in value["module_events"].as_array().into_iter().flatten() {
-                    crate::journal::event(&workspace.root, "module", module.clone());
-                }
-            }
             if let Some(count) = value["constructors_executed"].as_u64().filter(|n| *n > 0) {
                 crate::journal::event(&workspace.root, "constructors", json!({"executed":count}));
             }
@@ -916,12 +958,6 @@ impl Worker {
                 self.wave.insert(key.into(), count);
             }
         }
-        *self.wave.entry("modules_executed".into()).or_default() += value["module_events"]
-            .as_array()
-            .into_iter()
-            .flatten()
-            .filter(|row| row["executed"] == true)
-            .count() as u64;
         if value["ok"] == true {
             for key in ["constructors_executed", "constructor_memo_hits"] {
                 *self.wave.entry(key.into()).or_default() += value[key].as_u64().unwrap_or(0);
@@ -954,7 +990,7 @@ fn trace(operation: &str, response: &Value, elapsed: Duration) {
         .collect();
     eprintln!(
         "typeql-engine: {}",
-        json!({"methods":t["methods"],"storage":response["storage"],"operation":operation,"error":response["error"],"calls":t["calls"],"sent_bytes":t["sent_bytes"],"received_bytes":t["received_bytes"],"host_ns":host,"transport_ns":exchange.saturating_sub(host),"lua_ns":wall.saturating_sub(exchange),"wall_ns":wall,"top_count":top_count,"top_time":top_time,"modules":response["module_events"]})
+        json!({"methods":t["methods"],"storage":response["storage"],"operation":operation,"error":response["error"],"calls":t["calls"],"sent_bytes":t["sent_bytes"],"received_bytes":t["received_bytes"],"host_ns":host,"transport_ns":exchange.saturating_sub(host),"lua_ns":wall.saturating_sub(exchange),"wall_ns":wall,"top_count":top_count,"top_time":top_time})
     );
 }
 

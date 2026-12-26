@@ -5,7 +5,7 @@ fn restricted_image_view_can_prove_the_whole_composite_key() {
     let schema = r#"
 local n = tq.use('sales')
 local base = tq.use('events')
-base.Deal = tq.dimension()
+base.Deal = tq.dimension{key=tq.Integer}
 local d = base.Deal:with_namespace(base)
 d:declare('city', tq.String)
 d:declare('day', tq.Date)
@@ -51,9 +51,8 @@ fn qualified_scalar_image_serves_a_measure_without_importing_its_projection() {
 
     let schema = r#"
 local n = tq.use('sales')
-n.Deal = tq.dimension()
+n.Deal = tq.dimension{key=tq.Integer}
 local d = n.Deal:with_namespace(n)
-d:declare('id', tq.Integer, {inverse=true})
 d:declare('city', tq.Integer)
 d:declare('amount', tq.Integer)
 local key = d.city
@@ -61,14 +60,14 @@ local cities = key:image{'code'}
 cities.total = d.amount:sum{by=key}
 n:with_fields_in(tq.namespace('metrics')).Cities = cities
 local report = n.Deal:with_namespace(tq.namespace('report'))
-report.id = d.id
+report.identifier = d.id.key[1]
 report.total = d.amount:sum{by=key}:at(key)
 "#;
     let storage = r#"
 local n = tq.use('sales')
 local w = tq.namespace('warehouse')
 local base = n.Deal:materialized_as{database='fixture', table='DEALS'}
-base.ID = base.id
+base.ID = base.id.key[1]
 base.CITY = base.city
 w.Deals = base
 local view = n.Cities:with_namespace(tq.namespace('metrics'))

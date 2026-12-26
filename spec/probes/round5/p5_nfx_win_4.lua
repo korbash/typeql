@@ -23,7 +23,7 @@ local v3 = s.V3:with_namespace(s)
 s.V4 = s.V3:filter(v3.ds:to_date():gt(tq.value(tq.Day, "2000-01-03")))
 local v4 = s.V4:with_namespace(s)
 local out = s.V4:with_namespace(O)
-out.id = v4.id
-out.l = v4.ds:to_date():lag{order_by = v4.id}
+out.identifier = v4.id.key[1]
+out.l = v4.ds:to_date():lag{order_by = v4.id.key[1]}
 out.c = s.V4:count{by = v4.k}:at(v4.k)
 return out

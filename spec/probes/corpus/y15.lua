@@ -7,7 +7,7 @@ local base = tq.use("probe_support").build(s, dwh)
 local O = tq.file_namespace("output")
 local D, d = base("D", tq.Integer, {m = tq.Month | nil, w = tq.Week | nil, q = tq.Quarter | nil}, {{ID = 1, M = "2026-03-01", W = "2026-03-02", Q = "2026-04-01"}, {ID = 2}})
 local out = D:with_namespace(O)
-out.id = d.id
+out.identifier = d.id.key[1]
 out.m = d.m:to_number()
 out.q = d.q:to_number()
 return out

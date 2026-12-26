@@ -5,7 +5,7 @@ local ns=tq.namespace('LogicalChecks')
 tq.use(ns)
 describe('Logical membership checks',function()
   local function input(name)
-    ns[name]=tq.dimension()
+    ns[name]=tq.dimension{key = tq.Integer}
     local Input=ns[name]
     Input:with_namespace(ns):declare('value',tq.Number| nil)
     return Input

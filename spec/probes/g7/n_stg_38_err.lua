@@ -49,7 +49,7 @@ n[14] = n[13]:and_(n[8])
 n[15] = (n[2] + n[4])
 n[16] = n[7]:eq(n[14])
 n[17] = p.e:choose(n[5], n[12])
-n[18] = n[2]:lag{order_by = p.id}
+n[18] = n[2]:lag{order_by = p.id.key[1]}
 n[19] = n[8]:and_(p.e)
 n[20] = (n[4] - 1)
 n[21] = n[5]:coalesce(n[17], D0)

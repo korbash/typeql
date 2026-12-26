@@ -43,7 +43,7 @@ n[8] = q:coalesce(q2, D0)
 n[9] = n[8]:to_month()
 n[10] = n[5]:choose(n[9], n[9])
 n[11] = n[5]:choose(p.y, n[3])
-n[12] = n[7]:lag{partition_by = p.g, order_by = p.id}
+n[12] = n[7]:lag{partition_by = p.g, order_by = p.id.key[1]}
 n[13] = p.b:not_()
 n[14] = P:case{{p.b, n[10]}, {n[13], q}}
 n[15] = n[5]:and_(p.c)

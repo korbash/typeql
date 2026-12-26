@@ -145,9 +145,9 @@ impl Store {
     }
 }
 /// Bump when a persisted row codec or index meaning changes.
-const SCHEMA_VERSION: u32 = 82; // Numbered table fields keep the key after omitted document formats.
+const SCHEMA_VERSION: u32 = 88; // Separate selected formulas from lexical readers, slot-relative signatures.
 /// Bump when inference or published semantic-read rules change, independently of executable builds.
-pub(crate) const SEMANTICS_VERSION: u32 = 61; // Infer history branches, stable key references and current facts.
+pub(crate) const SEMANTICS_VERSION: u32 = 74; // History carriers, total checks, joint inference contexts.
 const META: TableDefinition<&str, &[u8]> = TableDefinition::new("meta");
 const FILE_PENDING: TableDefinition<&str, &[u8]> = TableDefinition::new("files.pending");
 const FILES: TableDefinition<&str, &[u8]> = TableDefinition::new("files");
@@ -249,7 +249,7 @@ pub(crate) struct PublishedRevision {
 
 impl PublishedRevision {
     pub(crate) fn live_cell_count(&self) -> usize {
-        self.roots.cells.len()
+        self.roots.cells.values().filter(|cell| cell.resolved.get().is_none()).count()
     }
 
     #[cfg(test)]
@@ -272,6 +272,7 @@ struct RebuildContext {
     completed_pending: RefCell<BTreeMap<String, Option<String>>>,
     command_inputs: RefCell<HashSet<String>>,
     module_inputs: RefCell<BTreeMap<String, modules::CodeInputs>>,
+    module_closures: RefCell<BTreeMap<String, BTreeSet<String>>>,
     module_wave: RefCell<Option<modules::Wave>>,
     loaded_sources: RefCell<std::collections::HashMap<String, String>>,
     file_cache: RefCell<HashSet<String>>,
@@ -293,6 +294,7 @@ impl RebuildContext {
         self.completed_pending.take();
         self.command_inputs.take();
         self.module_inputs.take();
+        self.module_closures.take();
         self.module_wave.take();
         self.loaded_sources.take();
         self.file_cache.take();
@@ -424,7 +426,6 @@ impl Store {
         store.initialize_schema()?;
         store.load_cells()?;
         store.load_names()?;
-        store.load_physical_index()?;
         store.remember_revision();
         Ok(store)
     }
@@ -508,58 +509,31 @@ impl Store {
         })
     }
     fn initialize_schema(&self) -> Result<()> {
-        let existing = if let Some(tx) = self.read_transaction.borrow().as_ref() {
-            match tx.open_table(META) {
-                Ok(meta) => meta
-                    .get("project")
-                    .map_err(|e| crate::CoreError::Storage(e.to_string()))?
-                    .map(|bytes| decode::<Project>(bytes.value()).ok()),
-                Err(redb::TableError::TableDoesNotExist(_)) => None,
-                Err(error) => return Err(crate::CoreError::Storage(error.to_string())),
-            }
-        } else {
-            None
-        };
-        if let Some(project) = &existing {
-            if project.as_ref().is_some_and(|p| {
-                p.schema_version == SCHEMA_VERSION
-                    && p.codec_hash == codec_hash()
-                    && (p.engine_hash.is_empty() || p.engine_hash == crate::ENGINE_HASH)
-            }) {
+        // Opening precedes discovery of the authoritative source files. A
+        // missing or incompatible header never licenses erasing this database.
+        {
+            let tx = self.read_transaction.borrow();
+            let tx = tx.as_ref().ok_or("schema check needs a read transaction")?;
+            let incompatible = || {
+                storage_error(format!(
+                    "unrecognized or incompatible TypeQL database (expected schema {SCHEMA_VERSION}, rules {SEMANTICS_VERSION}); use a new empty database (TYPEQL_STORE_FILE) and rebuild from the saved modules and configuration"
+                ))
+            };
+            if tx.0.list_tables().map_err(storage_error)?.next().is_some()
+                || tx.0.list_multimap_tables().map_err(storage_error)?.next().is_some()
+            {
+                let meta = tx.open_table(META).map_err(|_| incompatible())?;
+                let row = meta.get("project").map_err(storage_error)?.ok_or_else(incompatible)?;
+                let project: Project = decode(row.value()).map_err(|_| incompatible())?;
+                if project.database_id.is_empty()
+                    || project.schema_version != SCHEMA_VERSION
+                    || project.codec_hash != codec_hash()
+                    || (!project.engine_hash.is_empty() && project.engine_hash != crate::ENGINE_HASH)
+                {
+                    return Err(incompatible());
+                }
                 return Ok(());
             }
-            // architecture.md §8.2 and migration-plan.md §0 require a full
-            // disposable-cache reset on schema incompatibility. The previous
-            // registry reset already discarded every registered table, including
-            // files, Cells and Names. Enumerating also drops removed tables.
-            // Source files on disk are never touched; startup records them anew.
-            self.read_transaction.borrow_mut().take();
-            let database = self.database.borrow();
-            let raw = database
-                .as_ref()
-                .ok_or("semantic database is closed")?
-                .begin_write()
-                .map_err(|e| crate::CoreError::Storage(e.to_string()))?;
-            let normal = raw
-                .list_tables()
-                .map_err(|e| crate::CoreError::Storage(e.to_string()))?
-                .collect::<Vec<_>>();
-            let multi = raw
-                .list_multimap_tables()
-                .map_err(|e| crate::CoreError::Storage(e.to_string()))?
-                .collect::<Vec<_>>();
-            for table in multi {
-                raw.delete_multimap_table(table)
-                    .map_err(|e| crate::CoreError::Storage(e.to_string()))?;
-            }
-            for table in normal {
-                raw.delete_table(table)
-                    .map_err(|e| crate::CoreError::Storage(e.to_string()))?;
-            }
-            raw.commit()
-                .map_err(|e| crate::CoreError::Storage(e.to_string()))?;
-            drop(database);
-            self.begin()?;
         }
         self.write(|tx| {
             let mut meta = tx

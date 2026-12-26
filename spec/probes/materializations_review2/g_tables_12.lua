@@ -2,9 +2,9 @@ local n = tq.namespace("n")
 local w = tq.namespace("w")
 local O = tq.file_namespace("output")
 tq.use(n)
-n.S = tq.dimension()
+n.S = tq.dimension{key = tq.Integer}
 local S = n.S:with_namespace(n)
-S:declare("id", tq.Integer, {inverse = true})
+
 S:declare("p1", tq.Integer)
 S:declare("p2", tq.Integer)
 S:declare("p3", tq.Integer)
@@ -18,57 +18,57 @@ S:declare("p10", tq.Integer)
 S:declare("p11", tq.Integer)
 S:declare("p12", tq.Integer)
 local t0 = n.S:materialized_as{database = "fixture", table = "RV2_WIDE"}
-t0.ID = S.id
+t0.ID = S.id.key[1]
 t0.C1 = S.p1
 w.T01 = t0
 local t1 = n.S:materialized_as{database = "fixture", table = "RV2_WIDE"}
-t1.ID = S.id
+t1.ID = S.id.key[1]
 t1.C2 = S.p2
 w.T02 = t1
 local t2 = n.S:materialized_as{database = "fixture", table = "RV2_WIDE"}
-t2.ID = S.id
+t2.ID = S.id.key[1]
 t2.C3 = S.p3
 w.T03 = t2
 local t3 = n.S:materialized_as{database = "fixture", table = "RV2_WIDE"}
-t3.ID = S.id
+t3.ID = S.id.key[1]
 t3.C4 = S.p4
 w.T04 = t3
 local t4 = n.S:materialized_as{database = "fixture", table = "RV2_WIDE"}
-t4.ID = S.id
+t4.ID = S.id.key[1]
 t4.C5 = S.p5
 w.T05 = t4
 local t5 = n.S:materialized_as{database = "fixture", table = "RV2_WIDE"}
-t5.ID = S.id
+t5.ID = S.id.key[1]
 t5.C6 = S.p6
 w.T06 = t5
 local t6 = n.S:materialized_as{database = "fixture", table = "RV2_WIDE"}
-t6.ID = S.id
+t6.ID = S.id.key[1]
 t6.C7 = S.p7
 w.T07 = t6
 local t7 = n.S:materialized_as{database = "fixture", table = "RV2_WIDE"}
-t7.ID = S.id
+t7.ID = S.id.key[1]
 t7.C8 = S.p8
 w.T08 = t7
 local t8 = n.S:materialized_as{database = "fixture", table = "RV2_WIDE"}
-t8.ID = S.id
+t8.ID = S.id.key[1]
 t8.C9 = S.p9
 w.T09 = t8
 local t9 = n.S:materialized_as{database = "fixture", table = "RV2_WIDE"}
-t9.ID = S.id
+t9.ID = S.id.key[1]
 t9.C10 = S.p10
 w.T10 = t9
 local t10 = n.S:materialized_as{database = "fixture", table = "RV2_WIDE"}
-t10.ID = S.id
+t10.ID = S.id.key[1]
 t10.C11 = S.p11
 w.T11 = t10
 local t11 = n.S:materialized_as{database = "fixture", table = "RV2_WIDE"}
-t11.ID = S.id
+t11.ID = S.id.key[1]
 t11.C12 = S.p12
 w.T12 = t11
 S:require_storage{from = {w.T01, w.T02, w.T03, w.T04, w.T05, w.T06, w.T07, w.T08, w.T09, w.T10, w.T11, w.T12}}
 -- 12 tables, each the only one storing its property: all 12 are read.
 local o = n.S:with_namespace(O)
-o.id = S.id
+o.identifier = S.id.key[1]
 o.p1 = S.p1
 o.p2 = S.p2
 o.p3 = S.p3

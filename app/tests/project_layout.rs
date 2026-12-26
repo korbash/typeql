@@ -85,12 +85,12 @@ fn separate_project_runtime() {
         project.join("lua/acme/model.lua"),
         r#"
 local inventory=tq.namespace('inventory')
-inventory.Item=tq.dimension()
+inventory.Item=tq.dimension{key=tq.String}
 local Item=inventory.Item:with_namespace(inventory)
-Item:declare('id',tq.String,{inverse=true})
+Item.identifier=Item.id.key[1]
 Item:declare('label',tq.String)
 local items=inventory.Item:materialized_as{database='inventory',table='items'}
-items.id=Item.id
+items.id=Item.id.key[1]
 items.label=Item.label
 local tables=tq.namespace('inventory_tables')
 tables.ITEMS=items

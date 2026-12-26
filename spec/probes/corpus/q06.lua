@@ -8,7 +8,7 @@ local User, user, Bot, bot, Svc, svc, Deal, deal, ref = W.User, W.user, W.Bot, W
 local O = tq.file_namespace("output")
 local p = tq.String:parameter("tg", "tag")
 local out = Deal:with_namespace(O)
-out.id = deal.id
+out.identifier = deal.id.key[1]
 out.m = deal.tag:eq(p)
 out.t = tq.tuple{p = p, tag = deal.tag}
 return out

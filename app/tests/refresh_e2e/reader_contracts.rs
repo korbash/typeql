@@ -11,12 +11,11 @@ fn setup(alias: &str) -> Case {
 
 const STRICT: &str = r#"
 local n = tq.namespace("ledger")
-n.Entry = tq.dimension()
+n.Entry = tq.dimension{key=tq.Integer}
 local E = n.Entry:with_namespace(n)
-E:declare("id", tq.Integer, {inverse=true})
 E:declare("amount", tq.Number)
 local t = n.Entry:materialized_as{database="dwh",table="DEALS",key={"ID"}}
-t.ID = E.id
+t.ID = E.id.key[1]
 t.AMOUNT = E.amount
 dwh.ENTRIES = t
 "#;
@@ -168,15 +167,13 @@ fn changing_an_inverse_rechecks_the_retained_history_against_the_new_selection()
     c.run("DEAL_HISTORY", &[]);
     let alias = r#"
 local n = tq.namespace("ledger")
-n.Observation = tq.dimension()
+n.Observation = tq.dimension{key=tq.product{number=tq.Integer,revision=tq.Integer}}
 local O = n.Observation:with_namespace(n)
-O:declare("id", tq.Integer)
-O:declare("revision", tq.Integer)
 O:declare("stage", tq.String | nil)
 O:declare("amount", tq.Number)
 local t = n.Observation:materialized_as{database="dwh", table="DEAL_HISTORY", key={"id","revision"}}
-t.id = O.id
-t.revision = O.revision
+t.id = O.id.key.number
+t.revision = O.id.key.revision
 t.STATUS = O.stage
 t.AMOUNT = O.amount
 t:with_inverse(function(r) return r:filter(r.STATUS:eq("paid")) end)
@@ -212,15 +209,13 @@ fn history_checks_a_cross_column_condition_even_for_a_late_revision() {
     let c = setup(
         r#"
 local n=tq.namespace("ledger")
-n.Entry=tq.dimension()
+n.Entry=tq.dimension{key=tq.product{number=tq.Integer,revision=tq.Integer}}
 local E=n.Entry:with_namespace(n)
-E:declare("id",tq.Integer)
-E:declare("revision",tq.Integer)
 E:declare("status",tq.String | nil)
 E:declare("amount",tq.Number,{when=E.status:eq("paid")})
 local t=n.Entry:materialized_as{database="dwh",table="DEAL_HISTORY",key={"id","revision"}}
-t.id=E.id
-t.revision=E.revision
+t.id=E.id.key.number
+t.revision=E.id.key.revision
 t.STATUS=E.status
 t.AMOUNT=E.amount
 dwh.ENTRIES=t

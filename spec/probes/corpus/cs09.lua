@@ -11,9 +11,9 @@ local O = tq.file_namespace("output")
 
 local bo = t:case{{t.s:eq("true"):or_(t.s:eq("false")), t.s:to_boolean()}}
 local out = T:with_namespace(O)
-out.id = t.id
+out.identifier = t.id.key[1]
 out.a = bo
-out.b = tq.tuple(bo, t.id)
+out.b = tq.tuple(bo, t.id.key[1])
 out.c = tq.tuple{x = bo, y = bo}
 out.d = bo:to_string()
 return out

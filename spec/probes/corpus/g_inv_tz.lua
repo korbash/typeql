@@ -8,9 +8,9 @@ local G, g = W.G, W.g
 local O = tq.file_namespace("output")
 local Cal, cal = W.Cal, W.cal
 local out = G:with_namespace(O)
-out.id = g.id
+out.identifier = g.id.key[1]
 local key = G:case{{g.ok, g.at:to_timezone(g.zone):to_day()}}
-local ref = cal.id:inverse(key)
+local ref = cal.id.key[1]:inverse(key)
 out.n = ref:with_namespace(s).name
-out.n2 = cal.id:inverse(key):with_namespace(s).name
+out.n2 = cal.id.key[1]:inverse(key):with_namespace(s).name
 return out

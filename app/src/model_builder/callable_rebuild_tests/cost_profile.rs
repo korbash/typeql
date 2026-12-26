@@ -254,7 +254,7 @@ fn groups(out: &mut Results, mode: Mode) {
                     let key = if axis == "shared" {
                         "key".to_owned()
                     } else {
-                        format!("(Deal.id + {i})")
+                        format!("(Deal.id.key[1] + {i})")
                     };
                     format!("o.m{i} = (Deal.amount + {i}):sum{{by = {key}}}:at({key})\n")
                 })
@@ -330,7 +330,7 @@ fn database() -> Connection {
 fn execute(db: &Connection, query: &str) -> Vec<(i64, Option<String>)> {
     let mut statement = db.prepare(query).unwrap();
     let rows = statement
-        .query_map([], |row| Ok((row.get("id")?, row.get("country")?)))
+        .query_map([], |row| Ok((row.get("identifier")?, row.get("country")?)))
         .unwrap();
     rows.collect::<Result<_, _>>().unwrap()
 }

@@ -9,7 +9,7 @@ local W2 = tq.use("probe_w2").build(s, dwh)
 local T, t = W2.T, W2.t
 local O = tq.file_namespace("output")
 
-local w = deal.amt:lag{order_by = deal.id}:sum{by = deal.tag}:at(deal.tag)
+local w = deal.amt:lag{order_by = deal.id.key[1]}:sum{by = deal.tag}:at(deal.tag)
 local t = deal.tag:top{by = w, limit = 2, other = "O"}
 local I = t:image{"tag"}
 I.n = Deal:count{by = t}

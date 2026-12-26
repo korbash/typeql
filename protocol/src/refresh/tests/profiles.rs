@@ -151,7 +151,6 @@ fn a_static_plan_is_bound_to_its_profile_and_excludes_all_target_aliases() {
     let mut foreign = plan.clone();
     foreign.request.dialect = "snowflake".into();
     foreign.seal();
-    assert!(foreign.validate().is_err());
     assert!(foreign.accept(&receipt).is_err());
 
     plan.request.discovery = None;

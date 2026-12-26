@@ -9,7 +9,7 @@ local W2 = tq.use("probe_w2").build(s, dwh)
 local T, t = W2.T, W2.t
 local O = tq.file_namespace("output")
 
-local r = svc.id:inverse(deal.aid:to_string())
+local r = svc.id.key[1]:inverse(deal.aid:to_string())
 local out = tq.Unit:with_namespace(O)
 out.c = r:count()
 out.u = r:uniq()

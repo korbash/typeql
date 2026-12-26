@@ -10,11 +10,11 @@ local Cal, cal = W.Cal, W.cal
 local F = G:filter(g.ok)
 for i = 1, 36 do
   local v = F:with_namespace(s)
-  F = F:filter(cal.id:inverse(v.ds:to_date()):with_namespace(s).name:ne("zz" .. i))
+  F = F:filter(cal.id.key[1]:inverse(v.ds:to_date()):with_namespace(s).name:ne("zz" .. i))
 end
 s.F = F
 local f = s.F:with_namespace(s)
 local out = s.F:with_namespace(O)
-out.id = f.id
-out.n = cal.id:inverse(f.ds:to_date()):with_namespace(s).name
+out.identifier = f.id.key[1]
+out.n = cal.id.key[1]:inverse(f.ds:to_date()):with_namespace(s).name
 return out

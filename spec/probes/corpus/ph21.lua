@@ -11,6 +11,6 @@ local O = tq.file_namespace("output")
 local e = deal.amt
 for i = 1, 400 do e = e + 1 end
 local out = Deal:with_namespace(O)
-out.id = deal.id
+out.identifier = deal.id.key[1]
 out.big = e
 return out

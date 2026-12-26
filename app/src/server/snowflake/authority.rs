@@ -103,7 +103,6 @@ pub(in crate::server) struct ViewProof {
     pub(super) reads: Vec<Address>,
     pub(super) check: Option<String>,
     pub(super) query: Option<String>,
-    pub(super) formats: BTreeMap<u64, String>,
 }
 
 impl ViewProof {
@@ -113,32 +112,12 @@ impl ViewProof {
             || self.query != plan.view_query.as_ref().map(fingerprint)
             || self.reads != plan.reads
             || self.check != plan.view_check.as_ref().map(fingerprint)
-            || self.formats.is_empty() == plan.definition.history.is_some()
-            || self.formats.len() != self.recipe.formats.len()
-            || self
-                .recipe
-                .formats
-                .iter()
-                .any(|(id, f)| self.formats.get(id) != Some(&fingerprint(f)))
         {
             return Err("server: view differs from the owner projection".into());
         }
         Ok(())
     }
 
-    pub(in crate::server) fn accepts(
-        &self,
-        registry: &typeql_protocol::refresh::HistoryRegistry,
-    ) -> Result<()> {
-        if registry
-            .formats
-            .iter()
-            .any(|(id, format)| self.formats.get(id) != Some(&fingerprint(format)))
-        {
-            return Err("server: input format outside the provisioned history view".into());
-        }
-        Ok(())
-    }
 }
 
 // Compare the entire projection graph before reserving a slot. In
@@ -259,11 +238,7 @@ pub(super) fn reusable_histories(
         };
         if let (Some(before), Some(after)) = (proof(previous), proof(next)) {
             if before.definition == after.definition
-                && !before.formats.is_empty()
-                && before
-                    .formats
-                    .iter()
-                    .all(|(id, v)| after.formats.get(id) == Some(v))
+                && before.query == after.query
             {
                 names.push(b.name.clone());
             }
@@ -409,7 +384,7 @@ pub(super) fn authorize(
                     && m.history_registry == d.history.is_some()
                     && m.view.is_some() == d.view
                     && m.view.as_ref().is_none_or(|v| {
-                        v.definition == fingerprint(&d) && v.query.is_some() == d.history.is_none()
+                        v.definition == fingerprint(&d) && v.query.is_some()
                     })
             })
         {

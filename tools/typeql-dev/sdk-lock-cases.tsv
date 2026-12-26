@@ -1,0 +1,14 @@
+v1	{"version":"0.3.0","lock_version":1,"revision":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","manifest_sha256":"4fe81790bd71afc148ae5d22e60a0af2b3cda2f3dca50b228a59088b4ab4a38c","source":"https://example.test/vendor/sdk"}
+legacy	{"revision":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"}
+legacy	{"extra":{"revision":"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"},"revision":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"}
+reject	{"revision":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","revision":"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"}
+reject	{"revi\u0073ion":"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb","version":"0.3.0","lock_version":1,"revision":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","manifest_sha256":"4fe81790bd71afc148ae5d22e60a0af2b3cda2f3dca50b228a59088b4ab4a38c","source":"https://example.test/vendor/sdk"}
+reject	{"source":"https://example.test/vendor/sdk","version":"0.3.0","lock_version":1,"revision":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","manifest_sha256":"4fe81790bd71afc148ae5d22e60a0af2b3cda2f3dca50b228a59088b4ab4a38c","source":"https://example.test/vendor/sdk"}
+reject	{"revision":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","extra":[{"k":true,"\u006b":false}]}
+reject	{"revision":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","extra":{"x":1},"extra":{"y":2}}
+reject	{"revision":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","manifest_sha256":"0000000000000000000000000000000000000000000000000000000000000000"}
+reject	{"version":"0.3.0","lock_version":1,"revision":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","manifest_sha256":"0fe81790bd71afc148ae5d22e60a0af2b3cda2f3dca50b228a59088b4ab4a38c","source":"https://example.test/vendor/sdk"}
+reject	{"revision":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","lock_version":1}
+reject	{"revision":"AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA"}
+reject	{"revision":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"} {"revision":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"}
+reject	{"extra":true,"version":"0.3.0","lock_version":1,"revision":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","manifest_sha256":"4fe81790bd71afc148ae5d22e60a0af2b3cda2f3dca50b228a59088b4ab4a38c","source":"https://example.test/vendor/sdk"}

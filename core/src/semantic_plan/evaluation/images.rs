@@ -1,5 +1,14 @@
 use super::*;
 
+impl Source {
+    /// Im(key, input). The key is evaluated on each input assignment,
+    /// including its extension by null outside the metric's domain.
+    /// Excluding null belongs to the caller, not to the grouping operation.
+    pub(crate) fn full_image(input: Source, key: Expr) -> Self {
+        Self::Image { input: Box::new(input), key }
+    }
+}
+
 impl Evaluator {
     pub(super) fn image(
         &mut self,
@@ -9,18 +18,13 @@ impl Evaluator {
         let Some(CellInput::Cell(key)) = formula.inputs.first() else {
             return Err("image requires a scalar metric".into());
         };
-        let (_, value) = fetch.read(key)?;
-        let (dtype, nullable) = match (value.r#type, value.value) {
-            (StaticType::Metric(dtype), Value::Metric(plan))
-                if plan.shape == crate::model::MetricShape::Scalar =>
-            {
-                (dtype.result, plan.properties.nullable)
-            }
-            (_, Value::Error(cause)) => return Err(cause.into()),
-            _ => return Err("image requires a scalar metric".into()),
-        };
+        let (dtype, nullable, source, key_expr) = self.declared_image(*key, fetch)?;
         let dtype = dtype.without_null(self.builtins.require("Null")?)?;
-        let source = Source::Input(*key);
+        let dtype = if !nullable && crate::history::reference_type(&dtype) {
+            crate::history::key_image_type(*key, fetch)?.unwrap_or(dtype)
+        } else {
+            dtype
+        };
         let input = if nullable {
             Source::Filter {
                 proof: None,
@@ -31,7 +35,7 @@ impl Evaluator {
                         ..Default::default()
                     },
                     kind: crate::formula::ExpressionKind::NullCheck {
-                        value: Expr::Input(*key),
+                        value: key_expr.clone(),
                     },
                 })),
             }
@@ -41,10 +45,7 @@ impl Evaluator {
         Completed::new(
             Value::Set {
                 plan: super::super::values::SetPlan::Static(dtype.clone()),
-                source: Some(Source::Image {
-                    input: Box::new(input),
-                    key: Expr::Input(*key),
-                }),
+                source: Some(Source::full_image(input, key_expr)),
             },
             StaticType::Set(dtype),
         )

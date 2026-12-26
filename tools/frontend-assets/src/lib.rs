@@ -46,20 +46,20 @@ pub fn fingerprint(root: &Path, paths: &[&str]) -> Result<String, String> {
     }
     Ok(format!("{:x}", hash.finalize()))
 }
+// The Angular builder reads the same manifest. Installed SDKs only need
+// the compiled list and the built assets.
+fn inputs() -> Result<std::collections::BTreeMap<&'static str, Vec<&'static str>>, String> {
+    serde_json::from_str(include_str!("../inputs.json")).map_err(|e| e.to_string())
+}
 pub fn frontend_revision(root: &Path) -> Result<String, String> {
-    fingerprint(
-        root,
-        &[
-            "web/src",
-            "web/shared",
-            "web/angular.json",
-            "web/tsconfig.json",
-            "web/package.json",
-            "web/package-lock.json",
-            "web/vendor",
-            "protocol/explorer.schema.json",
-        ],
-    )
+    let mut inputs = inputs()?;
+    let mut paths = inputs.remove("sources").ok_or("Missing frontend sources")?;
+    paths.extend(
+        inputs
+            .remove("dependencies")
+            .ok_or("Missing frontend dependencies")?,
+    );
+    fingerprint(root, &paths)
 }
 pub fn stamp(root: &Path) -> Value {
     fs::read(root.join("web/dist/explorer/.typeql-build.json"))
@@ -99,16 +99,44 @@ pub fn frontend_is_current_in(root: &Path, static_dir: &Path) -> Result<bool, St
 #[cfg(test)]
 mod tests {
     use super::*;
-    #[test]
-    fn freshness_requires_matching_inputs_and_complete_assets() {
-        let root = std::env::temp_dir().join(format!(
+    fn temp_root() -> PathBuf {
+        std::env::temp_dir().join(format!(
             "typeql-assets-{}-{}",
             std::process::id(),
             std::time::SystemTime::now()
                 .duration_since(std::time::UNIX_EPOCH)
                 .unwrap()
                 .as_nanos()
-        ));
+        ))
+    }
+    #[test]
+    fn frontend_inputs_match_shared_trees() {
+        let cases: Value = serde_json::from_str(include_str!("../fixtures.json")).unwrap();
+        for case in cases.as_array().unwrap() {
+            let root = temp_root();
+            for (file, contents) in case["files"].as_object().unwrap() {
+                let path = root.join(file);
+                fs::create_dir_all(path.parent().unwrap()).unwrap();
+                fs::write(path, contents.as_str().unwrap()).unwrap();
+            }
+            assert_eq!(
+                case["revision"],
+                frontend_revision(&root).unwrap(),
+                "{}",
+                case["name"]
+            );
+            assert_eq!(
+                case["dependencies"],
+                fingerprint(&root, &inputs().unwrap()["dependencies"]).unwrap(),
+                "{}",
+                case["name"]
+            );
+            fs::remove_dir_all(root).unwrap();
+        }
+    }
+    #[test]
+    fn freshness_requires_matching_inputs_and_complete_assets() {
+        let root = temp_root();
         let assets = root.join("web/dist/explorer/browser");
         fs::create_dir_all(&assets).unwrap();
         fs::write(root.join("web/package.json"), "{}").unwrap();

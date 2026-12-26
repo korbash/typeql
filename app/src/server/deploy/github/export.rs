@@ -51,12 +51,10 @@ pub(super) fn digest(bytes: &[u8]) -> String {
 const DISK: &str = "deploy adapter: GitHub export unavailable";
 
 fn verified_lock(bytes: &[u8]) -> Option<serde_json::Value> {
-    use crate::workspace::Workspace;
     if bytes.len() > 16384 {
         return None;
     }
-    let value = Workspace::parse_lock(std::str::from_utf8(bytes).ok()?).ok()?;
-    (Workspace::sdk_lock(&value).ok()? == value).then_some(value)
+    crate::workspace::sdk_lock::verified(std::str::from_utf8(bytes).ok()?, false).ok()
 }
 
 // Match the external exporter's documented SDK relocation before TypeQL
@@ -200,6 +198,19 @@ impl<A: Remote> GitHub<'_, A> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn only_a_complete_unambiguous_lock_selects_a_release() {
+        let cases = include_str!("../../../../../tools/typeql-dev/sdk-lock-cases.tsv");
+        for line in cases.lines() {
+            let (kind, source) = line.split_once('\t').unwrap();
+            assert_eq!(
+                verified_lock(source.as_bytes()).is_some(),
+                kind == "v1",
+                "{line}"
+            );
+        }
+    }
+
     #[test]
     fn relocate_only_the_ignored_local_sdk_and_preserve_the_pin_and_raw_limits() {
         use crate::workspace::Workspace;

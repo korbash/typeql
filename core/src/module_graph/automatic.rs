@@ -104,6 +104,7 @@ impl Graph {
         }
         for root in &roots {
             dependencies.insert(subscription(&Some(root.clone()))?);
+            dependencies.insert(CellNameKey::base_key(root)?);
         }
         Ok(roots)
     }
@@ -399,6 +400,7 @@ fn automatic_selection(
         .filter(|(name, _)| names[name] == 1)
         .map(|(_, id)| *id)
         .collect::<BTreeSet<_>>();
+    use crate::semantic_plan::identity::metric_label;
     let mut fields = BTreeMap::new();
     let mut fetch = store.fetch();
     let mut seen = BTreeSet::new();
@@ -416,7 +418,10 @@ fn automatic_selection(
             }
             if let Some(receiver) = Domain::metric_cell(&id, &mut fetch)? {
                 if receiver.covers(domain)? {
-                    fields.insert(id, (key.name.clone(), Some(key.namespace.clone())));
+                    fields.insert(
+                        id,
+                        (metric_label(&key.name).to_owned(), Some(key.namespace.clone())),
+                    );
                 }
             }
             continue;
@@ -447,7 +452,7 @@ fn automatic_selection(
         if receiver.covers(domain)? {
             fields
                 .entry(selected)
-                .or_insert_with(|| (name.clone(), None));
+                .or_insert_with(|| (metric_label(name).to_owned(), None));
         }
     }
     if fields.is_empty() {

@@ -15,20 +15,19 @@ fn model_source(expression: &str, omitted: &str) -> String {
         r#"
 User:declare("region", tq.String | nil)
 local u = User:materialized_as{database="dwh", table="USERS", max_lag=tq.minutes(10)}
-u.ID = User.id
+u.ID = User.id.key[1]
 "#,
     );
     if expression == CITY {
         inputs.push_str(
             r#"
-shop.City = tq.dimension()
+shop.City = tq.dimension{key=tq.Integer}
 local City = shop.City
-City:declare("id", tq.Integer, {inverse=true})
 City:declare("country", tq.String | nil)
 User:declare("city", City | nil)
-u.CITY_ID = User.city.id
+u.CITY_ID = User.city.id.key[1]
 local c = City:materialized_as{database="dwh", table="CITIES", max_lag=tq.minutes(15)}
-c.ID = City.id
+c.ID = City.id.key[1]
 c.COUNTRY = City.country
 "#,
         );
@@ -239,25 +238,24 @@ fn missing_arguments_and_lookup_sources_cannot_be_replaced_by_a_wide_alias() {
 fn a_seller_key_or_an_unrelated_region_cannot_establish_buyer_region() {
     // The same target and key, but reached from the wrong receiver.
     let seller = model_source(LOWER, "").replace(
-        "d.BUYER_ID = Deal.buyer.id",
-        "Deal:declare(\"seller\", User | nil)\nd.BUYER_ID = Deal.seller.id",
+        "d.BUYER_ID = Deal.buyer.id.key[1]",
+        "Deal:declare(\"seller\", User | nil)\nd.BUYER_ID = Deal.seller.id.key[1]",
     );
     assert_missing_reference(report(&seller, LOWER), LOWER);
 
     // Keep the buyer key. Only an unrelated root supplies id and region,
     // with the very same names and types as the missing User table.
     let provider = model_source(LOWER, "USERS").replace(
-        "shop.Deal = tq.dimension()",
+        "shop.Deal = tq.dimension{key=tq.Integer}",
         r#"
-shop.Provider = tq.dimension()
+shop.Provider = tq.dimension{key=tq.Integer}
 local Provider = shop.Provider
-Provider:declare("id", tq.Integer, {inverse = true})
 Provider:declare("region", tq.String | nil)
 local p = Provider:materialized_as{database="dwh", table="USERS"}
-p.ID = Provider.id
+p.ID = Provider.id.key[1]
 p.REGION = Provider.region
 dwh.USERS = p
-shop.Deal = tq.dimension()"#,
+shop.Deal = tq.dimension{key=tq.Integer}"#,
     );
     assert_missing_reference(report(&provider, LOWER), LOWER);
 }
@@ -266,8 +264,8 @@ shop.Deal = tq.dimension()"#,
 fn buyer_and_seller_region_use_separate_lookups_of_the_same_user_table() {
     let expression = "Deal.buyer.region:coalesce(shop.Deal.seller.region)";
     let source = model_source(expression, "").replace(
-        "d.BUYER_ID = Deal.buyer.id",
-        "Deal:declare(\"seller\", User | nil)\nd.BUYER_ID = Deal.buyer.id\nd.SELLER_ID = Deal.seller.id",
+        "d.BUYER_ID = Deal.buyer.id.key[1]",
+        "Deal:declare(\"seller\", User | nil)\nd.BUYER_ID = Deal.buyer.id.key[1]\nd.SELLER_ID = Deal.seller.id.key[1]",
     );
     let mut project = report(&source, expression);
     let model = Model::new(&mut project);

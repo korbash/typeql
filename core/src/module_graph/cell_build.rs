@@ -76,8 +76,9 @@ pub(super) fn complete_if(
         crate::interrupt::count_work(crate::interrupt::WorkKind::TemporaryEvaluations);
         return Ok(None);
     }
-    crate::interrupt::observe_cells(|trace| trace.evaluated(id));
-    store.save_cell(formula, result).map(Some)
+    let reader = store.save_cell(formula, result)?;
+    crate::interrupt::observe_cells(|trace| trace.evaluated(store.definition_id(reader)));
+    Ok(Some(reader))
 }
 /// A constructor publishes its own result directly. Restoring a transport
 /// reference does not compute a cell and cannot create a diagnostic from an
@@ -155,7 +156,7 @@ pub(super) fn select_declaration(
 }
 #[cfg(test)]
 pub(super) fn cell_type_hash(cell: &CellId) -> Result<String> {
-    Ok(crate::context::with(|c| c.store.require_result(cell))?.type_hash)
+    Ok(crate::context::with(|c| c.store.require_result(cell))?.type_id().hex())
 }
 #[cfg(test)]
 pub(super) fn shape_type_hash(formula: &CellFormula) -> Result<String> {
@@ -182,7 +183,7 @@ fn type_cell(
     finish: &mut impl FnMut(CellFormula) -> Result<CellId>,
     memo: &mut std::collections::HashMap<crate::semantic_plan::TypeId, CellId>,
 ) -> Result<CellId> {
-    use crate::{semantic_plan::Type, storage::CellInput};
+    use crate::{semantic_plan::{Subset, Type}, storage::CellInput};
 
     let mut inputs = Vec::new();
     let key = dtype.identity();
@@ -192,13 +193,16 @@ fn type_cell(
     use cell_operation::SetRecipe;
     let recipe = match dtype {
         Type::Base(identity) => SetRecipe::Base(identity.clone()),
-        Type::OpaqueSubset {
-            declaration,
-            parent,
-            ..
-        } => {
+        Type::OpaqueSubset(subset) => {
+            let Subset { declaration, parent, family, .. } = subset.as_ref();
             inputs.push(CellInput::Cell(type_cell(parent, finish, memo)?));
-            SetRecipe::Subset(declaration.clone())
+            match family {
+                Some(family) => SetRecipe::FamilyMember {
+                    family: family.clone(),
+                    declaration: declaration.clone(),
+                },
+                None => SetRecipe::Subset(declaration.clone()),
+            }
         }
         Type::Set(_) if dtype.has_position_roles() => SetRecipe::Structural(dtype.clone()),
         Type::Set(node) => {

@@ -4,12 +4,11 @@ const DEALS: &str = r#"
 local ns=tq.namespace('shop')
 tq.set_default_namespace(ns)
 tq.use(ns)
-local Deal=tq.dimension()
+local Deal=tq.dimension{key=tq.Integer}
 ns.Deal=Deal
-Deal:declare('id',tq.Integer,{inverse=true})
 Deal:declare('amount',tq.Integer)
 local rows=Deal:materialized_as{database='example',table='deals',key={'ID'}}
-rows.ID=Deal.id
+rows.ID=Deal.id.key[1]
 rows.AMOUNT=Deal.amount
 ns.Deals=rows
 "#;
@@ -167,7 +166,7 @@ return shop.U
 
 fn check_rebound_domain(factory: &str, consumer: impl Fn(i32) -> String) {
     let mut warm = Project::new();
-    let types = "local ns=tq.namespace('types'); ns.A=tq.dimension(); ns.B=tq.dimension()";
+    let types = "local ns=tq.namespace('types'); ns.A=tq.dimension{key=tq.Integer}; ns.B=tq.dimension{key=tq.Integer}";
     let schema = "local t=tq.use('types'); tq.namespace('shop').U=t.B";
     warm.write("types.lua", Some(types));
     warm.write("schema.lua", Some(&schema.replace("t.B", "t.A")));
@@ -212,7 +211,7 @@ local cost=D:declare('cost',tq.Integer)
 D.total=fx.mk(cost)
 D.other=fx.mk(D.amount)
 local rows=s.Deal:materialized_as{database='example',table='costs',key={'ID'}}
-rows.ID=D.id
+rows.ID=D.id.key[1]
 rows.COST=cost
 s.Costs=rows
 return s.Deal
@@ -258,14 +257,16 @@ fn memo_declarations_stay_distinct_when_two_domains_merge_then_separate() {
 
 fn check_parked_calls(calls: &str) {
     let distinct =
-        "local s=tq.use('shop'); tq.namespace('aliases').Big=s.Deal:filter(s.Deal.amount:gt(5))";
-    let equal = "local s=tq.use('shop'); tq.namespace('aliases').Big=s.Deal";
+        "local s=tq.use('shop'); local a=tq.namespace('aliases'); a.Small=s.Deal:filter(s.Deal.amount:lte(5)); a.Big=s.Deal:filter(s.Deal.amount:gt(5))";
+    // Small keeps its domain, and Big moves onto it.
+    let equal =
+        "local s=tq.use('shop'); local a=tq.namespace('aliases'); a.Small=s.Deal:filter(s.Deal.amount:lte(5)); a.Big=s.Deal:filter(s.Deal.amount:lte(5))";
     let factory = r#"
-local s=tq.use('shop')
+tq.use('shop')
 local a=tq.use('aliases')
 tq.namespace('fx').publish=function(k)
   local m=tq.namespace('metrics')
-  if not k or k==2 then s.Deal:with_namespace(m).v=s.Deal.amount*2 end
+  if not k or k==2 then a.Small:with_namespace(m).v=a.Small.amount*2 end
   if not k or k==3 then a.Big:with_namespace(m).v=a.Big.amount*3 end
 end
 "#;
@@ -324,7 +325,7 @@ tq.namespace('fx').publish=function(k)
   --- Old tax label
   s.Deal:with_namespace(tq.namespace('fields')):declare('tax'..k,tq.Integer)
   --- Deal amount doubled
-  if not k or k==2 then s.Deal:with_namespace(m).v=s.Deal.amount*2 end
+  if not k or k==2 then a.Small:with_namespace(m).v=a.Small.amount*2 end
   --- Big amount tripled
   if not k or k==3 then a.Big:with_namespace(m).v=a.Big.amount*3 end
 end
@@ -332,7 +333,7 @@ end
     let mut warm = Project::new();
     let mut saved = BTreeMap::from([
         ("a_deals.lua", DEALS.to_owned()),
-        ("b_domains.lua", "local s=tq.use('shop'); tq.namespace('aliases').Big=s.Deal:filter(s.Deal.amount:gt(5))".to_owned()),
+        ("b_domains.lua", "local s=tq.use('shop'); local a=tq.namespace('aliases'); a.Small=s.Deal:filter(s.Deal.amount:lte(5)); a.Big=s.Deal:filter(s.Deal.amount:gt(5))".to_owned()),
         ("c_publish.lua", factory.to_owned()),
         ("d_caller.lua", "local fx=tq.use('fx'); fx.publish(2); fx.publish(3)".to_owned()),
         ("project.lua", "tq.use('metrics'); return tq.use('shop').Deal".to_owned()),
@@ -342,7 +343,7 @@ end
     }
     let initial = warm.model().rebuild(|| false).unwrap();
     assert_eq!(initial["errors"], json!([]), "{initial}");
-    let equal = "local s=tq.use('shop'); tq.namespace('aliases').Big=s.Deal";
+    let equal = "local s=tq.use('shop'); local a=tq.namespace('aliases'); a.Small=s.Deal; a.Big=s.Deal";
     warm.write("b_domains.lua", Some(equal));
     saved.insert("b_domains.lua", equal.to_owned());
     let merged = warm.model().rebuild(|| false).unwrap();
@@ -650,7 +651,7 @@ local r=t:row{X=tq.Integer}
 tq.namespace('factory').make=function(k)
   local _,x=take()
   t[r.X+1]=Deal.amount
-  t.ID=Deal.id
+  t.ID=Deal.id.key[1]
   return x+wrap()+k
 end
 "#,

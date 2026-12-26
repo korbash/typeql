@@ -5,14 +5,14 @@ local n = tq.namespace("n")
 local w = tq.namespace("w")
 tq.use(n)
 tq.set_default_namespace(n)
-n.Deal = tq.dimension()
+n.Deal = tq.dimension{key = tq.Integer}
 local Deal = n.Deal:with_namespace(n)
-Deal:declare("id", tq.Integer, {inverse = true})
+Deal.identifier = Deal.id.key[1]
 Deal:declare("buyer", tq.Integer)
 Deal:declare("channel", tq.String | nil)
 Deal:declare("amount", tq.Number)
 local d = n.Deal:materialized_as{database = "fixture", table = "DT_DEALS"}
-d.ID = Deal.id
+d.ID = Deal.id.key[1]
 d.BUYER = Deal.buyer
 d.CHANNEL = Deal.channel
 d.AMOUNT = Deal.amount
@@ -27,10 +27,10 @@ p.BUYER = p.buyer
 p.CHANNEL = p.channel
 p.DEALS = p.deals
 w.PAIRS = p
-n.Note = tq.dimension()
+n.Note = tq.dimension{key = tq.Integer}
 local Note = n.Note:with_namespace(n)
-Note:declare("id", tq.Integer, {inverse = true})
+Note.identifier = Note.id.key[1]
 local notes = tq.catalog{schema = n.Note, rows = {{ID = 1}}}
-notes.ID = Note.id
+notes.ID = Note.id.key[1]
 w.NOTES = notes
 return n.Note

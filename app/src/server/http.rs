@@ -903,7 +903,7 @@ mod tests {
             "generation":"initial",
             "batch_id":42,
             "violations":[
-                {"version":1,"id":18291,"revision":7,"column":"EMAIL","error":"Unexpected NULL"}
+                {"version":1,"id":[18291],"revision":7,"column":"EMAIL","error":"Unexpected NULL"}
             ]
         });
         let decided = Arc::new(tokio::sync::Notify::new());

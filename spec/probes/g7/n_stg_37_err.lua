@@ -35,7 +35,7 @@ local J1, J2, J3, D0 = day("2026-01-01"), day("2026-01-02"), day("2026-01-03"), 
 n[1] = p.b:or_(p.e)
 n[2] = p.c:and_(n[1])
 n[3] = P:case{{n[2], q}}:max{by = p.g}:at(p.g)
-n[4] = p.y:lag{partition_by = p.g, order_by = p.id}
+n[4] = p.y:lag{partition_by = p.g, order_by = p.id.key[1]}
 n[5] = q:to_month()
 n[6] = p.c:eq(n[2])
 n[7] = p.e:choose(p.y, p.y)

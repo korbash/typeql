@@ -53,7 +53,7 @@ n[18] = p.y:eq(n[17])
 n[19] = (p.y * 2)
 n[20] = p.y:sum{by = p.g}:at(p.g)
 n[21] = n[19]:gt(4)
-n[22] = p.y:lag{order_by = p.id}
+n[22] = p.y:lag{order_by = p.id.key[1]}
 n[23] = n[12]:choose(n[22], n[19])
 n[24] = n[21]:or_(n[21])
 n[25] = p.e:and_(p.c)

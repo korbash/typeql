@@ -5,5 +5,5 @@ local storage = tq.file_namespace("storage")
 local output = tq.file_namespace("output")
 local user = probes.users(fields, storage, "number", "distinct")
 local visit, out = probes.report(fields, storage, output, "number")
-out.ref = visit.user
+out.ref = visit.user.identifier
 return out

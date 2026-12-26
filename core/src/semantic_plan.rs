@@ -15,10 +15,11 @@ pub(crate) mod membership;
 pub(crate) mod product;
 pub(crate) mod source;
 pub(crate) mod subject;
+pub(crate) mod signature;
 mod types;
 pub(crate) mod values;
 use serde::{Deserialize, Serialize};
-pub(crate) use types::{Type, TypeId};
+pub(crate) use types::{Subset, Type, TypeId};
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub(crate) enum Lookup {
     Asof { next: bool },

@@ -443,7 +443,7 @@ fn first_open_with_the_real_owner_and_sqlite_executors() -> Result<()> {
         producer::schema(&raw);
         raw.execute_batch("INSERT INTO USERS_V1 VALUES(1,91,1,'Ada')")
             .map_err(error)?;
-        producer::manifest(&raw, "USERS", 1, false, &[0, 1]);
+        producer::manifest(&raw, "USERS", 1, false);
         let build = attest(&export, "main1", &i.config)?;
         fs::write(
             &i.config.repository,

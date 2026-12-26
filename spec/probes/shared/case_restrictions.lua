@@ -8,22 +8,22 @@ tq.namespace("case_restriction_probes").build = function(readers)
   local function tagged(label, payload)
     return tq.tuple{tag = label, value = payload}
   end
-  local alternatives = {default = tagged("other", source.id)}
+  local alternatives = {default = tagged("other", source.id.key[1])}
   for index = 1, 12 do
-    alternatives[index] = {source.id:is(index), tagged("item" .. index, source.id + index)}
+    alternatives[index] = {source.id.key[1]:is(index), tagged("item" .. index, source.id.key[1] + index)}
   end
   local selected = Source:case(alternatives)
-  local sum = source.id:literal(0, tq.Integer)
+  local sum = source.id.key[1]:literal(0, tq.Integer)
   -- The predicates and their tuple types stay fixed as readers grow.
   for reader = 1, readers do
-    local branches = {default = source.id + reader}
+    local branches = {default = source.id.key[1] + reader}
     for tag = 1, 6 do
       branches[tag] = {selected.tag:is("item" .. tag), selected.value + reader * 2}
     end
     sum = sum + Source:case(branches)
   end
   local out = Source:with_namespace(tq.file_namespace("output"))
-  out.id = source.id
+  out.identifier = source.id.key[1]
   out.value = sum
   return out
 end

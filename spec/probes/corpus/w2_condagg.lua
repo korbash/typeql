@@ -10,12 +10,12 @@ local T, t = W2.T, W2.t
 local O = tq.file_namespace("output")
 
 local out = tq.Unit:with_namespace(O)
-local l = deal.amt:lag{order_by = deal.id}
+local l = deal.amt:lag{order_by = deal.id.key[1]}
 out.s = Deal:case{{l:gt(20), deal.amt}}:sum()
 out.c = Deal:case{{l:gt(20), deal.amt}}:count()
 out.a = l:coalesce(0):avg()
 out.v = l:avg()
-out.u = deal.tag:lag{order_by = deal.id}:uniq()
+out.u = deal.tag:lag{order_by = deal.id.key[1]}:uniq()
 out.mn = l:min()
 out.mx = l:max()
 return out

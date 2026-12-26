@@ -35,7 +35,7 @@ local J1, J2, J3, D0 = day("2026-01-01"), day("2026-01-02"), day("2026-01-03"), 
 n[1] = q2:coalesce(q2, D0)
 n[2] = p.b:not_()
 n[3] = n[2]:coalesce(p.c)
-n[4] = p.x:lag{order_by = p.id}
+n[4] = p.x:lag{order_by = p.id.key[1]}
 n[5] = (n[4] + 2)
 n[6] = n[2]:and_(p.c)
 n[7] = (n[5] * 2)
@@ -51,17 +51,17 @@ n[16] = p.y:gt(3)
 n[17] = n[16]:choose(n[12], n[1])
 n[18] = n[8]:or_(n[13])
 n[19] = P:case{{n[9], n[16]}, {n[2], n[2]}}
-n[20] = n[7]:lag{partition_by = p.g, order_by = p.id}
+n[20] = n[7]:lag{partition_by = p.g, order_by = p.id.key[1]}
 n[21] = n[19]:eq(n[19])
 n[22] = n[12]:eq(J2)
 n[23] = P:case{{n[22], n[11]}}:max{by = p.g}:at(p.g)
 n[24] = p.y:gt(3)
 n[25] = P:case{{n[24], p.x}, default = p.y}
 n[26] = P:case{{n[21], n[15]}}:max{by = p.g}:at(p.g)
-n[27] = n[25]:lag{order_by = p.id}
+n[27] = n[25]:lag{order_by = p.id.key[1]}
 n[28] = n[22]:choose(n[15], n[26])
 n[29] = n[24]:choose(n[4], n[27])
-n[30] = n[29]:lag{partition_by = p.g, order_by = p.id}
+n[30] = n[29]:lag{partition_by = p.g, order_by = p.id.key[1]}
 n[31] = n[15]:coalesce(n[1], D0)
 n[32] = P:case{{n[24], n[15]}}:max{by = p.g}:at(p.g)
 n[33] = n[16]:not_()

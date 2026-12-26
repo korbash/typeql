@@ -1,4 +1,4 @@
-tq.use("k17", {only = {"id"}})
+tq.use("k17", {only = {"identifier"}})
 
 local f = tq.use("probe_k17").build({
   {tag = "i", ty = tq.Integer, cols = {ID = function(x) return x end}, rows = {{ID = 1, VALUE = 3}}},

@@ -3,15 +3,15 @@ local s = tq.namespace("clock")
 tq.use(s)
 tq.set_default_namespace(s)
 local O = tq.file_namespace("output")
-s.E = tq.dimension()
+s.E = tq.dimension{key = tq.Integer}
 local E = s.E
-E:declare("id", tq.Integer, {inverse = true})
+
 E:declare("moment", tq.Time)
 E:declare("status", tq.String | nil)
 E:declare("text", tq.String)
 E:declare("amt", tq.Integer)
 local ev = E:materialized_as{database = "fixture", table = "ev"}
-ev.ID = ev.id
+ev.ID = ev.id.key[1]
 ev.MOMENT = ev.moment
 ev.STATUS = ev.status
 ev.TEXT = ev.text
@@ -20,12 +20,12 @@ s.EV = ev
 E:declare("note", tq.String | nil)
 local paid = E:filter(E.note:is_not(nil))
 local nt = paid:materialized_as{database = "fixture", table = "notes"}
-nt.ID = nt.id
+nt.ID = nt.id.key[1]
 nt.NOTE = nt.note
 s.NOTES = nt
 E:require_storage{from = {s.EV, s.NOTES}}
 s.V = E:filter(E.note:coalesce("d"):eq("d"))
 local out = s.V:with_namespace(O)
-out.id = E.id
+out.identifier = E.id.key[1]
 out.n = E.note
 return out

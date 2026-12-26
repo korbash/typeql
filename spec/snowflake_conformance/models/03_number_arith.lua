@@ -11,7 +11,7 @@ local A, a = base("A", tq.Integer, {x = tq.Number, k = tq.Integer}, {
   {ID = 4, X = 1e20, K = 9007199254740993},
 })
 local out = A:with_namespace(O)
-out.id = a.id
+out.identifier = a.id.key[1]
 out.div = a.k / 2
 out.inv = 1 / a.k
 out.kx = a.k * a.x

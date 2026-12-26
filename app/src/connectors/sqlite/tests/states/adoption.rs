@@ -59,9 +59,9 @@ fn transfer_keeps_the_wal_history_and_refuses_a_second_pin() -> Result<()> {
     old.execute_batch("CREATE TABLE _tq_server_generation(foreign_id TEXT)")?;
     assert!(transfer(&f.0).is_err());
     old.execute_batch("DROP TABLE _tq_server_generation")?;
-    f.source()?.execute_batch("UPDATE LIVE SET V=41")?;
+    f.source()?.execute_batch("UPDATE BATCHES SET rows=2")?;
     assert!(transfer(&f.0).is_err());
-    f.source()?.execute_batch("UPDATE LIVE SET V=42")?;
+    f.source()?.execute_batch("UPDATE BATCHES SET rows=1")?;
     let journal = Journal::open(&config)?;
     assert_eq!(server::status(&config)?["adoption_pending"], true);
     assert!(server::start(&config).is_err());

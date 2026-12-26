@@ -3,19 +3,19 @@
     "status": "ok",
     "rows": [
       {
-        "id": 1,
+        "identifier": 1,
         "a": "2026-02-03",
         "b": "2026-01-01",
         "c": "2026-02-01"
       },
       {
-        "id": 2,
+        "identifier": 2,
         "a": null,
         "b": null,
         "c": null
       },
       {
-        "id": 3,
+        "identifier": 3,
         "a": null,
         "b": null,
         "c": null
@@ -38,7 +38,7 @@
         "type": "Day"
       },
       {
-        "name": "id",
+        "name": "identifier",
         "nullable": false,
         "type": "Integer"
       }
@@ -46,7 +46,7 @@
     "oracle": "manual",
     "metrics": {
       "reads": {
-        "inline:b7ad48f8dda7": 1
+        "inline:4c5e7ac24031": 1
       },
       "joins": 0,
       "grouping_sets": 0,
@@ -58,17 +58,17 @@
     "status": "ok",
     "rows": [
       {
-        "id": 1,
+        "identifier": 1,
         "a": 3,
         "b": 4
       },
       {
-        "id": 2,
+        "identifier": 2,
         "a": null,
         "b": null
       },
       {
-        "id": 3,
+        "identifier": 3,
         "a": null,
         "b": null
       }
@@ -85,7 +85,7 @@
         "type": "Number"
       },
       {
-        "name": "id",
+        "name": "identifier",
         "nullable": false,
         "type": "Integer"
       }
@@ -93,7 +93,7 @@
     "oracle": "manual",
     "metrics": {
       "reads": {
-        "inline:ac63291e0820": 1
+        "inline:aa4d7b71838a": 1
       },
       "joins": 0,
       "grouping_sets": 0,
@@ -105,7 +105,7 @@
     "status": "ok",
     "columns": [
       {
-        "name": "id",
+        "name": "identifier",
         "type": "Integer",
         "nullable": false
       },
@@ -153,7 +153,7 @@
     "metrics": {
       "reads": {
         "inline:975bc0449e3f": 1,
-        "inline:fd525dd6c94b": 1
+        "inline:40ed1ddb35d3": 1
       },
       "joins": 1,
       "grouping_sets": 0,

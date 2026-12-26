@@ -3,9 +3,9 @@ local dwh = tq.namespace("dwh")
 tq.use(s)
 tq.set_default_namespace(s)
 local O = tq.file_namespace("output")
-s.T = tq.dimension()
+s.T = tq.dimension{key = tq.Integer}
 local t = s.T:with_namespace(s)
-t:declare("id", tq.Integer, {inverse = true})
+
 t:declare("kind", tq.String)
 t:declare("x", tq.Integer | nil)
 t:declare("code", tq.String | nil)
@@ -13,7 +13,7 @@ t:declare("g", tq.Integer)
 t:declare("nid", tq.Integer | nil)
 t:declare("z", tq.Integer)
 local mt = s.T:materialized_as{database = "fixture", table = "RP_T", key = {"ID"}}
-mt.ID = t.id
+mt.ID = t.id.key[1]
 mt.KIND = t.kind
 mt.X = t.x
 mt.CODE = t.code
@@ -24,14 +24,14 @@ dwh.RP_T = mt
 t:require_storage{from = {dwh.RP_T}}
 -- a second root over the same table, with an optional storage filter
 local function root(name, filter)
-  s[name] = tq.dimension()
+  s[name] = tq.dimension{key = tq.Integer}
   local k = s[name]:with_namespace(s)
-  k:declare("kid", tq.Integer, {inverse = true})
+  k.kid = k.id.key[1]
   k:declare("kx", tq.Integer | nil)
   k:declare("kkind", tq.String)
   k:declare("kcode", tq.String | nil)
   local m = s[name]:materialized_as{database = "fixture", table = "RP_T", key = {"ID"}}
-  m.ID = k.kid
+  m.ID = k.id.key[1]
   m.X = k.kx
   m.KIND = k.kkind
   m.CODE = k.kcode
@@ -45,7 +45,7 @@ local function root(name, filter)
 end
 O.Rows = s.T:filter(t.x:gt(15))
 local out = O.Rows:with_namespace(O)
-out.id = t.id
+out.identifier = t.id.key[1]
 out.p = t.x:is_not()
 out.q = t.x:gt(15)
 out.r = t.x:is()

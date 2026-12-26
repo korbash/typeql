@@ -9,9 +9,9 @@ local W2 = tq.use("probe_w2").build(s, dwh)
 local T, t = W2.T, W2.t
 local O = tq.file_namespace("output")
 
-local r = svc.id:inverse(deal.aid:to_string())
+local r = svc.id.key[1]:inverse(deal.aid:to_string())
 local out = Deal:with_namespace(O)
-out.id = deal.id
+out.identifier = deal.id.key[1]
 out.n = r:with_namespace(s).name
 out.l = r:with_namespace(s).lvl + 1
 return out

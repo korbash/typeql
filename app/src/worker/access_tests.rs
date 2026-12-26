@@ -70,8 +70,8 @@ fn check(
 const MODEL: &str = r#"local s=tq.namespace('shop')
 local a=tq.namespace('alpha')
 local b=tq.namespace('beta')
-s.User=tq.dimension()
-s.Deal=tq.dimension()
+s.User=tq.dimension{key=tq.Integer}
+s.Deal=tq.dimension{key=tq.Integer}
 local User=s.User
 local Deal=s.Deal
 Deal:with_namespace(a):declare('buyer',User)
@@ -83,7 +83,7 @@ tq.use(b)
 
 const LOCAL_IMAGE: &str = r#"local shop=tq.namespace('shop')
 tq.use(shop)
-shop.Deal=tq.dimension()
+shop.Deal=tq.dimension{key=tq.Integer}
 local Deal=shop.Deal
 Deal:with_namespace(shop):declare('amount',tq.Integer)
 local Days=Deal.amount:image{'a'}
@@ -258,7 +258,7 @@ tq.use(n)
 tq.set_default_namespace(n)
 local S = tq.history{id=tq.Integer, revision=tq.Integer}
 n.Events = tq.one_of{S(1), S("deleted")}
-n.Selected = n.Events:filter(n.Events.id:gt(1))
+n.Selected = n.Events:filter(n.Events.key.id.key[1]:gt(1))
 n.Live = n.Events:current()
 local all = n.Events:with_namespace(n) -- full
 local selected = n.Selected:with_namespace(n) -- filtered
@@ -526,7 +526,7 @@ fn split_declaration_tokens_keep_definition_and_source_on_the_same_publication()
     let fixture = Fixture::new();
     let file = fixture.root.join(FILE);
     let source = MODEL
-        .replace("dimension()\ns.Deal", "dimension(); s.Deal")
+        .replace("tq.Integer}\ns.Deal", "tq.Integer}; s.Deal")
         .replace("tq.Integer)\nUser", "tq.Integer); User")
         + r#"tq.set_default_namespace(s)
 tq.use(s)
@@ -550,7 +550,7 @@ local second=Deal.b
     let addresses = [
         (address_in(&host, "beta", "email"), beta),
         (address_in(&host, "shop", "b"), "Deal.b=2"),
-        (address_in(&host, "shop", "Deal"), "s.Deal=tq.dimension()"),
+        (address_in(&host, "shop", "Deal"), "s.Deal=tq.dimension{key=tq.Integer}"),
     ];
     for (address, _) in &addresses {
         let opened = open(&fixture, &mut worker, address, Some("source"));
@@ -774,9 +774,9 @@ local two=pick(User:with_namespace(b))
 
 const ACTORS: &str = r#"local s=tq.namespace('actors')
 tq.set_default_namespace(s)
-s.User=tq.dimension()
-s.Bot=tq.dimension()
-s.Deal=tq.dimension()
+s.User=tq.dimension{key=tq.Integer}
+s.Bot=tq.dimension{key=tq.Integer}
+s.Deal=tq.dimension{key=tq.Integer}
 local User, Bot, Deal=s.User, s.Bot, s.Deal
 User:declare('name',tq.String)
 Bot:declare('name',tq.Integer)
@@ -1162,7 +1162,7 @@ local text=Deal:case{{forwarded:is(s.User),forwarded.name},default='bot'}
         file_uri(&fixture.root.join(PROVIDER)),
         "{object}"
     );
-    let line = ACTORS[..ACTORS.find("s.User=tq.dimension()").unwrap()]
+    let line = ACTORS[..ACTORS.find("s.User=tq.dimension{key=tq.Integer}").unwrap()]
         .matches('\n')
         .count();
     assert_eq!(object["range"]["start"]["line"], line, "{object}");
@@ -1172,8 +1172,8 @@ local text=Deal:case{{forwarded:is(s.User),forwarded.name},default='bot'}
 fn built_access_rejects_mixed_member_and_non_member_executions() {
     let source = r#"local s=tq.namespace('mixed')
 tq.use(s)
-s.Item=tq.dimension()
-s.code=tq.dimension()
+s.Item=tq.dimension{key=tq.Integer}
+s.code=tq.dimension{key=tq.Integer}
 s.Item:with_namespace(s):declare('code',tq.Integer)
 local function pick(u) return u.code end
 local metric=pick(s.Item)
@@ -1216,8 +1216,8 @@ local metric=pick(s.Item)
 fn built_access_keeps_mixed_evidence_on_exported_call_memo_hits() {
     let provider = r#"local s=tq.namespace('mixed')
 tq.use(s)
-s.Item=tq.dimension()
-s.code=tq.dimension()
+s.Item=tq.dimension{key=tq.Integer}
+s.code=tq.dimension{key=tq.Integer}
 s.Item:with_namespace(s):declare('code',tq.Integer)
 s.probe=function(kind)
   local ns=tq.namespace('mixed')
@@ -1275,7 +1275,7 @@ fn built_access_preserves_the_alias_of_a_shared_cell_after_reselection() {
     let source = r#"local s=tq.namespace('shop')
 local a=tq.namespace('alpha')
 local b=tq.namespace('beta')
-s.User=tq.dimension()
+s.User=tq.dimension{key=tq.Integer}
 s.User:with_namespace(s):declare('raw',tq.Integer)
 local computed=s.User:with_namespace(s).raw
 s.User:with_namespace(b).amount=computed

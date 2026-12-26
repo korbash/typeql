@@ -54,7 +54,7 @@ n[19] = n[18]:or_(n[10])
 n[20] = n[4]:or_(n[19])
 n[21] = n[20]:choose(n[8], q2)
 n[22] = P:case{{n[17], n[6]}, {p.c, n[21]}}
-n[23] = p.y:lag{partition_by = p.g, order_by = p.id}
+n[23] = p.y:lag{partition_by = p.g, order_by = p.id.key[1]}
 n[24] = n[21]:to_month()
 n[25] = P:case{{n[14], n[23]}, default = n[12]}
 n[26] = (n[25] - n[23])

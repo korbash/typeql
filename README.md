@@ -8,7 +8,8 @@ Develop and test on `development`. Release batches go through a
 
 [Documentation index](docs/README.md) · [Быстрый запуск в Zed](STARTUP.md)
 
-[Language semantics](docs/semantics.md) defines the public contract.
+[Language semantics](docs/semantics.md) and [fact identity](docs/typeql_identity.md)
+define the public contract.
 [Architecture](docs/architecture.md) describes the target engine.
 [SQL generation](docs/sql-generation.md) refines its planning and printing rules.
 See the [Lua/Rust boundary](docs/lua-rust-boundary.md) for the path from a saved
@@ -30,7 +31,7 @@ In a server-managed project, **all changes to shared `main` go through a
 pull request and the TypeQL bot**. Direct pushes and manual merges stop
 the GitHub-connected server. See [GitHub App setup and recovery](docs/typeql-server-github.md).
 
-[Direct publication by the supplier](docs/materialization-refresh-producer.md#прямая-публикация-в-прежнем-автономном-режиме)
+[Direct publication by the supplier](docs/materialization-refresh-producer.md#прямая-публикация-в-автономном-режиме)
 is limited to the standalone SDK, migration and local tests. The Snowflake
 profile is for tests only until [acceptance S6](docs/typeql-server-plan.md#s6-установка-и-сквозная-приёмка).
 
@@ -51,7 +52,9 @@ separate acceptance tests. Translated SQL on SQLite only checks the emulation.
 ### Primary facts and their history
 
 Declare the payload once on each live variant of the
-[primary history](docs/fact-contracts.md). Each batch part names its variant.
+[primary history](docs/fact-contracts.md). A family has one
+[input table](docs/history-input.md): key columns, `revision`, the variant
+label `version` (`-1` for a deletion) and the JSON document `params`.
 Use the same object name in three namespaces by convention. The compiler
 uses the expressions and their types. The namespace names are freely chosen.
 
@@ -63,17 +66,16 @@ uses the expressions and their types. The namespace names are freely chosen.
 
 Choose the greatest revision per key across **all** variants before excluding
 `Deleted`. A numeric revision needs no row timestamp. Ordinary derived dimensions
-need no history. Each state retains the first batch that supplied its key
-and revision. A different payload at the same revision blocks ingestion even
-if the latest state would be unchanged.
+need no history. Each state retains the batch that supplied its key and
+revision. A repeated key and revision blocks the delivery even if the
+payload is identical.
 
 See the [Lua declarations](docs/fact-contracts.md#как-объявить-свойства),
 [input format](docs/materialization-refresh.md#2-приём-данных),
 [worked SQL example](docs/materialization-refresh-example.md) and
 [implementation plan](docs/materialization-refresh-plan.md).
-Set [`changes.on_schema_change`](docs/fact-contracts.md#политика-смены-входной-схемы)
-to `"stop"` to review format changes for each variant. Both `"stop"` and
-the default `"compatible"` require proof of compatibility. Use
+The input table keeps one shape. A new live label needs a declared
+variant and a release, see [deliveries](docs/history-input.md#6-поставка). Use
 `typeql refresh` with `--plan`, `--run` and `--scope` to preview a decision
 without publishing data.
 
@@ -110,22 +112,45 @@ using several published tables, such as current and archived events.
 
 ### Set unions and fact identity
 
-`tq.one_of` accepts dimensions and returns their set union. Each fact occurs
-once, including repeated inputs, overlapping filters and nested unions.
-Filtering and changing displayed metric names/columns preserve fact identity,
-even when the visible ID is omitted. Equal displayed values of
-different facts remain separate. Independent nominal dimensions retain their
-distinct identities when their raw IDs happen to match.
+Use `A | B` for any set union, including filters and images. For example,
+`Order.buyer:image() | Order.seller:image()` counts each person once,
+even if they were both a buyer and a seller. Use `tq.one_of{A, B}` only when the branches
+are pairwise disjoint. A shared fact violates that contract. Neither operation
+adds a branch number to a fact.
 
-A physical implementation must recover the logical identity from its
-bindings, for example through a total injective property. The compiler
-cannot invent an identity from row order or all visible values. Products
-use component identities. Images use typed keys. Cubes preserve grouping
-levels. See [storage and recovery](docs/semantics.md#54-ключ-строки-и-восстановление).
+Every fact exposes [system identity](docs/typeql_identity.md) through
+`x.id`. Its concrete type `x.id.type` distinguishes independent roots even
+when their local keys `x.id.key` coincide. A filter, a new label or an alias
+preserves both parts. Check for a missing reference with `Order.buyer:is()`.
+Even a missing buyer has a defined `Order.buyer.id`, the ID of `null`.
+Reserve `id` for this operation. Use other names for domain properties,
+tuple roles and image projections.
 
-Repeated occurrences must agree on requested metrics. Conflicting values for
-one fact raise a query error; no arbitrary first row is selected. This includes
-an absent metric on an overlapping branch conflicting with a present value.
+In a history, `history.User.id` identifies one state, including its
+revision. A live user has the same ID in `identity.User` and `shop.User`
+across revisions. Tuple IDs preserve roles and nesting. Cubes also preserve
+the grouping level, including when a retained axis is `null` or `tq.unit`.
+Every [storage binding](docs/semantics.md#54-ключ-строки-и-восстановление)
+used for recovery must preserve this identity. Row order and display
+values cannot establish it.
+
+Every independent root declares its local key at construction. The key must
+be present and unique for every fact in that root.
+
+```lua
+local stock = tq.namespace("stock")
+stock.Warehouse = tq.dimension{key = tq.String}
+stock.Item = tq.dimension{key = tq.product{warehouse = tq.String, sku = tq.Integer}}
+stock.Settings = tq.dimension{key = tq.Unit}
+```
+
+Read a warehouse code as `stock.Warehouse.id.key[1]`. Read an item code as
+`stock.Item.id.key.sku`. The empty key of `stock.Settings` permits at most
+one fact. A subset `tq.dimension(stock.Item)` inherits its key. Other
+`inverse = true` properties can identify the same item. A table's `key`
+option identifies physical rows.
+See the [migration guide](docs/dimensions-and-images.md#как-перенести-старые-объявления)
+for existing properties named `id` and for references to versioned inputs.
 
 ### Declarations, namespaces and display
 
@@ -136,7 +161,7 @@ has no external ingestion contract.
 local finance = tq.namespace("finance")
 tq.set_default_namespace(finance)
 tq.use(finance)
-finance.User = tq.dimension()
+finance.User = tq.dimension{key = tq.Integer}
 local User = finance.User
 
 User:declare("salary", tq.Number)
@@ -146,9 +171,19 @@ return User
 ```
 
 Name base declarations immediately. Computed expressions can remain
-anonymous. A metric key includes the exact declaration domain. The same
-name can apply to provably disjoint or nested domains. Incomparable
-overlapping domains are rejected.
+anonymous. Each declaration has an exact domain. In a namespace, one
+metric name denotes one function. Its definitions must have provably
+disjoint domains. For example, definitions of `label` on independent
+`User` and `Bot` roots can serve `User | Bot` together. A second definition
+on a nonempty subset of `User` conflicts with the first. Use a separate
+namespace for a different function with the same name.
+
+When a file sees several functions with one name, their visible domains
+decide. Provably disjoint domains act as one function on their union.
+Otherwise an unqualified read on a dimension that may fall into both
+domains is ambiguous. The import alone is not an error, and a read qualified
+with `with_namespace` is always allowed. Neither full coverage nor a
+narrower domain gives priority.
 
 `tq.use` returns the namespace for explicit access to objects such as
 `finance.User`. Its `only`, `hide`, `rename`, `prefix` and `suffix` options
@@ -164,6 +199,18 @@ the current fields without another declaration. Use
 a variant or on an ordinary base.
 
 Returning a dimension selects rows. Visible applicable metrics select columns.
+With no visible columns the result contains one `id` column. A nominal
+reference displays the full system ID, for example
+`{"type":{"@base":["finance","User"]},"key":[42]}`. A missing reference
+displays SQL NULL. Explicitly projecting its `id` gives
+`{"type":"Null","key":[]}`.
+
+Remove any `D._value` assignments when updating a project. Choose what to
+show in each report. For an order with a buyer in `finance.User`,
+`out.buyer = Order.buyer` shows the reference,
+`out.number = Order.buyer.id.key[1]` shows the integer, and
+`out.income = Order.buyer:with_namespace(finance).income` shows the
+computed income. See [output rules](docs/semantics.md#ссылки-и-системный-id).
 
 ### Storage and freshness
 
@@ -182,7 +229,7 @@ local storage = tq.namespace("example_storage")
 local items = Item:materialized_as{
     database = "example", table = "ITEMS", max_lag = tq.minutes(5),
 }
-items.ID = Item.id
+items.ID = Item.id.key[1]
 items.AMOUNT = Item.amount
 items.LABEL = Item.label
 storage.ITEMS = items
@@ -386,7 +433,8 @@ Commit `typeql.json` with the SDK dependency, for example:
 }
 ```
 
-Replace the illustrative revision with the full commit ID of the selected SDK.
+Replace the illustrative revision with the full commit ID of the selected SDK
+(40 lowercase hexadecimal digits for lock version 1).
 The initial dependency format uses exact versions and revisions, without version
 ranges or branch resolution. Generate and commit the lockfile:
 
@@ -488,6 +536,28 @@ Use `typeql test` in a project with a `spec/` suite. In this SDK run
 with the development binaries available. The [SQLite history walkthrough](docs/materialization-refresh-history.md)
 creates a separate project for `typeql refresh dwh.DEAL_HISTORY --plan`.
 
+To locate a slow saved rebuild, set `TYPEQL_STORAGE_TRACE=1` before the
+workspace owner starts in a test project. In `.typeql/workspace-owner.log`,
+`typeql-saved-wave` marks the start of each finalization stage and its
+elapsed time since finalization began. During cell substitution,
+`typeql-cell-wave` counts reselection and evaluation calls and reports the
+cumulative time in completed calls as `selection_ms` and `evaluation_ms`.
+The remaining elapsed time includes dependency traversal and name updates.
+Reports appear at the start, at the end and on the next call after five seconds. Several calls
+can concern the same cell. A long individual operation can delay the next
+report. Tracing leaves the rebuild deadline unchanged.
+
+### Namespace navigation
+
+In a saved file, hover over `tq.namespace`, `tq.use` or `tq.file_namespace` for
+the function's documentation. When the LSP can resolve the namespace, the
+hover links to the first publication in each contributing file. Files that
+only import or read the namespace are omitted.
+
+For `local shop = tq.use("shop")`, use **Go to Definition** on `"shop"` or
+the local `shop` to see those locations. On `use` the same command opens
+the SDK function. On `Item` in `shop.Item` it opens that object's declaration.
+
 ### Local Explorer
 
 Run `typeql --web` and open the printed URL, or follow **Открыть в TypeQL**
@@ -527,6 +597,14 @@ needs the database connection settings. To change them, run `typeql --web-stop`
 and reopen Explorer. The model owner and LSP stay available. Stopping the
 owner also closes its Explorer. Local discovery uses the private
 `.typeql/explorer.json` while the client is running.
+
+For a configured Snowflake client, **Данные → Обновить подключение** creates
+a fresh HTTP client and authorization cache with the current settings.
+Running queries keep their client. If local setup fails, Explorer keeps the
+previous client for new requests too. The action sends no SQL and leaves
+external secret lookup and database access checks until the next request.
+To load changed environment variables, use `typeql --web-stop` and reopen
+Explorer with the new environment.
 
 Inspection addresses a saved file's returned dimension or a namespace-qualified
 name. Use a returned filtered dimension to inspect a subset. The legacy
@@ -639,7 +717,11 @@ revision. The manifest authenticates `sdk.json`, Lua and Explorer assets.
 Pruning keeps `main`, the five most recently promoted revisions (`--keep N`)
 and every revision pinned by a registered `typeql.lock`. Stale, unpinned
 staging entries expire after a day. Missing, unreadable or malformed registered
-locks stop cleanup before it removes any revision. Restore the lock, or remove
+locks stop cleanup before it removes any revision. Installation, promotion
+and pruning reject duplicate JSON keys, including escaped or nested names.
+For a version 1 lock they also verify the manifest digest. A legacy pin with
+only a revision still protects a local package. Server releases require the
+complete version 1 lock. Restore a broken lock, or remove
 only its exact line from `consumers` if the project was retired. Serialize manual
 edits with the same exclusive `flock` on the store directory. `typeql-dev sdk list`, `verify REVISION` and `prune`
 inspect and maintain the store.

@@ -18,6 +18,6 @@ local w8 = g.k:ne(8):choose(tq.tuple{x = w7, i = 8}, tq.tuple{x = tq.unit, i = -
 local w9 = g.k:ne(9):choose(tq.tuple{x = w8, i = 9}, tq.tuple{x = tq.unit, i = -9})
 local w10 = g.k:ne(10):choose(tq.tuple{x = w9, i = 10}, tq.tuple{x = tq.unit, i = -10})
 local out = G:with_namespace(O)
-out.id = g.id
+out.identifier = g.id.key[1]
 out.c = G:case{{g.ok, w10}}
 return out

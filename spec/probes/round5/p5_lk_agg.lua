@@ -10,7 +10,7 @@ local T, t = W2.T, W2.t
 local O = tq.file_namespace("output")
 
 local I = deal.tag:image{"tag"}
-I.sc = user.id:inverse(deal.aid):with_namespace(s).score:sum{by = deal.tag}
-I.pw = bot.id:inverse(deal.aid):with_namespace(s).power:max{by = deal.tag}
-I.nu = user.id:inverse(deal.aid):count{by = deal.tag}
+I.sc = user.id.key[1]:inverse(deal.aid):with_namespace(s).score:sum{by = deal.tag}
+I.pw = bot.id.key[1]:inverse(deal.aid):with_namespace(s).power:max{by = deal.tag}
+I.nu = user.id.key[1]:inverse(deal.aid):count{by = deal.tag}
 return I

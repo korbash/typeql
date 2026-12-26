@@ -6,4 +6,4 @@ tq.set_default_namespace(s)
 local W = tq.use("probe_world").build(s, dwh)
 local User, user, Bot, bot, Svc, svc, Deal, deal, ref = W.User, W.user, W.Bot, W.bot, W.Svc, W.svc, W.Deal, W.deal, W.ref
 local O = tq.file_namespace("output")
-return tq.tuple(deal.id, deal.tag)
+return tq.tuple(deal.id.key[1], deal.tag)

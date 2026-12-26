@@ -1,9 +1,6 @@
 //! A declaration keeps its full domain. Only the return type of a read
 //! depends on whether the current fact satisfies the field's condition.
-use super::*;
-use crate::semantic_plan::values::metric_behind;
-
-pub(in crate::semantic_plan::evaluation) type Known = (Option<Type>, Option<Interval>);
+use super::{super::premises::Known, *};
 
 /// A nominal child can read its parent's property directly. Such an
 /// application keeps the fact, even though its population is not just
@@ -22,12 +19,6 @@ pub(in crate::semantic_plan::evaluation) fn property_at_read(
         }
     }
     Ok(field)
-}
-
-impl FilterAssumptions {
-    pub(in crate::semantic_plan::evaluation) fn known(&self, subject: &Term) -> Result<Known> {
-        Ok((self.bound_of(subject)?, self.range(subject)))
-    }
 }
 
 impl Evaluator {
@@ -123,8 +114,9 @@ impl Evaluator {
         let null = self.builtins.require("Null")?.clone();
         let integer = self.builtins.require("Integer")?.clone();
         let mut selected = Decision::Proved;
-        let residual = self.for_each_test(predicate, true, fetch, |test| {
-            if selected != Decision::Disproved {
+        // The operand of a true `not_` is decided through the `not_` itself.
+        let residual = self.for_each_test(predicate, Outcome::True, fetch, |test, outcome| {
+            if outcome == Outcome::True && selected != Decision::Disproved {
                 selected = selected.and(test.selected_under(&known, &null, &integer)?);
             }
             Ok(())
@@ -199,6 +191,16 @@ impl PredicateEvidence {
                 }
             }
         }
+        // The test itself: known TRUE (for example from an accepted filter
+        // or a catalog row) or impossible (for example a comparison with
+        // Null) decides it, whatever its operands allow.
+        let own = &self.own;
+        let known = facts(&own.term)?.0;
+        let known = own.entire.restrict(known.as_ref().unwrap_or(&own.entire))?;
+        let decided = Decision::selected(Some(&known), &own.bound(Outcome::True)?.bound)?;
+        if decided != Decision::Unknown {
+            return Ok(decided);
+        }
         let (Some(test), Some(subject)) = (&self.value, &self.subject_term) else {
             // A one-sided bound on a dynamic population cannot establish
             // that a membership test will succeed.
@@ -216,7 +218,7 @@ impl PredicateEvidence {
         let known = known.without_null(null)?;
         Ok(if range.excludes(&known.restrict(&test.bound)?)? {
             Decision::Disproved
-        } else if range.excludes(&known.restrict(&test.bound.negate())?)? {
+        } else if range.excludes(&known.restrict(&self.rejected(&test.bound)?)?)? {
             Decision::Proved
         } else {
             Decision::Unknown
@@ -243,10 +245,8 @@ impl Interval {
         if self.is_empty() {
             return Ok(true);
         }
-        if let (Some(lower), Some(upper)) = (&self.lower, &self.upper) {
-            if lower.inclusive && upper.inclusive && lower.literal == upper.literal {
-                return dtype.disjoint(&lower.literal);
-            }
+        if let Some(point) = self.point() {
+            return dtype.disjoint(point);
         }
         if let Some(literals) = dtype.finite_literals() {
             for (primitive, value) in literals {

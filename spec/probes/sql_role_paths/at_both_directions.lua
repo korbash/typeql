@@ -20,15 +20,15 @@ local Sale, d = base("Sale", tq.Integer, {k = tq.Integer | nil, t = tq.Integer |
   {ID = 7, T = 1, U = 2, TS = "x", AMT = 64},
   {ID = 8, K = 5, T = 1, U = 1, AMT = 128}})
 local o = Sale:with_namespace(O)
-o.id = d.id
+o.identifier = d.id.key[1]
 local function ab(swap)
-  if swap then return Sale:case{{d.k:eq(2), a.id:inverse(d.t)}, {d.k:eq(1), b.id:inverse(d.t)}, {d.k:eq(3), c.id:inverse(d.t)}, {d.k:eq(5), ax.id:inverse(d.t)}} end
-  return Sale:case{{d.k:eq(1), a.id:inverse(d.t)}, {d.k:eq(2), b.id:inverse(d.t)}, {d.k:eq(3), c.id:inverse(d.t)}, {d.k:eq(5), ax.id:inverse(d.t)}}
+  if swap then return Sale:case{{d.k:eq(2), a.id.key[1]:inverse(d.t)}, {d.k:eq(1), b.id.key[1]:inverse(d.t)}, {d.k:eq(3), c.id.key[1]:inverse(d.t)}, {d.k:eq(5), ax.id.key[1]:inverse(d.t)}} end
+  return Sale:case{{d.k:eq(1), a.id.key[1]:inverse(d.t)}, {d.k:eq(2), b.id.key[1]:inverse(d.t)}, {d.k:eq(3), c.id.key[1]:inverse(d.t)}, {d.k:eq(5), ax.id.key[1]:inverse(d.t)}}
 end
 local q = ab(false)
 local m = d.amt:sum{by = q}
-local ma = d.amt:sum{by = a.id:inverse(d.t)}
-o.at_a = m:at(a.id:inverse(d.t))
-o.at_b = m:at(b.id:inverse(d.t))
+local ma = d.amt:sum{by = a.id.key[1]:inverse(d.t)}
+o.at_a = m:at(a.id.key[1]:inverse(d.t))
+o.at_b = m:at(b.id.key[1]:inverse(d.t))
 o.ma_q = ma:at(q)
 return o

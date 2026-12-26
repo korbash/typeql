@@ -1,8 +1,8 @@
 
 local recover = tq.use('fixture_reverse_source').build
-tq.use('sql.decoded_union.schema', {only={'id'}})
-tq.use('sql.nominal_identity.schema', {only={'id'}})
-tq.use('sql.sample.schema', {only={'id'}})
+tq.use('sql.decoded_union.schema', {only={'identifier'}})
+tq.use('sql.nominal_identity.schema', {only={'identifier'}})
+tq.use('sql.sample.schema', {only={'identifier'}})
 
 
 

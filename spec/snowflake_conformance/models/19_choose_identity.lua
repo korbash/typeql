@@ -16,7 +16,7 @@ local Deal, deal = base("Deal", tq.Integer, {aid = tq.Integer | nil, variant = t
   {ID = 5, AID = 9007199254740993, VARIANT = "bot"},
   {ID = 6, VARIANT = "user"},
 })
-local ref = deal.variant:eq("user"):choose(user.id:inverse(deal.aid), bot.id:inverse(deal.aid))
+local ref = deal.variant:eq("user"):choose(user.id.key[1]:inverse(deal.aid), bot.id.key[1]:inverse(deal.aid))
 local img = ref:image{"actor"}
 O:with_fields_in(O).Actors = img
 local out = O.Actors:with_namespace(O)

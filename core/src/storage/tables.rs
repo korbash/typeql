@@ -12,10 +12,10 @@ macro_rules! tables {
         $normal!(crate::storage::cells::CELL_NAMES);
         $normal!(crate::storage::cells::FILE_SCOPES);
         $normal!(crate::storage::calls::CALLS);
-        $normal!(crate::storage::bindings::BINDINGS);
         $normal!(crate::storage::source::REGIONS);
         $multi!(crate::storage::source::REGION_FILES);
         $normal!(crate::storage::FILES);
         $normal!(crate::storage::modules::MODULES);
+        $normal!(crate::storage::cells::EXPRESSIONS);
     };
 }

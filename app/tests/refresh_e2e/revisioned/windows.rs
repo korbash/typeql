@@ -6,7 +6,7 @@ use std::collections::BTreeMap;
 const HISTORY_WINDOW: &str = r#"
 local w = H:materialized_as{
     database="dwh", table="PREDECESSORS", refresh={mode="incremental"}}
-w.id = H.id
+w.id = H.key.id.key[1]
 w.revision = H.revision
 w.PREV_REV = H.revision:lag{partition_by=H.key, order_by=H.revision}
 w.PREV_AMOUNT = H.amount:lag{partition_by=H.key, order_by=H.revision}
@@ -84,12 +84,12 @@ fn inserting_between_revisions_rewrites_the_successor_but_not_current() {
 }
 
 const CURRENT_WINDOW: &str = r#"
-local tracked = tq.one_of{Paid, Deal:filter(Deal.amount:gt(90))}
+local tracked = Paid | Deal:filter(Deal.amount:gt(90))
 local lines = tracked:materialized_as{
     database="dwh", table="TRACKED", refresh={mode="incremental"}}
-lines.ID = tracked.id
-lines.BUYER_ID = tracked.buyer.id
-lines.PREV_ID = tracked.id:lag{partition_by=tracked.buyer.id, order_by=tracked.id}
+lines.ID = tracked.id.key[1]
+lines.BUYER_ID = tracked.buyer.id.key[1]
+lines.PREV_ID = tracked.id.key[1]:lag{partition_by=tracked.buyer.id.key[1], order_by=tracked.id.key[1]}
 dwh.TRACKED = lines
 
 local grand = tq.Unit:materialized_as{

@@ -1,8 +1,8 @@
 -- A shared value is read as a grouping key and inside two aggregates.
 local ns = tq.file_namespace("model")
-ns.Sale = tq.dimension()
+ns.Sale = tq.dimension{key = tq.Integer}
 local s = ns.Sale:with_namespace(ns)
-s:declare("id", tq.Integer, {inverse = true})
+
 s:declare("region", tq.String)
 s:declare("price", tq.Integer)
 s:declare("qty", tq.Integer)
@@ -11,7 +11,7 @@ local t = tq.catalog{schema = ns.Sale, rows = {
   {ID = 2, REGION = "north ", PRICE = 5, QTY = 1},
   {ID = 3, REGION = "south", PRICE = 4, QTY = 2},
 }}
-t.ID = s.id
+t.ID = s.id.key[1]
 t.REGION = s.region
 t.PRICE = s.price
 t.QTY = s.qty

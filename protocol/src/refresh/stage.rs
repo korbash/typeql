@@ -8,8 +8,6 @@ pub enum Stage<'a> {
     /// Virtual projection of the maximum revision per ID, including
     /// tombstones. Evaluated against history after each append.
     Latest(&'a Address),
-    /// Legacy stage for archived pair proofs.
-    PairCandidates,
     /// States from all tables of one history delivery.
     Delivery(u64),
     Candidates(Option<&'a str>),
@@ -44,7 +42,6 @@ impl Stage<'_> {
     pub fn name(self) -> String {
         match self {
             Self::Latest(a) => format!("_tq_latest_{}", a.stage_suffix()),
-            Self::PairCandidates => "_tq_pair_candidates".into(),
             Self::Old => "_tq_old".into(),
             Self::Delivery(batch) => format!("_tq_delivery_{batch}"),
             Self::Candidates(None) => "_tq_candidates".into(),

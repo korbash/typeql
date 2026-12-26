@@ -35,7 +35,7 @@ local J1, J2, J3, D0 = day("2026-01-01"), day("2026-01-02"), day("2026-01-03"), 
 n[1] = q2:eq(J1)
 n[2] = p.e:or_(n[1])
 n[3] = q2:eq(J3)
-n[4] = p.x:lag{partition_by = p.g, order_by = p.id}
+n[4] = p.x:lag{partition_by = p.g, order_by = p.id.key[1]}
 n[5] = q:coalesce(q, D0)
 n[6] = p.y:sum{by = p.g}:at(p.g)
 n[7] = n[3]:choose(n[3], n[3])
@@ -53,7 +53,7 @@ n[18] = P:case{{n[9], n[4]}, default = p.y}
 n[19] = n[11]:choose(n[1], n[15])
 n[20] = P:case{{n[17], n[19]}, {n[17], n[1]}}
 n[21] = p.x:sum{by = p.g}:at(p.g)
-n[22] = n[4]:lag{partition_by = p.g, order_by = p.id}
+n[22] = n[4]:lag{partition_by = p.g, order_by = p.id.key[1]}
 n[23] = n[4]:coalesce(n[6], 0)
 n[24] = n[14]:to_month()
 n[25] = n[15]:not_()
@@ -68,7 +68,7 @@ n[33] = p.x:eq(n[18])
 n[34] = n[29]:choose(n[32], n[33])
 n[35] = n[34]:eq(n[29])
 n[36] = P:case{{n[1], n[16]}, {n[33], n[26]}}
-n[37] = n[23]:lag{partition_by = p.g, order_by = p.id}
+n[37] = n[23]:lag{partition_by = p.g, order_by = p.id.key[1]}
 n[38] = P:case{{n[29], n[23]}, default = n[37]}
 n[39] = n[35]:choose(n[32], n[9])
 n[40] = (p.y - 3)

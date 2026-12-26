@@ -19,6 +19,6 @@ local v5 = s.V5:with_namespace(s)
 s.V6 = s.V5:filter(v5.at:to_timezone(v5.zone):to_day():gt(tq.value(tq.Day, "2000-01-05")))
 local v6 = s.V6:with_namespace(s)
 local out = s.V6:with_namespace(O)
-out.id = v6.id
+out.identifier = v6.id.key[1]
 out.d = v6.at:to_timezone(v6.zone):to_day()
 return out

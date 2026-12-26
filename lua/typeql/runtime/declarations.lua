@@ -511,23 +511,31 @@ local function virtual_dimension(where,args)
   local D=require('typeql.dimensions.core')
   local ref=token();local value=D.sets.symbol('',where)
   remember(value,ref);D.symbol_dimension(value,{})
+  -- Capture the constructor argument now, including a key type which may
+  -- refer to a deferred product. An exported factory keeps the same inputs
+  -- when its nominal declaration is instantiated in another Lua execution.
+  local parent=args.n==1 and D.is(args[1]) and args[1] or nil
+  local options=args.n==1 and not parent and argument(args[1]) or nil
+  if options and options.kind=='table' and not getmetatable(args[1]) then
+    local saved={}
+    for key,entry in next,args[1] do saved[key]=entry end
+    args[1]=saved
+  end
   local declaration={ref=ref,location=location(where),prototype={where=where,args=args}}
   declaration.bind=function(namespace,name,export_location)
     D.sets.state(value).name=name
-    local parent=args[1]
     append{kind='dimension',ref=ref,namespace=namespace,name=name,arguments=args.n,
-      parent=args.n==1 and D.is(parent) and record_reference(parent,'type') or nil,
+      parent=parent and record_reference(parent,'type') or nil,options=options,
       parent_location=dimension_location(parent),location=location(export_location),anchor=export_location.anchor}
   end
   -- A local subset can refer to an earlier unpublished root (§4.1).
-  -- Send the zero-argument form too, without assigning a nominal key.
+  -- Validate the local key without assigning a nominal identity.
   declaration.unpublished=function()
     if declaration.referenced then
       return prepared{kind='sdk',name='unpublished_dimension',ref=ref,location=declaration.location}
     end
-    local parent=args[1]
     return prepared{kind='sdk',name='local_dimension',ref=ref,arguments=args.n,
-      parent=args.n==1 and D.is(parent) and record_reference(parent,'type') or nil,location=location(where)}
+      parent=parent and record_reference(parent,'type') or nil,options=options,location=location(where)}
   end
   unbound[value]=declaration
   nominal_channel().hold(declaration)
@@ -947,6 +955,22 @@ function M.witness(value)
   if form=='null' then return nil end
   return node('sdk',{name='witness',value=syntax})
 end
+function M.family(...)
+  local options=...
+  local record={name='family',options=argument(options),argument_count=select('#',...)}
+  local states=node('sdk',record,'Family states')
+  -- The two handles belong to one declaration. The engine resolves both
+  -- addresses, including their :type projections, from this single record.
+  local D=require('typeql.dimensions.core')
+  local objects=D.sets.symbol('Family objects',record.location)
+  D.symbol_dimension(objects,{})
+  local ref=record.ref..':objects'
+  remember(objects,ref)
+  chain_depths[ref]=chain_depths[record.ref]
+  -- A plain descriptor preserves both symbols when a saved callable copies
+  -- its captured tables or restores its memoized result.
+  return {states=states,objects=objects}
+end
 function M.history(...)
   local options=...
   local record={kind='sdk',name='history_family',ref=token(),location=location(),
@@ -983,6 +1007,10 @@ function M.union(values)
 end
 function M.current(value,site,count)
   return node('sdk',{name='current',receiver=record_reference(value),
+    argument_count=count,location=site.location},'Result')
+end
+function M.known(value,site,count)
+  return node('sdk',{name='known',receiver=record_reference(value),
     argument_count=count,location=site.location},'Result')
 end
 local function defer(receiver,record,invoke)

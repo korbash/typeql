@@ -36,7 +36,7 @@ n[1] = q2:eq(J1)
 n[2] = (p.x + p.y)
 n[3] = p.b:choose(p.b, p.c)
 n[4] = q:to_month()
-n[5] = n[2]:lag{partition_by = p.g, order_by = p.id}
+n[5] = n[2]:lag{partition_by = p.g, order_by = p.id.key[1]}
 n[6] = n[2]:sum{by = p.g}:at(p.g)
 n[7] = P:case{{n[3], n[3]}, {n[3], p.e}}
 n[8] = p.e:eq(n[7])

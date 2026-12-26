@@ -376,14 +376,21 @@ impl Spec {
         for head in &old.snapshot.heads {
             let previous = &head.definition;
             if let Some(input) = &previous.input {
-                let mut expected = previous.clone();
                 let next = self
                     .definitions
                     .get(&previous.target)
                     .ok_or("deploy: retiring a supplier requires a supplier pause")?;
-                expected.address = next.address.clone();
-                if next != &expected || !inputs.remove(&input.scan()) {
-                    return Err("deploy: incompatible transition requires a supplier pause".into());
+                // The new slot decodes the accepted deliveries again. Admit
+                // only definitions whose readings can be compared: `verify`
+                // proves on the rows that no accepted (key, revision) gets
+                // another branch or value before the slot opens.
+                if !next.rereads(previous) || !inputs.remove(&input.scan()) {
+                    return Err(format!(
+                        "deploy: {}: the changed history definition cannot be compared with \
+                         accepted revisions: its key, input, service columns and the types of \
+                         stored fields must stay the same, otherwise it requires a supplier pause",
+                        previous.target
+                    ));
                 }
             }
         }
@@ -393,7 +400,7 @@ impl Spec {
         Ok(())
     }
 
-    pub(super) fn assign(
+    pub(in crate::server) fn assign(
         self,
         view: &View,
         proposal: &Proposal,

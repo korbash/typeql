@@ -10,6 +10,6 @@ local O = tq.file_namespace("output")
 local m = tq.namespace("m")
 tq.use(m)
 local out = Deal:with_namespace(O)
-out.id = deal.id
+out.identifier = deal.id.key[1]
 out.g = Deal:with_namespace(m).ghost
 return out

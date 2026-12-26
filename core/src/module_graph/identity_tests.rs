@@ -69,6 +69,94 @@ pub(super) fn proven_fixture(mut value: Value) -> Value {
 }
 
 #[test]
+fn a_root_key_is_private_and_a_subset_has_no_local_key() -> Result<()> {
+    use crate::{semantic_plan::identity::NominalDeclKey, storage::CellNameKey};
+    let mut engine = crate::Engine::memory()?;
+    engine.command(crate::Transaction::Begin)?;
+    engine.saved_names_begin("fixture")?;
+    append_fixture(
+        &engine,
+        proven_fixture(json!({
+            "builtins":[{"input":"number","name":"Number"},{"input":"null","name":"Null"}],
+            "records":[
+                {"kind":"dimension","ref":"@typeql:root","name":"Root","arguments":1,
+                 "options":{"kind":"table","entries":{"s:key":{"dimension":"integer"}}}},
+                {"kind":"dimension","ref":"@typeql:subset","name":"Subset",
+                 "arguments":1,"parent":"@typeql:root"}
+            ]
+        })),
+    )?;
+    engine.saved_names_finish()?;
+    engine.validate_declarations()?;
+    engine.with(|| {
+        let store = &crate::context::current().store;
+        let key = |name: &str| {
+            store.cell_base_key(&NominalDeclKey {
+                namespace: "fixture".into(),
+                name: name.into(),
+            })
+        };
+        let private = key("Root")?.expect("constructor stores the canonical key");
+        let formula = store.formula(&private)?.unwrap();
+        let Operation::SourceField {
+            key: metric,
+            unique: true,
+            ..
+        } = formula.operation
+        else {
+            panic!("canonical keys must be total injections")
+        };
+        assert_eq!(metric.name, "@key");
+        assert!(store.cell_get_name(&metric.name_key())?.is_none());
+        assert!(store
+            .cell_get_name(&CellNameKey::metric("fixture", "id", metric.domain))?
+            .is_none());
+        assert!(key("Subset")?.is_none());
+        Ok(())
+    })
+}
+
+#[test]
+fn missing_and_invalid_keys_are_reported_on_the_constructor() -> Result<()> {
+    for (arguments, options, expected) in [
+        (0, Value::Null, "expects {key"),
+        (
+            1,
+            json!({"kind":"table","entries":{}}),
+            "requires a key type",
+        ),
+        (
+            1,
+            json!({"kind":"table","entries":{"s:key":{"dimension":"null"}}}),
+            "without null",
+        ),
+    ] {
+        let mut engine = crate::Engine::memory()?;
+        engine.command(crate::Transaction::Begin)?;
+        engine.saved_names_begin("fixture")?;
+        append_fixture(
+            &engine,
+            proven_fixture(json!({
+                "records":[
+                    {"kind":"dimension","ref":"@typeql:root","name":"Root",
+                     "arguments":arguments,"options":options,"location":{"path":"fixture.lua","line":7}}
+                ]
+            })),
+        )?;
+        engine.saved_names_finish()?;
+        let errors = engine.declaration_diagnostics(Some("fixture.lua"))?;
+        assert!(
+            errors
+                .iter()
+                .any(|e| e.message.contains(expected) && e.site.location.line == 7),
+            "expected {expected}: {errors:?}"
+        );
+        engine.command(crate::Transaction::Abort)?;
+    }
+    Ok(())
+}
+
+#[test]
 fn conditional_members_keep_contracts_and_exact_literal_fallbacks() {
     use crate::semantic_plan::{
         identity::{BaseIdentity, BuiltinKind},
@@ -78,7 +166,7 @@ fn conditional_members_keep_contracts_and_exact_literal_fallbacks() {
     let mut engine = crate::Engine::memory().unwrap();
     engine.command(crate::Transaction::Begin).unwrap();
     append_fixture(&engine,proven_fixture(json!({"builtins":[{"input":"number","name":"Number"},{"input":"string","name":"String"},{"input":"null","name":"Null"},{"input":"record","name":"Record"},{"input":boolean,"name":"Bool"}],"records":[
-        {"kind":"dimension","ref":"@typeql:row","name":"ConditionalRow","arguments":0},
+        {"kind":"dimension","ref":"@typeql:row","name":"ConditionalRow","arguments":1,"options":{"kind":"table","entries":{"s:key":{"dimension":{"$typeql_builtin":"Number"}}}}},
         {"kind":"sdk","name":"set_operation","operator":"public_union","ref":"@typeql:nullable-amount",
             "left":{"dimension":"number"},"right":{"dimension":"null"}},
         {"kind":"field","ref":"@typeql:amount","domain":"@typeql:row","name":"amount","returns":"@typeql:nullable-amount"},
@@ -211,7 +299,7 @@ fn declarations(
     for module in modules {
         records.push(
             json!({"kind":"dimension","ref":format!("@typeql:{module}"),
-            "name":"Status","arguments":0,
+            "name":"Status","arguments":1,"options":{"kind":"table","entries":{"s:key":{"dimension":{"$typeql_builtin":"Number"}}}},
             "declared_by":format!("models.{module}"),"location":{"path":format!("models/{module}.lua"),"line":line}}),
         );
         records.push(
@@ -445,7 +533,7 @@ fn changed_binary_formulas_keep_the_descendants_type_hash() {
     append_fixture(&engine,proven_fixture(json!({"builtins":[{"input":"number","name":"Number"},{"input":"integer","name":"Integer"},
                 {"input":"null","name":"Null"},{"input":"record","name":"Record"},
                 {"input":"time","name":"Time"},{"input":"duration","name":"Duration"},{"input":"calendar","name":"CalendarDuration"}],"records":[
-        {"kind":"dimension","ref":"@typeql:d","name":"Row","arguments":0},
+        {"kind":"dimension","ref":"@typeql:d","name":"Row","arguments":1,"options":{"kind":"table","entries":{"s:key":{"dimension":{"$typeql_builtin":"Number"}}}}},
         {"kind":"field","ref":"@typeql:field","domain":"@typeql:d","name":"amount","returns":"number"},
         {"kind":"binary","ref":"@typeql:old","left":{"reference":"@typeql:field"},"right":{"value":2},"operator":"*"},
         {"kind":"binary","ref":"@typeql:old-child","left":{"reference":"@typeql:old"},"right":{"reference":"@typeql:field"},"operator":"+"}

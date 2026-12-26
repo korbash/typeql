@@ -91,7 +91,12 @@ pub(crate) fn inputs(
     r: &Representation,
 ) -> Result<BTreeMap<String, String>> {
     let (database, table) = r.storage.table().ok_or("physical table expected")?;
-    let contract = fingerprint(&(
+    let contract = input_contract(store, binding, r)?;
+    Ok(BTreeMap::from([(address(database, table), contract)]))
+}
+
+pub(super) fn input_contract(store: &Store, binding: &str, r: &Representation) -> Result<String> {
+    fingerprint(&(
         binding,
         &r.storage,
         r.optional,
@@ -100,12 +105,11 @@ pub(crate) fn inputs(
         r.selection.cell(store)?,
         r.row.as_ref().map(|c| c.cell(store)).transpose()?,
         r.slots.as_ref().map(|c| c.cell(store)).transpose()?,
-        r.row_inverse
+        r.row_conditions()
             .iter()
             .map(|c| c.cell(store))
             .collect::<Result<Vec<_>>>()?,
-    ))?;
-    Ok(BTreeMap::from([(address(database, table), contract)]))
+    ))
 }
 
 impl Batch {

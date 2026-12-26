@@ -8,9 +8,9 @@ local G, g = W.G, W.g
 local O = tq.file_namespace("output")
 s.V = G:filter(g.ok)
 local v = s.V:with_namespace(s)
-s.V2 = s.V:filter(v.ds:to_date():lag{order_by = v.id}:gt(tq.value(tq.Day, "2025-12-31")))
+s.V2 = s.V:filter(v.ds:to_date():lag{order_by = v.id.key[1]}:gt(tq.value(tq.Day, "2025-12-31")))
 local v2 = s.V2:with_namespace(s)
 local out = s.V2:with_namespace(O)
-out.id = v2.id
+out.identifier = v2.id.key[1]
 out.f = (v2.big * 2)
 return out

@@ -13,6 +13,6 @@ tq.namespace("rr_support").build = function(s, dwh)
   local Ref, r = base("Ref", tq.Integer, {v = tq.Integer, w = tq.Bool, nm = tq.String}, {
     {ID = 1, V = 100, W = true, NM = "one"}, {ID = 2, V = 200, W = false, NM = "two"},
     {ID = 3, V = 300, W = true, NM = "three"}, {ID = 4, V = 400, W = false, NM = "four"}})
-  local ref = r.id:inverse(e.rk):with_namespace(s)
+  local ref = r.id.key[1]:inverse(e.rk):with_namespace(s)
   return {Sale = Sale, e = e, Ref = Ref, r = r, ref = ref}
 end

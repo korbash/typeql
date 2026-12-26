@@ -7,6 +7,6 @@ local W = tq.use("probe_w3").build(s, dwh)
 local G, g = W.G, W.g
 local O = tq.file_namespace("output")
 local out = G:with_namespace(O)
-out.id = g.id
+out.identifier = g.id.key[1]
 out.v = g.ok:is(true):and_((g.big * 2):gt(-10)):and_(g.ds:to_date():gt(tq.value(tq.Day, "1990-01-02"))):and_((g.big * 2):gt(-12)):and_(g.ds:to_date():gt(tq.value(tq.Day, "1990-01-04"))):and_((g.big * 2):gt(-14))
 return out

@@ -428,9 +428,9 @@ fn publish_and_deploy_with_two_branches() -> Result<()> {
             .is_ok_and(|r| r.status().is_success())
     });
     let publish = |batch: u64| -> Result<Value> {
-        let (deleted, live) = if batch == 1 { (0, 1) } else { (1, 3) };
-        let body = json!({"source":"raw.USERS","generation":"initial","batch_id":batch,"parts":[{"version":0,"schema_version":10,"expected_rows":deleted},
-                     {"version":1,"schema_version":11,"expected_rows":live}]});
+        let rows = if batch == 1 { 1 } else { 4 };
+        let body = json!({
+            "source":"raw.USERS", "generation":"initial", "batch_id":batch, "rows":rows});
         let response = client
             .post(format!("{url}/api/v1/batches/publish"))
             .bearer_auth(&token)
@@ -442,7 +442,7 @@ fn publish_and_deploy_with_two_branches() -> Result<()> {
         assert_eq!(status, 200, "{reply}");
         assert_eq!(reply["status"], "published");
         assert_eq!(reply["batch_id"], batch);
-        assert_eq!(reply["rows"], deleted + live);
+        assert_eq!(reply["rows"], rows);
         Ok(reply)
     };
     // Publication commits the history head directly. The scheduler skips

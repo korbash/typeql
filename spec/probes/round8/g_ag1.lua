@@ -10,5 +10,5 @@ s.V = G:filter(g.ok)
 local v = s.V:with_namespace(s)
 local I = v.k:image{"k"}
 I.mx = v.ds:to_date():max{by = v.k}
-I.n = v.id:count{by = v.k}
+I.n = v.id.key[1]:count{by = v.k}
 return I

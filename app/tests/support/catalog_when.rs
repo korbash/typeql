@@ -6,9 +6,9 @@ const SCHEMA: &str = r#"
 local ns = tq.namespace('shop')
 tq.use(ns)
 tq.set_default_namespace(ns)
-ns.Deal = tq.dimension()
+ns.Deal = tq.dimension{key=tq.Integer}
 local D = ns.Deal
-D:declare('id', tq.Integer, {inverse = true})
+
 D:declare('version', tq.Integer)
 D:declare('fee', tq.Number, {when = D.version:gte(2)})
 return true
@@ -18,7 +18,7 @@ const TABLE: &str = r#"
 local shop = tq.use('shop')
 local D = shop.Deal
 local t = tq.catalog{schema=D, rows={{ID=1,V=1},{ID=2,V=2,F=0}}}
-t.ID = D.id
+t.ID = D.id.key[1]
 t.F = D.fee
 t.V = D.version
 tq.namespace('store').DEALS = t
@@ -76,7 +76,7 @@ fn membership_conjunction_null_and_field_comparisons_use_the_actual_row() {
 local ns = tq.namespace('shop')
 tq.set_default_namespace(ns)
 tq.use(ns)
-ns.Deal = tq.dimension()
+ns.Deal = tq.dimension{key=tq.Integer}
 local D = ns.Deal
 local function v(n) return tq.value(tq.Integer, n) end
 D:declare('version', v(1) | v(2) | nil)
@@ -168,12 +168,12 @@ fn reference_presence_uses_the_physical_key_and_exact_temporal_operands() {
 local ns = tq.namespace('shop')
 tq.set_default_namespace(ns)
 tq.use(ns)
-ns.User = tq.dimension()
-ns.User:declare('id', tq.Integer, {inverse = true})
+ns.User = tq.dimension{key=tq.Integer}
+
 local users = tq.catalog{schema=ns.User, rows={{ID=0}}}
-users.ID = ns.User.id
+users.ID = ns.User.id.key[1]
 ns.Users = users
-ns.Deal = tq.dimension()
+ns.Deal = tq.dimension{key=tq.Integer}
 local D = ns.Deal
 local function time(s) return tq.value(tq.Time, s) end
 D:declare('at', tq.Time | nil)
@@ -184,7 +184,7 @@ local t = tq.catalog{schema=D, rows={
   {},
 }}
 t.T = D.at
-t.U = D.buyer.id
+t.U = D.buyer.id.key[1]
 ns.Deals = t
 return true
 "#;

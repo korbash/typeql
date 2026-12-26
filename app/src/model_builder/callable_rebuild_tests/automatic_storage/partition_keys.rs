@@ -4,20 +4,19 @@ use typeql_core::statistics::PlanningOptions;
 
 const MODEL: &str = r#"
 local n = tq.use('sales')
-n.User = tq.dimension()
+n.User = tq.dimension{key=tq.Integer}
 local u = n.User:with_namespace(n)
 u:declare('stale', tq.Integer, {inverse=true})
-u:declare('id', tq.Integer, {inverse=true})
 u:declare('alternate', tq.Integer, {inverse=true})
 u:declare('region', tq.Integer)
 
-n.Deal = tq.dimension()
+n.Deal = tq.dimension{key=tq.Integer}
 local d = n.Deal:with_namespace(n)
-d:declare('id', tq.Integer, {inverse=true})
+d.identifier = d.id.key[1]
 d:declare('paid', tq.Bool)
 d:declare('buyer', n.User | nil)
 local report = n.Deal:with_namespace(tq.namespace('report'))
-report.id = d.id
+report.identifier = d.id.key[1]
 report.region = d.buyer.region
 "#;
 
@@ -29,24 +28,24 @@ local function part(paid, name)
     local t = d:filter(d.paid:is(paid)):materialized_as{
         database='fixture', table=name, max_lag=tq.minutes(5)
     }
-    t.ID = t.id
+    t.ID = t.id.key[1]
     t.A_STALE = t.buyer.stale
     return t
 end
 local a = part(true, 'A')
-a.BUYER_ID = a.buyer.id
+a.BUYER_ID = a.buyer.id.key[1]
 w.A = a
 local b = part(false, 'B')
 b.BUYER_ALT = b.buyer.alternate
 w.B = b
 
 local u = n.User:materialized_as{database='fixture', table='USERS', max_lag=tq.minutes(10)}
-u.ID = u.id
+u.ID = u.id.key[1]
 u.OTHER_ID = u.alternate
 u.REGION = u.region
 w.Users = u
 local old = n.User:materialized_as{database='fixture', table='USER_KEYS', max_lag=tq.hours(2)}
-old.ID = old.id
+old.ID = old.id.key[1]
 old.STALE = old.stale
 w.Keys = old
 "#;
@@ -56,12 +55,12 @@ fn requirement_needs_a_fresh_buyer_key_in_each_part() {
     let mut p = project(MODEL, PARTS);
     requirement(
         &mut p,
-        "n.Deal:with_namespace(n:only{'id','buyer'}):require_storage{from={w.A,w.B}, max_lag=tq.minutes(15)}",
+        "n.Deal:with_namespace(n:only{'identifier','buyer'}):require_storage{from={w.A,w.B}, max_lag=tq.minutes(15)}",
     );
     Reader::open(&mut p);
 
     // User.stale is injective, but its inverse needs USER_KEYS.
-    for slot in ["a.BUYER_ID = a.buyer.id", "b.BUYER_ALT = b.buyer.alternate"] {
+    for slot in ["a.BUYER_ID = a.buyer.id.key[1]", "b.BUYER_ALT = b.buyer.alternate"] {
         p.write("storage.lua", Some(&PARTS.replace(slot, "")));
         rejected(&mut p);
     }

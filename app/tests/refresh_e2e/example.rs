@@ -5,7 +5,7 @@ pub fn model() -> String {
  .replace("identity.User)", "shop.User)")
  .replace("USER_HISTORY","USERS_HISTORY")
  .replace("DEAL_HISTORY","DEALS_HISTORY")
- .replace("local DealState", "local User = shop.User\nlocal users = User:materialized_as{database='dwh',table='USERS',refresh={mode='incremental'}}\nusers.ID = User.id\nusers.VERSION = User.version\ndwh.USERS = users\nlocal DealState")
+ .replace("local DealState", "local User = shop.User\nlocal users = User:materialized_as{database='dwh',table='USERS',refresh={mode='incremental'}}\nusers.ID = User.id.key[1]\nusers.VERSION = User.version\ndwh.USERS = users\nlocal DealState")
 }
 
 pub fn users() -> String {

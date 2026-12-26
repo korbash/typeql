@@ -11,7 +11,7 @@ local O = tq.file_namespace("output")
 
 s.U = Deal:filter(deal.isu)
 local uv = s.U:with_namespace(s)
-local l = uv.amt:lag{order_by = uv.id}
+local l = uv.amt:lag{order_by = uv.id.key[1]}
 local I = l:image()
 I.n = s.U:count{by = l}
 I.s = uv.amt:sum{by = l}

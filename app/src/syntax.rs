@@ -60,6 +60,9 @@ pub struct HoverSyntax {
     pub identifier_offset: usize,
     pub assigned_local: bool,
     pub local_dimension: Option<u64>,
+    /// Full invocation when the selected member may return a namespace.
+    #[serde(skip)]
+    pub namespace_call: Option<String>,
 }
 
 #[derive(Clone, Debug, Serialize, PartialEq, Eq)]
@@ -948,6 +951,39 @@ pub(crate) fn saved_namespace_reference(
     walk(source, &tree, expression, &bindings, 0)
 }
 
+fn namespace_call<'tree>(source: &str, callee: Node<'tree>) -> Option<Node<'tree>> {
+    let call = callee.parent()?;
+    if call.kind() != "function_call"
+        || call.child_by_field_name("name")? != callee
+        || callee.kind() != "dot_index_expression"
+    {
+        return None;
+    }
+    let field = callee.child_by_field_name("field")?;
+    matches!(
+        &source[field.byte_range()],
+        "namespace" | "file_namespace" | "use"
+    )
+    .then_some(call)
+}
+
+/// Only the first literal argument of a namespace call can address a namespace.
+/// The ordinary lexical resolver still has to prove that the receiver is the SDK.
+fn namespace_literal<'tree>(
+    source: &str,
+    root: Node<'tree>,
+    offset: usize,
+) -> Option<(Node<'tree>, String)> {
+    let node = root.descendant_for_byte_range(offset, (offset + 1).min(source.len()))?;
+    let literal = ancestor_of_kind(node, "string")?;
+    let args = literal.parent()?;
+    if args.kind() != "arguments" || *expression_children(args).first()? != literal {
+        return None;
+    }
+    let call = namespace_call(source, args.parent()?.child_by_field_name("name")?)?;
+    Some((literal, text(source, call)))
+}
+
 pub fn hover(
     source: &str,
     position: Position,
@@ -955,8 +991,12 @@ pub fn hover(
     let offset = byte_offset(source, position)?;
     let tree = parse(source)?;
     let root = tree.root_node();
-    let Some(identifier_node) = identifier_at(root, source, offset) else {
-        return Ok(None);
+    let (identifier_node, literal_call) = match identifier_at(root, source, offset) {
+        Some(identifier) => (identifier, None),
+        None => match namespace_literal(source, root, offset) {
+            Some((literal, call)) => (literal, Some(call)),
+            None => return Ok(None),
+        },
     };
     let name = text(source, identifier_node);
     let identifier = Identifier {
@@ -967,7 +1007,7 @@ pub fn hover(
     let assignment = assignment_target(identifier_node);
     let mut expression = match assignment {
         Some((_, value, _)) => value.map(|value| text(source, value)),
-        None => Some(name.clone()),
+        None => Some(literal_call.unwrap_or_else(|| name.clone())),
     };
     let mut receiver = None;
 
@@ -1013,6 +1053,14 @@ pub fn hover(
 
     Ok(Some(HoverSyntax {
         identifier,
+        namespace_call: if role == HoverRole::Member {
+            identifier_node
+                .parent()
+                .and_then(|callee| namespace_call(source, callee))
+                .map(|call| text(source, call))
+        } else {
+            None
+        },
         role,
         expression,
         receiver,

@@ -55,7 +55,7 @@ n[20] = n[3]:sum{by = p.g}:at(p.g)
 n[21] = n[18]:choose(n[9], n[20])
 n[22] = P:case{{n[15], n[1]}}:max{by = p.g}:at(p.g)
 n[23] = n[10]:eq(J3)
-n[24] = n[20]:lag{order_by = p.id}
+n[24] = n[20]:lag{order_by = p.id.key[1]}
 n[25] = n[17]:eq(n[24])
 n[26] = n[25]:coalesce(n[23])
 local o = m.view(P:filter(n[26]))

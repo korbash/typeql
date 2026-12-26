@@ -114,6 +114,51 @@ fn typed_keys_include_tombstones_but_latest_joins_before_live_filter() -> Result
 }
 
 #[test]
+fn empty_identity_image_emits_one_witness_only_for_observed_states() -> Result<()> {
+    relation::with_interning(|| {
+        let db = Connection::open_in_memory().unwrap();
+        db.execute_batch(
+            "CREATE TABLE states(revision,version,amount);
+             CREATE TABLE snapshot(amount);",
+        )
+        .unwrap();
+        let mut ctes = vec![];
+        let states = table("states", &[]);
+        let revision = field("revision");
+        let version = field("version");
+        let mut observed = table("snapshot", &[]);
+        observed.source = stage(&mut ctes, select(&observed.source, vec![]).query());
+        let known = Rows {
+            source: image(&mut ctes, &states, &revision, None),
+            keys: vec![],
+            value: None,
+        };
+        let current = Rows {
+            source: image(&mut ctes, &states, &revision, Some((&version, &[]))),
+            keys: vec![],
+            value: None,
+        };
+        let known_bad = crosschecks::coverage(&mut ctes, &observed, &known, false)?;
+        let live_bad = crosschecks::coverage(&mut ctes, &observed, &current, false)?;
+        // The Unit image itself: no row for an empty history, else exactly one.
+        let image_rows = select(&known.source, vec![]).query();
+        for (change, expected_known, expected_current, witnesses) in [
+            ("", 0, 0, 0),
+            ("INSERT INTO states VALUES (2,NULL,NULL),(1,1,7)", 1, 0, 1),
+            ("INSERT INTO snapshot VALUES (7)", 0, 1, 1),
+            ("INSERT INTO states VALUES (3,1,9)", 0, 0, 1),
+            ("INSERT INTO snapshot VALUES (9)", 1, 1, 1),
+        ] {
+            db.execute_batch(change).unwrap();
+            assert_eq!(count(&db, &ctes, &image_rows)?, witnesses, "{change}");
+            assert_eq!(count(&db, &ctes, &known_bad)?, expected_known, "{change}");
+            assert_eq!(count(&db, &ctes, &live_bad)?, expected_current, "{change}");
+        }
+        Ok(())
+    })
+}
+
+#[test]
 fn scoped_latest_selection_preserves_missing_and_repeated_current_rows() -> Result<()> {
     relation::with_interning(|| {
         let db = Connection::open_in_memory().unwrap();
@@ -189,7 +234,7 @@ fn scoped_latest_selection_preserves_missing_and_repeated_current_rows() -> Resu
 
 #[test]
 fn catalog_includes_empty_batches_and_exact_publication_instants() -> Result<()> {
-    use typeql_protocol::refresh::{HistoryBatch, BATCHES_SUFFIX};
+    use typeql_protocol::refresh::{Address, Batch, BATCHES_SUFFIX};
     relation::with_interning(|| {
         let db = Connection::open_in_memory().unwrap();
         let catalog = format!("archive{BATCHES_SUFFIX}");
@@ -199,13 +244,11 @@ fn catalog_includes_empty_batches_and_exact_publication_instants() -> Result<()>
                 ('G',2,'1970-01-01T00:00:02.000000001Z',1);"
         ))
         .unwrap();
-        let batches = [1, 2].map(|id| HistoryBatch {
-            batch_id: id,
-            breaking: id == 2,
-            published_at: id,
-            published_at_nanos: 1,
-            parts: vec![],
-        });
+        let source = Address {
+            database: "raw".into(),
+            table: "deals".into(),
+        };
+        let batches = [1, 2].map(|id| Batch::registered(&source, id, id == 2, id, 1, 0));
         let mut ctes = vec![];
         let bad = catalog_mismatches(
             &mut ctes,

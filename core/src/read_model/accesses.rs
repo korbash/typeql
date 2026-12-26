@@ -38,7 +38,9 @@ pub(super) fn receiver_view(
     cell: CellId,
 ) -> Result<Option<ExpressionView>, CoreError> {
     let application = store.require_cell(&store.before_refinement(cell)?)?;
-    let Operation::Member(member) = &application.formula.operation else {
+    let (Operation::Member(member) | Operation::PiecewiseMember(member)) =
+        &application.formula.operation
+    else {
         return Ok(None);
     };
     if member.scope.as_ref().is_some_and(|scope| scope.qualified) {
@@ -101,7 +103,9 @@ pub(super) fn member_view(
         return Err(cause.clone().into());
     }
     let application = store.require_cell(&store.before_refinement(*cell)?)?;
-    let Operation::Member(member) = &application.formula.operation else {
+    let (Operation::Member(member) | Operation::PiecewiseMember(member)) =
+        &application.formula.operation
+    else {
         return Ok(None);
     };
     let Some(name) = member.name.as_deref() else {
@@ -113,6 +117,7 @@ pub(super) fn member_view(
             store.selected_member_name(&application.formula, &selected)?
         {
             binding = Some(binding_descriptor(
+                store,
                 &key,
                 &selected,
                 name,

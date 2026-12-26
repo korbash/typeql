@@ -12,7 +12,7 @@ orders AS (
 )
 SELECT
   PAID IS NOT NULL OR REFUND IS NOT NULL AS either,
-  ID AS id,
+  ID AS identifier,
   STATUS IS NOT NULL AND PAID IS NOT NULL AND STATUS = 'done' AS nested,
   STATUS = 'done' AND PAID IS NOT NULL AND REFUND IS NULL AS settled
 FROM orders

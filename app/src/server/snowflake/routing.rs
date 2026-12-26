@@ -62,10 +62,9 @@ pub(super) fn eligible(old: &Attestation, new: &Attestation) -> Result<BTreeSet<
                     if a.definition == b.definition
                         && a.query == b.query
                         && a.check == b.check
-                        && a.reads == b.reads
-                        && a.formats == b.formats =>
+                        && a.reads == b.reads =>
                 {
-                    if m.history_registry && prior.history_registry && !a.formats.is_empty() {
+                    if m.history_registry && prior.history_registry {
                         matched.insert(m.writer.clone());
                         continue;
                     }

@@ -5,16 +5,16 @@ use crate::diagnostic_messages::assert_cli_model_error;
 const ROWS: &str = r#"
 
 local ns = tq.namespace('t')
-ns.Row = tq.dimension()
+ns.Row = tq.dimension{key=tq.Integer}
 local Row = ns.Row:with_namespace(ns)
-Row:declare('id', tq.Integer, {inverse=true})
+
 Row:declare('amount', tq.Integer)
 Row:declare('name', tq.String)
 Row:declare('flag', tq.Bool)
 Row:declare('day', tq.Day)
 Row:declare('stamp', tq.Time)
 local stored = ns.Row:materialized_as{database='fixture', table='rows'}
-stored.ID = Row.id; stored.AMOUNT = Row.amount; stored.NAME = Row.name
+stored.ID = Row.id.key[1]; stored.AMOUNT = Row.amount; stored.NAME = Row.name
 stored.FLAG = Row.flag; stored.DAY = Row.day; stored.STAMP = Row.stamp
 local dwh = tq.namespace('dwh')
 dwh.ROWS = stored
@@ -88,21 +88,23 @@ fn rejected(model: &Model, expected: &[&str]) {
 
 #[test]
 fn filter_predicate_must_be_applicable_to_the_receiver() {
-    for (body, expected) in [
-        (
-            "return Row:filter(Row.amount:sum():is(2)):with_namespace(ns)",
-            "filter predicate on Unit is not applicable to receiver domain t.Row",
-        ),
-        (
-            "local q = Row:filter(Row.amount:sum():is(2))\nq.n = Row.amount\nreturn q",
-            "filter predicate on Unit is not applicable to receiver domain t.Row",
-        ),
-        (
-            "local total = Row.amount:sum{by=Row.name}\nreturn Row:filter(total:is(2)):with_namespace(ns)",
-            "filter predicate on String is not applicable to receiver domain t.Row",
-        ),
-    ] {
-        rejected(&rows(body), &[expected]);
+    rejected(
+        &rows("local total = Row.amount:sum{by=Row.name}\nreturn Row:filter(total:is(2)):with_namespace(ns)"),
+        &["filter predicate on String is not applicable to receiver domain t.Row"],
+    );
+}
+
+#[test]
+fn a_filter_by_a_total_keeps_every_fact_or_none() {
+    // A total means its value at `tq.unit` in a filter, as in any formula.
+    for (total, expected) in [(2, json!([{"n":1}, {"n":1}])), (3, json!([]))] {
+        for condition in ["Row.amount:sum()", "Row.amount:sum():at(tq.unit)"] {
+            let model = rows(&format!(
+                "ns.Kept = Row:filter({condition}:is({total}))\nlocal v = ns.Kept:with_namespace(out)\nv.n = Row.amount\nreturn v"
+            ));
+            assert_errors(&model.rebuild(), &[]);
+            execute(&model, expected.clone());
+        }
     }
 }
 
@@ -110,7 +112,7 @@ fn filter_predicate_must_be_applicable_to_the_receiver() {
 fn unit_filter_reads_the_unkeyed_aggregate_on_its_single_fact() {
     let model = rows("return tq.Unit:filter(Row.amount:sum():is(2))");
     assert_errors(&model.rebuild(), &[]);
-    execute(&model, json!([{"__row":1}]));
+    execute(&model, json!([{"id":r#"{"type":"Unit","key":[]}"#}]));
     let model = rows("return tq.Unit:filter(Row.amount:sum():is(3))");
     assert_errors(&model.rebuild(), &[]);
     execute(&model, json!([]));
@@ -121,7 +123,7 @@ fn unions_absorb_subsumed_alternatives_and_mixed_columns_follow_the_type() {
     let model = rows(
         r#"
 local v = Row:with_namespace(out)
-v.id = Row.id
+v.identifier = Row.id.key[1]
 v.chosen = Row.flag:choose(Row.day, Row.stamp)
 v.mixed = Row:case{{Row.flag, Row.day}, {Row.amount:gt(1), Row.name}, default=Row.stamp}
 v.dated = Row:case{{Row.flag, Row.day}, default=Row.name}
@@ -132,7 +134,7 @@ return v
     assert_eq!(
         types(&model),
         [
-            ("id", "Integer"),
+            ("identifier", "Integer"),
             ("chosen", "Time"),
             ("mixed", "String | Time"),
             ("dated", "Day | String"),
@@ -143,27 +145,26 @@ return v
     execute(
         &model,
         json!([
-            {"id":1,"chosen":"2024-01-01T00:00:00Z","mixed":"2024-01-01T00:00:00.000000000+00:00","dated":"2024-01-01"},
-            {"id":2,"chosen":"2024-02-02T03:04:05Z","mixed":"2024-02-02T03:04:05.000000000+00:00","dated":"b"}
+            {"identifier":1,"chosen":"2024-01-01T00:00:00Z","mixed":"2024-01-01T00:00:00.000000000+00:00","dated":"2024-01-01"},
+            {"identifier":2,"chosen":"2024-02-02T03:04:05Z","mixed":"2024-02-02T03:04:05.000000000+00:00","dated":"b"}
         ]),
     );
 }
 
 #[test]
-fn display_formula_may_return_unit_and_shows_all() {
+fn explicit_report_metric_may_return_unit_and_shows_all() {
     let model = rows(
         r#"
-ns.Row._value = Row:case{{Row.flag, Row.day}, default=tq.unit}
 local v = Row:with_namespace(out)
-v.id = Row.id
-v.fact = Row.id:inverse(Row.id)
+v.identifier = Row.id.key[1]
+v.fact = Row:case{{Row.flag, Row.day}, default=tq.unit}
 return v
 "#,
     );
     assert_errors(&model.rebuild(), &[]);
     execute(
         &model,
-        json!([{"id":1,"fact":"2024-01-01"},{"id":2,"fact":"all"}]),
+        json!([{"identifier":1,"fact":"2024-01-01"},{"identifier":2,"fact":"all"}]),
     );
 }
 
@@ -202,11 +203,11 @@ fn date_conversions_accept_only_the_option_table() {
 fn window_keys_reject_named_tables() {
     for (body, expected) in [
         (
-            "Row.amount:lag{partition_by={byer=Row.name}, order_by=Row.id}",
+            "Row.amount:lag{partition_by={byer=Row.name}, order_by=Row.id.key[1]}",
             "partition_by expects a metric or a list of metrics, not named keys",
         ),
         (
-            "Row.amount:row_number{order_by={first=Row.day, second=Row.id}}",
+            "Row.amount:row_number{order_by={first=Row.day, second=Row.id.key[1]}}",
             "order_by expects a metric or a list of metrics, not named keys",
         ),
     ] {
@@ -232,7 +233,7 @@ return v
     let types = types(&model);
     assert_eq!(
         [&types["negative"], &types["total"], &types["ratio"]],
-        ["Integer", "Null", "Number"]
+        ["Integer", "Integer | Null", "Number"]
     );
     let model = rows("local v = Row:with_namespace(out)\nv.u = -tq.unit\nreturn v");
     assert_eq!(
@@ -245,7 +246,7 @@ return v
 fn intersection_of_independent_roots_is_empty() {
     let model = rows(
         r#"
-ns.Bot = tq.dimension()
+ns.Bot = tq.dimension{key=tq.Integer}
 return ns.Row & ns.Bot
 "#,
     );
@@ -254,7 +255,7 @@ return ns.Row & ns.Bot
     assert_eq!(shown["dimension"]["type"]["name"], "Empty");
     // A field on the empty dimension is reported instead of vanishing.
     let model =
-        rows("ns.Bot = tq.dimension()\nlocal both = ns.Row & ns.Bot\nboth.k = 1\nreturn both");
+        rows("ns.Bot = tq.dimension{key=tq.Integer}\nlocal both = ns.Row & ns.Bot\nboth.k = 1\nreturn both");
     assert_eq!(
         errors(&model),
         ["metric domain is provably empty; no fact can read this metric"]
@@ -262,7 +263,7 @@ return ns.Row & ns.Bot
 }
 
 const DEALS: &str = r#"
-ns.Deal = tq.dimension()
+ns.Deal = tq.dimension{key=tq.Integer}
 local Deal = ns.Deal:with_namespace(ns)
 Deal:declare('amount', tq.Number)
 Deal:declare('note', tq.String)
@@ -307,7 +308,7 @@ fn diagnostics_name_the_types_involved() {
         // A key metric that is not defined on the aggregated facts suggests
         // no same-named metric that may not exist there.
         (
-            "ns.Gift = tq.dimension()\nns.Gift:with_namespace(ns):declare('buyer', ns.Row)\nv.a = Deal.amount:sum{by = ns.Gift:with_namespace(ns).buyer}",
+            "ns.Gift = tq.dimension{key=tq.Integer}\nns.Gift:with_namespace(ns):declare('buyer', ns.Row)\nv.a = Deal.amount:sum{by = ns.Gift:with_namespace(ns).buyer}",
             "aggregation key must be derived from the metric source; derive the key from the aggregated dimension",
         ),
         (
@@ -332,13 +333,12 @@ fn case_branch_narrows_only_the_inverse_argument() {
     // current fact; the inverted identity keeps its own domain.
     let model = rows(
         r#"
-ns.Row._value = Row.id
 local key = Row:case{{Row.flag, Row.amount}}
 local v = Row:with_namespace(out)
-v.id = Row.id
-v.missing = Row:case{{key:is(nil), Row.id:inverse(key)}}
-v.found = Row:case{{key:is(tq.Integer), Row.id:inverse(key)}}
-v.plain = Row.id:inverse(key)
+v.identifier = Row.id.key[1]
+v.missing = Row:case{{key:is(nil), Row.id.key[1]:inverse(key)}}
+v.found = Row:case{{key:is(tq.Integer), Row.id.key[1]:inverse(key)}}
+v.plain = Row.id.key[1]:inverse(key)
 return v
 "#,
     );
@@ -353,8 +353,8 @@ return v
     execute(
         &model,
         json!([
-            {"id":1,"missing":null,"found":1,"plain":1},
-            {"id":2,"missing":null,"found":null,"plain":null}
+            {"identifier":1,"missing":null,"found":r#"{"type":{"@base":["t","Row"]},"key":[1]}"#,"plain":r#"{"type":{"@base":["t","Row"]},"key":[1]}"#},
+            {"identifier":2,"missing":null,"found":null,"plain":null}
         ]),
     );
 }
@@ -402,8 +402,8 @@ fn membership_tests_heterogeneous_scalar_unions_and_top_keeps_null() {
     let model = rows(
         r#"
 local v = Row:with_namespace(out)
-v.id = Row.id
-local text = Row:case{{Row.id:is(3), nil}, default=Row.name}
+v.identifier = Row.id.key[1]
+local text = Row:case{{Row.id.key[1]:is(3), nil}, default=Row.name}
 local ru = Row:case{{Row.flag, tq.unit}, default=text}
 local iu = Row:case{{Row.flag, tq.unit}, default=Row.amount}
 local du = Row:case{{Row.flag, tq.unit}, default=Row.day}
@@ -429,7 +429,7 @@ return v
         let names = [
             "ru_unit", "ru_all", "ru_text", "ru_null", "ru_x", "ru_other", "iu_int", "du_day",
         ];
-        let mut row = json!({"id": id, "top": top});
+        let mut row = json!({"identifier": id, "top": top});
         for (name, flag) in names.into_iter().zip(flags) {
             row[name] = json!(flag);
         }
@@ -440,7 +440,7 @@ return v
     // type (SQLite stores Boolean payloads as integers); the rows below are
     // the check of its value.
     let mixed = rows(
-        "local v = Row:with_namespace(out)\nv.id = Row.id\nv.b = Row:case{{Row.flag, Row.flag}, default=Row.amount}:is(tq.Bool)\nreturn v",
+        "local v = Row:with_namespace(out)\nv.identifier = Row.id.key[1]\nv.b = Row:case{{Row.flag, Row.flag}, default=Row.amount}:is(tq.Bool)\nreturn v",
     );
     assert_errors(&mixed.rebuild(), &[]);
     let sql = String::from_utf8(mixed.command(&["sql", "demo/model.lua"]).stdout).unwrap();
@@ -450,8 +450,8 @@ return v
         &mixed,
         semantic_rows(),
         json!([
-            {"id":1,"b":true}, {"id":2,"b":false}, {"id":3,"b":false},
-            {"id":4,"b":true}, {"id":5,"b":false},
+            {"identifier":1,"b":true}, {"identifier":2,"b":false}, {"identifier":3,"b":false},
+            {"identifier":4,"b":true}, {"identifier":5,"b":false},
         ]),
     );
     execute_rows(
@@ -535,14 +535,7 @@ fn comparisons_and_order_operations_are_model_type_errors() {
             "v.a = Deal.amount:row_number{order_by={Deal.amount, Deal.buyer}}",
             "order_by requires an ordered scalar type, got t.Row",
         ),
-        (
-            "v.a = Deal.amount / Deal.amount:sum()",
-            "/ operand on Unit is not applicable to receiver domain t.Deal",
-        ),
-        (
-            "v.a = Deal.amount:coalesce(Deal.amount:min())",
-            "coalesce operand on Unit is not applicable to receiver domain t.Deal",
-        ),
+
         (
             "v.a = Deal.amount:sum{by = Row.name}",
             "aggregation key must be derived from the metric source; derive the key from the aggregated dimension",
@@ -558,11 +551,11 @@ fn comparisons_and_order_operations_are_model_type_errors() {
         ),
         (
             "v.a = Deal._value",
-            "x._value is not available as an operand; publish the display computation as an ordinary metric",
+            "_value has been removed. Select id or an explicit metric in the report",
         ),
         (
             "v.a = Deal.buyer._value",
-            "x._value is not available as an operand; publish the display computation as an ordinary metric",
+            "_value has been removed. Select id or an explicit metric in the report",
         ),
         (
             "v.a = Row:filter(Deal.flag):count()",
@@ -592,16 +585,36 @@ v.f = Deal:case{{Deal.flag, Deal.day}, default=tq.value(tq.Time, '2024-01-01T10:
     assert_errors(&model.rebuild(), &[]);
 }
 
+/// An aggregate without a key is defined on Unit. Beside operands on facts
+/// it is its value at `tq.unit`, not an operand on another domain.
+#[test]
+fn a_total_beside_operands_on_facts_is_its_value_at_unit() {
+    let model = rows(&format!(
+        "{DEALS}{}\nreturn v",
+        r#"
+v.share = Deal.amount / Deal.amount:sum()
+v.floor = Deal.amount:coalesce(Deal.amount:min())
+v.total = Deal.amount:sum()
+"#
+    ));
+    assert_errors(&model.rebuild(), &[]);
+    let types = types(&model);
+    assert_eq!(
+        [&types["share"], &types["floor"], &types["total"]],
+        ["Null | Number", "Number", "Null | Number"]
+    );
+}
+
 #[test]
 fn guarded_set_application_does_not_constrain_the_total_body() {
     let model = rows(
         r#"
 ns.Active = Row:filter(Row.flag)
-ns.Active:with_namespace(ns).active_id = Row.id
+ns.Active:with_namespace(ns).active_id = Row.id.key[1]
 local v = Row:with_namespace(out)
-v.id = Row.id
-v.inactive = Row:case{{Row.active_id:is(), Row.id}, default = 0}
-v.active = Row:case{{Row.id:eq(2), Row.active_id}, default = Row.id}:coalesce(0)
+v.identifier = Row.id.key[1]
+v.inactive = Row:case{{Row.active_id:is(), Row.id.key[1]}, default = 0}
+v.active = Row:case{{Row.id.key[1]:eq(2), Row.active_id}, default = Row.id.key[1]}:coalesce(0)
 return v
 "#,
     );
@@ -609,8 +622,8 @@ return v
     execute(
         &model,
         json!([
-            {"id": 1, "inactive": 0, "active": 1},
-            {"id": 2, "inactive": 2, "active": 0}
+            {"identifier": 1, "inactive": 0, "active": 1},
+            {"identifier": 2, "inactive": 2, "active": 0}
         ]),
     );
 }

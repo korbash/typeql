@@ -3,31 +3,31 @@ local w = tq.namespace("w")
 local O = tq.file_namespace("output")
 tq.use(n)
 tq.set_default_namespace(n)
-n.User = tq.dimension()
+n.User = tq.dimension{key = tq.Integer}
 local User = n.User:with_namespace(n)
-User:declare("id", tq.Integer, {inverse = true})
+User.identifier = User.id.key[1]
 User:declare("country", tq.String | nil)
-n.Deal = tq.dimension()
+n.Deal = tq.dimension{key = tq.Integer}
 local Deal = n.Deal:with_namespace(n)
-Deal:declare("id", tq.Integer, {inverse = true})
+Deal.identifier = Deal.id.key[1]
 Deal:declare("buyer", n.User | nil)
 Deal:declare("amount", tq.Number | nil)
 Deal:declare("day", tq.String)
 Deal:declare("country", tq.String | nil)
 Deal:declare("paid", tq.Bool)
-n.Report = tq.dimension()
+n.Report = tq.dimension{key = tq.Integer}
 local Report = n.Report:with_namespace(n)
-Report:declare("id", tq.Integer, {inverse = true})
+Report.identifier = Report.id.key[1]
 Report:declare("day", tq.String)
 Report:declare("country", tq.String | nil)
 local u = n.User:materialized_as{database = "fixture", table = "R_USERS"}
-u.ID = User.id
+u.ID = User.id.key[1]
 u.COUNTRY = User.country
 w.USERS = u
 User:require_storage{from = {w.USERS}}
 local d = n.Deal:materialized_as{database = "fixture", table = "R_DEALS"}
-d.ID = Deal.id
-d.BUYER_ID = Deal.buyer.id
+d.ID = Deal.id.key[1]
+d.BUYER_ID = Deal.buyer.id.key[1]
 d.AMOUNT = Deal.amount
 d.DAY = Deal.day
 d.COUNTRY = Deal.country
@@ -35,7 +35,7 @@ d.PAID = Deal.paid
 w.DEALS = d
 Deal:require_storage{from = {w.DEALS}}
 local r = n.Report:materialized_as{database = "fixture", table = "R_REPORT"}
-r.ID = Report.id
+r.ID = Report.id.key[1]
 r.DAY = Report.day
 r.COUNTRY = Report.country
 w.REPORT = r
@@ -67,12 +67,12 @@ Bi.spent = Deal.amount:sum{by = Deal.buyer}
 n.Buyers = Bi
 local Buyers = n.Buyers:with_namespace(n)
 local bt = n.Buyers:materialized_as{database = "fixture", table = "R_BUYERS"}
-bt.BUYER_ID = Buyers.id
+bt.BUYER_ID = Buyers.id.key[1]
 bt.REVENUE = Buyers.spent
 w.BUYERS = bt
-n.Buyers:with_namespace(n:only{"id", "spent"}):require_storage{from = {w.BUYERS}}
+n.Buyers:with_namespace(n:only{"identifier", "spent"}):require_storage{from = {w.BUYERS}}
 User.revenue = Deal.amount:sum{by = Deal.buyer}
 local o = n.Deal:with_namespace(O)
-o.id = Deal.id
+o.identifier = Deal.id.key[1]
 o.br = Deal.buyer.revenue
 return o

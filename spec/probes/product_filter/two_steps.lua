@@ -12,6 +12,6 @@ local latest = combinations:filter(buy.source:eq(sale.source)
   :and_(buy.instance:eq(sale.instance))
   :and_(buy.at:eq(sale.latest)))
 local out = Buy:with_namespace(tq.file_namespace("output"))
-out.id = Buy.id
+out.identifier = Buy.id.key[1]
 out.first = latest.sale.at:min{by = latest.buy}
 return out

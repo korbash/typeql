@@ -11,7 +11,7 @@ local O = tq.file_namespace("output")
 local g = t:case{{t.ok, t.ds:to_date()}}
 
 local out = T:with_namespace(O)
-out.id = t.id
-out.l = g:lag{order_by = t.id}
-out.r = t.id:row_number{partition_by = g, order_by = t.id}
+out.identifier = t.id.key[1]
+out.l = g:lag{order_by = t.id.key[1]}
+out.r = t.id.key[1]:row_number{partition_by = g, order_by = t.id.key[1]}
 return out

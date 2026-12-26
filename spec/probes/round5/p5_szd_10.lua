@@ -18,6 +18,6 @@ local v8 = G:case{{g.k:ne(8), tq.tuple(v7, 8)}}
 local v9 = G:case{{g.k:ne(9), tq.tuple(v8, 9)}}
 local v10 = G:case{{g.k:ne(10), tq.tuple(v9, 10)}}
 local out = G:with_namespace(O)
-out.id = g.id
+out.identifier = g.id.key[1]
 out.c = G:case{{g.ok, v10}}
 return out

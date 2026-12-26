@@ -13,16 +13,19 @@ use crate::storage::{bindings::Representation, Store};
 use typeql_protocol::refresh::{Batch, Definition, Job, JobRole, Stage};
 
 mod checks;
+mod decoder;
 mod history;
+mod reread;
 #[cfg(test)]
 mod tests;
 
-pub(crate) use history::{history_ingest, validate_history};
+pub(super) use history::decoded_prefix;
+pub(crate) use history::{history_ingest, history_view, validate_history};
+pub(crate) use reread::differences;
 struct Field<'a> {
     name: &'a str,
     slot: String,
     carrier: P,
-    key: bool,
 }
 
 impl Field<'_> {
@@ -39,6 +42,8 @@ struct Source<'a> {
 
 pub(crate) struct Schema<'a> {
     fields: Vec<Field<'a>>,
+    // Contract order, independent of the order of the stored columns.
+    key: Vec<usize>,
     contract: &'a Changes,
     dialect: Dialect,
     source: Option<Source<'a>>,
@@ -73,30 +78,37 @@ impl<'a> Schema<'a> {
         dialect: &str,
     ) -> Result<Self> {
         let mut fields = Vec::with_capacity(columns.len());
+        let mut positions = std::collections::BTreeMap::new();
         for (index, column) in columns.iter().enumerate() {
             let name = &column.name;
+            if positions.insert(name.as_str(), index).is_some() {
+                return Err(format!("duplicate input column {name}").into());
+            }
             let carrier = match column.physical_type {
                 Some(physical) => physical,
                 None => P::logical(column.kind)?,
             };
-            if carrier == P::Variant && key.contains(name) {
-                return Err(
-                    format!("input column {name} has no unambiguous scalar carrier").into(),
-                );
-            }
-            let is_key = key.contains(name);
             fields.push(Field {
                 name,
                 slot: format!("v{index}"),
                 carrier,
-                key: is_key,
             });
         }
-        if fields.iter().filter(|field| field.key).count() != key.len() {
-            return Err("input key does not match the stored columns".into());
+        let mut indices = Vec::with_capacity(key.len());
+        for name in key {
+            let index = positions
+                .remove(name.as_str())
+                .ok_or("input key does not match the stored columns")?;
+            if fields[index].carrier == P::Variant || columns[index].nullable {
+                return Err(
+                    format!("input key column {name} requires a non-null scalar carrier").into(),
+                );
+            }
+            indices.push(index);
         }
         Ok(Self {
             fields,
+            key: indices,
             contract,
             dialect: Dialect::try_from(dialect)?,
             source: None,
@@ -104,7 +116,7 @@ impl<'a> Schema<'a> {
     }
 
     fn keys(&self) -> impl Iterator<Item = &Field<'a>> {
-        self.fields.iter().filter(|field| field.key)
+        self.key.iter().map(|&index| &self.fields[index])
     }
 
     fn scan(&self, table: String, mut output: Vec<Sql>) -> Select {

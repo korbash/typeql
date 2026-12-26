@@ -104,7 +104,7 @@ impl Fixture {
         history_fixture::schema(&db);
         db.execute("INSERT INTO USERS_V1 VALUES(1,91,1,'name')", [])
             .unwrap();
-        history_fixture::manifest(&db, "USERS", 1, false, &[1]);
+        history_fixture::manifest(&db, "USERS", 1, false);
         let result = Command::new(CLI)
             .current_dir(&self.project)
             .args(["refresh", "dwh.USER_HISTORY", "--plan", "--scope"])
@@ -332,8 +332,7 @@ fn pending_refresh_with_offline_recovery_does_not_close_publication() {
     {
         let (_process, client, base) = listen(&mut offline());
         let request = json!({
-            "source":"raw.USERS", "generation":"initial", "batch_id":2, "parts":[{"version":0,"schema_version":10,"expected_rows":0},
-                     {"version":1,"schema_version":11,"expected_rows":1}]
+            "source":"raw.USERS", "generation":"initial", "batch_id":2, "rows":1
         });
         let response = client
             .post(format!("{base}/api/v1/batches/publish"))

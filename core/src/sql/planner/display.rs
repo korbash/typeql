@@ -1,11 +1,9 @@
-//! The output value of a display column (semantics §7.8): a scalar as it is,
-//! a fact by its prepared display formula, Unit as `"all"`, and a
-//! union by the alternative each value takes. Display is applied only in the
-//! output projection.
+//! Output projection (§7.8). Nominal facts are shown by system ID. Scalar
+//! fields and explicitly selected tuple roles keep their own value types.
+mod identity;
 use super::scope::RowsId;
 use super::layout::Value;
 use super::{Failure, Planner, Result};
-use crate::dimension_display::DisplayFormula;
 use crate::model::StorageKind;
 use crate::semantic_plan::identity::BuiltinKind;
 use crate::semantic_plan::values::StaticType;
@@ -28,18 +26,20 @@ fn type_error<T>() -> Result<T> {
 
 /// The text of a scalar shown in its own kind.
 pub(super) fn text_of(value: Sql) -> Result<Sql> {
-    text(value.clone(), &[scalar_kind(&value)])
-}
-
-/// Escape the one declared scalar-text value; retain the typed input only
-/// to select JSON number/boolean versus string encoding after flattening.
-fn json_text_value(value: Sql) -> Result<Sql> {
+    // A mixed carrier retains each leaf's own kind. Keep full timestamps
+    // without promoting dates from other alternatives to timestamps.
     let kind = if value.physical() == PhysicalType::Variant {
         StorageKind::DateTime
     } else {
         scalar_kind(&value)
     };
-    let text = crate::sql::scalar_display_text(&value, &[kind], false)?;
+    Ok(crate::sql::scalar_display_text(&value, &[kind], false)?)
+}
+
+/// Escape the one declared scalar-text value; retain the typed input only
+/// to select JSON number/boolean versus string encoding after flattening.
+fn json_text_value(value: Sql) -> Result<Sql> {
+    let text = text_of(value.clone())?;
     Ok(Sql::value(ValueOp::JsonScalar, [value, text]))
 }
 
@@ -64,31 +64,32 @@ impl Planner<'_> {
         self.evaluator.builtin("Day").cloned()
     }
 
-    /// The displayed row fact of `root`: its dimension's display setting
-    /// read on the row, or the fact shown by its type.
     pub(super) fn displayed_fact(&mut self, root: &CellId, rows: RowsId) -> Result<Sql> {
         let cell = self.fetch().cell(root)?;
         let StaticType::Set(dtype) = &cell.result.r#type else {
             return super::defect("display of a non-set");
         };
         let fact = self.fact(&cell, rows)?;
-        if let Some(formula) = &self.display_formulas.row {
-            let label = self.cell(&formula.cell, rows)?;
-            return self.shown_label(Some(&fact), label, formula, rows, false);
-        }
-        self.displayed(fact, dtype, rows)
+        let shown = self.displayed(fact, dtype)?;
+        // A row of an ID image is itself a present ID, including ID(null).
+        // Its logical tuple column can still have nullable payload leaves.
+        let fields = dtype.product_layout(&Type::builtin(BuiltinKind::Null))?;
+        Ok(if fields.is_some_and(|fields| crate::semantic_plan::identity::is_system_id(&fields)) {
+            shown.typed_nullable(PhysicalType::Text, false)
+        } else {
+            shown
+        })
     }
 
     /// `value` of type `dtype` as it is shown.
-    pub(super) fn displayed(&mut self, value: Value, dtype: &Type, rows: RowsId) -> Result<Sql> {
-
+    pub(super) fn displayed(&mut self, value: Value, dtype: &Type) -> Result<Sql> {
         let dtype = dtype.without_null(&Type::builtin(BuiltinKind::Null))?;
         // A value of type Null is shown as null.
         if dtype.is_empty()? {
             return Ok(Sql::null());
         }
-        if let Some(formula) = self.display_formulas.for_type(&dtype) {
-            return self.label(&value, &dtype, formula, rows, false);
+        if dtype.nominal_roots().is_some() {
+            return self.reference_json(value, &dtype);
         }
         let unit = Type::builtin(BuiltinKind::Unit);
         if dtype.subtype(&unit)? {
@@ -100,7 +101,7 @@ impl Planner<'_> {
         let day = self.day();
         match dtype.logical_node() {
             Some(crate::sets::Node::Union { parts }) => {
-                self.displayed_union(value, parts, &unit, rows)
+                self.displayed_union(value, parts, &unit)
             }
             _ if dtype.display_scalar_kind(day.as_ref())?.is_some() => {
                 if super::layout::always_null(&value.sql) {
@@ -110,7 +111,7 @@ impl Planner<'_> {
                 }
             }
             _ if dtype.has_product_type() => {
-                self.displayed_tuple(value, &dtype, rows)
+                self.displayed_tuple(value, &dtype)
             }
             _ => type_error(),
         }
@@ -122,11 +123,13 @@ impl Planner<'_> {
         &mut self,
         value: Value,
         dtype: &Type,
-        rows: RowsId,
     ) -> Result<Sql> {
         let null = Type::builtin(BuiltinKind::Null);
         let fields = dtype.product_layout(&null)?.ok_or(Failure::Undisplayable)?;
-        let positional = fields.first().is_some_and(|field| field.name == "1");
+        if crate::semantic_plan::identity::is_system_id(&fields) {
+            return self.displayed_id(&value, &fields[0].dtype);
+        }
+        let positional = fields.first().is_none_or(|field| field.name == "1");
         let mut pieces = vec![Sql::text(if positional { "[" } else { "{" })];
         for (index, field) in fields.iter().enumerate() {
             if index > 0 {
@@ -139,7 +142,7 @@ impl Planner<'_> {
                 )));
             }
             let part = self.role_value(&value, &field.name, PhysicalType::Variant);
-            pieces.push(self.json_value(part, &field.dtype, rows)?);
+            pieces.push(self.json_value(part, &field.dtype)?);
         }
         pieces.push(Sql::text(if positional { "]" } else { "}" }));
         let shown = pieces
@@ -161,27 +164,26 @@ impl Planner<'_> {
         &mut self,
         value: Value,
         dtype: &Type,
-        rows: RowsId,
     ) -> Result<Sql> {
         let dtype = dtype.without_null(&Type::builtin(BuiltinKind::Null))?;
-        if let Some(formula) = self.display_formulas.for_type(&dtype) {
-            return self.label(&value, &dtype, formula, rows, true);
+        if dtype.nominal_roots().is_some() {
+            let object = self.reference_json(value, &dtype)?;
+            return Ok(Sql::value(ValueOp::Coalesce, [object, Sql::text("null")]));
         }
         if let Some(crate::sets::Node::Union { parts }) = dtype.logical_node() {
             let day = self.day();
             let mut scalar = true;
             for part in parts {
                 scalar &= part.display_scalar_kind(day.as_ref())?.is_some()
-                    && self.display_formulas.for_type(part).is_none()
                     && !part.subtype(&Type::builtin(BuiltinKind::Unit))?;
             }
             if scalar {
                 return json_text_value(value.sql);
             }
-            return self.displayed_alternatives(value, parts, rows, true);
+            return self.displayed_alternatives(value, parts, true);
         }
         let product = dtype.has_product_type();
-        let shown = self.displayed(value, &dtype, rows)?;
+        let shown = self.displayed(value, &dtype)?;
         Ok(if product {
             Sql::value(ValueOp::Coalesce, [shown, Sql::text("null")])
         } else {
@@ -212,7 +214,6 @@ impl Planner<'_> {
         &mut self,
         value: Value,
         parts: &[Type],
-        rows: RowsId,
         json: bool,
     ) -> Result<Sql> {
         let products = parts
@@ -253,9 +254,9 @@ impl Planner<'_> {
                 continue;
             }
             let shown = if json {
-                self.json_value(value.clone(), part, rows)?
+                self.json_value(value.clone(), part)?
             } else {
-                let shown = self.displayed(value.clone(), part, rows)?;
+                let shown = self.displayed(value.clone(), part)?;
                 text_of(shown)?
             };
             if when.constant_bool() == Some(true) && arms.is_empty() {
@@ -275,36 +276,33 @@ impl Planner<'_> {
         value: Value,
         parts: &[Type],
         unit: &Type,
-        rows: RowsId,
     ) -> Result<Sql> {
         let day = self.day();
         if parts.iter().any(|part| part.has_product_type()) {
-            return self.displayed_alternatives(value, parts, rows, false);
+            return self.displayed_alternatives(value, parts, false);
         }
         let mut scalars = BTreeSet::new();
         let mut scalar_carrier: Option<PhysicalType> = None;
         let mut branches = Vec::new();
         let mut has_unit = false;
         for part in parts {
-            if self.display_formulas.for_type(part).is_none() {
-                if part.subtype(unit)? {
-                    has_unit = true;
-                    continue;
-                }
-                if let Some(kind) = part.display_scalar_kind(day.as_ref())? {
-                    let physical = PhysicalType::logical(part)?;
-                    scalar_carrier =
-                        Some(scalar_carrier.map_or(physical, |old| old.common(physical)));
-                    scalars.insert(kind);
-                    continue;
-                }
+            if part.subtype(unit)? {
+                has_unit = true;
+                continue;
+            }
+            if let Some(kind) = part.display_scalar_kind(day.as_ref())? {
+                let physical = PhysicalType::logical(part)?;
+                scalar_carrier =
+                    Some(scalar_carrier.map_or(physical, |old| old.common(physical)));
+                scalars.insert(kind);
+                continue;
             }
 
             let when = self.type_matches(&value, part)?;
             if when.constant_bool() == Some(false) {
                 continue;
             }
-            let shown = self.displayed(value.clone(), part, rows)?;
+            let shown = self.displayed(value.clone(), part)?;
             branches.push((when, shown.clone(), scalar_kind(&shown)));
         }
         if branches.is_empty() && !has_unit && scalars.len() == 1 {
@@ -338,17 +336,16 @@ impl Planner<'_> {
             .collect::<Result<Vec<_>>>()?;
         let default = match (scalars.len(), scalars.first()) {
             (0, _) => Sql::null(),
-            (1, Some(&kind)) if textual => text(value.sql.clone(), &[kind])?,
-            // Only scalar alternatives belong in the default. The logical
-            // value can also carry nominal identities as products, even when
-            // those identities have the same scalar display type. Refinement
-            // selects the scalar payload; display of facts is owned above.
-            (1, _) => scalar::refine(
-                &value.sql,
-                value.sql.physical(),
-                scalar_carrier.expect("a scalar alternative"),
-                None,
-            )?,
+            (1, Some(&kind)) => {
+                // The scalar arm can share its input with a tagged nominal fact.
+                let selected = scalar::refine(
+                    &value.sql,
+                    value.sql.physical(),
+                    scalar_carrier.expect("a scalar alternative"),
+                    None,
+                )?;
+                if textual { text(selected, &[kind])? } else { selected }
+            }
             _ if textual => text(
                 value.sql.clone(),
                 &scalars.iter().copied().collect::<Vec<_>>(),
@@ -371,54 +368,4 @@ impl Planner<'_> {
         })
     }
 
-    /// Read the formula selected for the logical type of the reference.
-    fn label(
-        &mut self,
-        fact: &Value,
-        dtype: &Type,
-        formula: &DisplayFormula,
-        rows: RowsId,
-        json: bool,
-    ) -> Result<Sql> {
-        match self.carried_metric(&formula.cell, fact, dtype)? {
-            Some(label) => self.shown_label(None, label, formula, rows, json),
-            None => {
-                let label = self.apply_on_typed_fact(&formula.cell, fact, dtype, rows)?;
-                self.shown_label(Some(fact), label, formula, rows, json)
-            }
-        }
-    }
-
-    /// The formula's result is presented by its own type. An absent
-    /// reference has no label, even if the formula is a constant.
-    fn shown_label(
-        &mut self,
-        fact: Option<&Value>,
-        label: Value,
-        formula: &DisplayFormula,
-        rows: RowsId,
-        json: bool,
-    ) -> Result<Sql> {
-        let dtype = &formula.result;
-        let day = self.day();
-        let label = if dtype.display_scalar_kind(day.as_ref())? == Some(StorageKind::Date) {
-            let shown = scalar::model_cast(&label.sql, label.sql.physical(), PhysicalType::Date, None)?;
-            label.with_sql(shown)
-        } else {
-            label
-        };
-        let shown = if json && !formula.explicit {
-            self.json_value(label, dtype, rows)?
-        } else {
-            let shown = self.displayed(label, dtype, rows)?;
-            if json { json_text_value(shown)? } else { shown }
-        };
-        Ok(match fact {
-            Some(fact) => Sql::case(
-                [(fact.sql.clone().is_null(false), Self::missing_display(json))],
-                shown,
-            ),
-            None => shown,
-        })
-    }
 }

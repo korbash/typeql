@@ -16,23 +16,23 @@ V:declare("country", tq.String | nil)
 history.User=tq.one_of{V, State("deleted")}
 local H=history.User
 local h=H:materialized_as{database="dwh",table="USERS_HISTORY",changes={input={database="raw",table="USERS"}}}
-h.id=H.id
+h.id=H.key.id.key[1]
 h.revision=H.revision
 h.VERSION=H.version
 h.GENERATION=H.batch.generation
-h.BATCH_ID=H.batch.id
+h.BATCH_ID=H.batch.batch_id
 h.MANAGER_ID = H.manager_id
 h.COUNTRY = H.country
 dwh.USERS_HISTORY=h
 shop.User=H:current()
 local User=shop.User
 local u = User:materialized_as{database="dwh",table="USERS",refresh={mode="incremental"}}
-u.ID = User.id
+u.ID = User.id.key[1]
 u.VERSION=User.version
 u.MANAGER_ID = User.manager_id
 u.COUNTRY = User.country
 dwh.USERS=u
-User.manager = User.id:inverse(User.manager_id)
+User.manager = User.id.key[1]:inverse(User.manager_id)
 User.manager_country = User.manager.country
 User.grand_country = User.manager.manager_country
 User.country_alias = User.grand_country
@@ -47,11 +47,10 @@ const JOINS: &str = "
 
 fn exercise(output: &str, columns: &str, oracle: &str, first_change: impl FnOnce(&Run)) {
     let c = Case::new(&(USERS.to_owned() + output));
+    c.format("USERS", 1, &[("MANAGER_ID", "INTEGER", "manager_id"), ("COUNTRY", "TEXT", "country")]);
     c.raw
         .execute_batch(
-            "ALTER TABLE USERS ADD COLUMN MANAGER_ID INTEGER NOT NULL;
-         ALTER TABLE USERS ADD COLUMN COUNTRY TEXT;
-         INSERT INTO USERS(_batch_id,ID,MANAGER_ID,COUNTRY) VALUES
+            "INSERT INTO USERS_V1(_batch_id,ID,MANAGER_ID,COUNTRY) VALUES
            (1,1,2,'a'),   (1,2,3,'b'),
            (1,3,3,'red'), (1,4,4,'blue'),
            (1,5,1,'c'),   (1,6,4,'d');",
@@ -77,7 +76,7 @@ fn exercise(output: &str, columns: &str, oracle: &str, first_change: impl FnOnce
     // 5 -> 1 -> 2 -> 3 -> 3. Neither 1 nor 5 points directly to 3.
     c.raw
         .execute_batch(
-            "INSERT INTO USERS(_batch_id,ID,MANAGER_ID,COUNTRY)
+            "INSERT INTO USERS_V1(_batch_id,ID,MANAGER_ID,COUNTRY)
          VALUES (2,3,3,'blue');",
         )
         .unwrap();
@@ -85,7 +84,7 @@ fn exercise(output: &str, columns: &str, oracle: &str, first_change: impl FnOnce
     // Move the intermediate reference and change its new target together.
     c.raw
         .execute_batch(
-            "INSERT INTO USERS(_batch_id,ID,MANAGER_ID,COUNTRY)
+            "INSERT INTO USERS_V1(_batch_id,ID,MANAGER_ID,COUNTRY)
          VALUES (3,2,4,'b'), (3,4,4,'green');",
         )
         .unwrap();
@@ -93,7 +92,7 @@ fn exercise(output: &str, columns: &str, oracle: &str, first_change: impl FnOnce
     // A real NULL updates an existing slot and drops a scalar group.
     c.raw
         .execute_batch(
-            "INSERT INTO USERS(_batch_id,ID,MANAGER_ID,COUNTRY)
+            "INSERT INTO USERS_V1(_batch_id,ID,MANAGER_ID,COUNTRY)
          VALUES (4,4,4,NULL);",
         )
         .unwrap();
@@ -110,7 +109,7 @@ fn repeated_self_reference_preserves_each_named_hop() {
     exercise(
         r#"
 local t = User:materialized_as{database="dwh", table="RESULTS", refresh={mode="incremental"}}
-t.ID = User.id
+t.ID = User.id.key[1]
 t.DIRECT = User.manager.country
 t.GRAND = User.manager.manager_country
 t.DEEP = User.manager.country_alias
@@ -136,7 +135,7 @@ fn nested_property_moves_facts_across_a_filter() {
         r#"
 local blue = User:filter(User.manager.manager_country:eq("blue"))
 local t = blue:materialized_as{database="dwh", table="RESULTS", refresh={mode="incremental"}}
-t.ID = blue.id
+t.ID = blue.id.key[1]
 t.COUNTRY = blue.country
 dwh.RESULTS = t
 "#,

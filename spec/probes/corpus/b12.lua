@@ -9,9 +9,9 @@ local W2 = tq.use("probe_w2").build(s, dwh)
 local T, t = W2.T, W2.t
 local O = tq.file_namespace("output")
 
-local lr = ref:lag{order_by = deal.id}
+local lr = ref:lag{order_by = deal.id.key[1]}
 local out = Deal:with_namespace(O)
-out.id = deal.id
+out.identifier = deal.id.key[1]
 out.same = lr:eq(ref)
-out.lp = deal.amt:lag{partition_by = ref, order_by = deal.id}
+out.lp = deal.amt:lag{partition_by = ref, order_by = deal.id.key[1]}
 return out

@@ -40,7 +40,7 @@ export:
 persistence:
   claim: ""
 
-# Existing supplier database, including SCHEMAS and BATCHES. The server
+# Existing supplier database, including the history input tables and BATCHES. The server
 # writes the registry. Mount all three claims on the same node. For local
 # storage, pre-bind them there or use WaitForFirstConsumer. SQLite only:
 # keep claim empty for the Snowflake profile.
@@ -135,7 +135,7 @@ nodeSelector: {}
 tolerations: []
 affinity: {}
 
-# Additional volumes, e.g. a ConfigMap for TYPEQL_REFRESH_SCHEMA_APPROVALS.
+# Additional volumes.
 # Keep mounts outside the chart-owned paths.
 extraVolumes: []
 extraVolumeMounts: []

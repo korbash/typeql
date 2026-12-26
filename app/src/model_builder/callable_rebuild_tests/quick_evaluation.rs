@@ -45,9 +45,8 @@ fn owner_vm_hwm_kib() -> Option<u64> {
 
 const SCHEMA: &str = r#"
 local ns = tq.namespace('sales')
-ns.Deal = tq.dimension()
+ns.Deal = tq.dimension{key=tq.Integer}
 local row = ns.Deal:with_namespace(ns)
-row:declare('id', tq.Integer, {inverse=true})
 row:declare('amount', tq.Number)
 row:declare('fee', tq.Number)
 "#;
@@ -66,12 +65,12 @@ fn storage(shift: bool) -> String {
 local sales = tq.use('sales')
 local db = tq.namespace('storage')
 local a = sales.Deal:materialized_as{{database='fixture', table='QUICK_A'}}
-a.ID = a.id
+a.ID = a.id.key[1]
 a.AMOUNT = a.amount
 {}
 db.A = a
 local b = sales.Deal:materialized_as{{database='fixture', table='QUICK_B'}}
-b.ID = b.id
+b.ID = b.id.key[1]
 b.AMOUNT = b.amount
 {}
 db.B = b
@@ -106,7 +105,7 @@ return row
             Some(&format!(
                 r#"
 local ns = tq.namespace('extra{i}')
-ns.Item = tq.dimension()
+ns.Item = tq.dimension{{key=tq.Integer}}
 local item = ns.Item:with_namespace(ns)
 for i=1,8 do item:declare('field'..i, tq.String) end
 "#
@@ -239,7 +238,7 @@ fn measure(n: usize) {
     let changed = phase("formula", Some(("formula.lua", &formula)), "QUICK_A");
     assert_ne!(changed, cold);
     let rebound = phase("binding", Some(("storage.lua", &storage(true))), "QUICK_B");
-    let extra = "local ns = tq.namespace('aside')\nns.Other = tq.dimension()";
+    let extra = "local ns = tq.namespace('aside')\nns.Other = tq.dimension{key=tq.Integer}";
     assert_eq!(
         phase("unrelated", Some(("aside.lua", extra)), "QUICK_B"),
         rebound

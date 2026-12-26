@@ -552,12 +552,25 @@ impl Graph {
             {
                 cell = domain;
                 source = None;
+                // A formula prepared by the author reports its error on its
+                // own line. A field taken from the branches of a union or a
+                // generated projection has no line: the publication is where
+                // its error is reported.
+                let mut reported = BTreeSet::new();
+                for (name, field) in &prepared {
+                    let own = crate::context::with(|c| c.store.cell_users(field))?
+                        .into_iter()
+                        .any(|user| matches!(user, crate::storage::CellUser::Name { key: Key::Diagnostic { .. }, .. }));
+                    if own {
+                        reported.insert(name.clone());
+                    }
+                }
                 let constructor = crate::context::with(|c| c.store.formula(&cell))?
                     .ok_or("missing prepared domain formula")?
                     .operation;
                 if matches!(
                     constructor,
-                    Operation::OneOf | Operation::History | Operation::Current | Operation::Image
+                    Operation::OneOf | Operation::History | Operation::FamilyHistory(_) | Operation::KnownKeys | Operation::Current | Operation::Image
                 ) {
                     let mut explicit = Vec::new();
                     for (name, field) in &prepared {
@@ -575,7 +588,7 @@ impl Graph {
                             Err(error)
                                 if matches!(
                                     constructor,
-                                    Operation::Image | Operation::OneOf | Operation::History
+                                    Operation::Image | Operation::OneOf | Operation::History | Operation::FamilyHistory(_)
                                 ) && explicit.is_empty()
                                     && !error.invalidates_command() =>
                             {
@@ -626,10 +639,11 @@ impl Graph {
                 fields = self.prepare_export_fields(
                     &cell,
                     prepared.iter().map(|(name, cell)| (name.as_str(), cell)),
+                    &reported,
                     fields_namespace,
                     location,
                 )?;
-                if matches!(constructor, Operation::History) && self.error_message(&cell)?.is_none()
+                if matches!(constructor, Operation::History | Operation::FamilyHistory(_)) && self.error_message(&cell)?.is_none()
                 {
                     batch_roles = self.prepare_batch_fields(cell, fields_namespace, location)?;
                 }

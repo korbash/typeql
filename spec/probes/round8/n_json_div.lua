@@ -7,6 +7,6 @@ local W = tq.use("probe_w4").build(s, dwh)
 local N, n, Mm, mm = W.N, W.n, W.Mm, W.mm
 local O = tq.file_namespace("output")
 local out = N:with_namespace(O)
-out.id = n.id
+out.identifier = n.id.key[1]
 out.v = tq.tuple(n.i / 3, (n.i / 3):to_string())
 return out

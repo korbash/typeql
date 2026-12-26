@@ -246,7 +246,7 @@
             "description": "Names the server forwards to the adapter, except those the chart or the image own and the fault injection TYPEQL_REFRESH_FAIL.",
             "enum": [
               "TYPEQL_REFRESH_BATCHES",
-              "TYPEQL_REFRESH_PAUSED_AT", "TYPEQL_REFRESH_SCHEMA_APPROVALS",
+              "TYPEQL_REFRESH_PAUSED_AT",
               "TYPEQL_REFRESH_DELIVERY", "LANG", "LC_ALL", "TZ"
             ]
           },
@@ -309,7 +309,7 @@
           "$ref": "#/definitions/snowflakeName"
         },
         "source": {
-          "description": "Input schema with SCHEMAS and BATCHES.",
+          "description": "Input schema with the history input tables and BATCHES.",
           "$ref": "#/definitions/snowflakeName"
         },
         "slots": {

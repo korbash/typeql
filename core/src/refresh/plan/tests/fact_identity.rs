@@ -85,9 +85,9 @@ fn filtering_keeps_the_declared_id_and_its_carrier() -> Result<()> {
     let model = model(true)?;
     let base = model.refresh_plan(&request("copy"))?.definition;
     let events = model.refresh_plan(&request("events"))?.definition;
-    let (old_events, old) = filtered_keys(Some(3), "id")?;
-    let (new_events, new) = filtered_keys(Some(2), "id")?;
-    let (one_event, singleton) = filtered_keys(None, "id")?;
+    let (old_events, old) = filtered_keys(Some(3), "serial")?;
+    let (new_events, new) = filtered_keys(Some(2), "serial")?;
+    let (one_event, singleton) = filtered_keys(None, "serial")?;
     let (other_events, other) = filtered_keys(Some(3), "alternate")?;
     let key = |d: &Definition| d.slots.iter().find(|s| s.name == "ID").unwrap().clone();
     for source in [&old_events, &new_events, &one_event] {

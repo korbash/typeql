@@ -9,8 +9,8 @@ local W2 = tq.use("probe_w2").build(s, dwh)
 local T, t = W2.T, W2.t
 local O = tq.file_namespace("output")
 local e = deal.amt
-for i = 1, 600 do e = deal:case{{deal.id:gt(i), e}, default = i} end
+for i = 1, 600 do e = deal:case{{deal.id.key[1]:gt(i), e}, default = i} end
 local out = Deal:with_namespace(O)
-out.id = deal.id
+out.identifier = deal.id.key[1]
 out.big = e
 return out

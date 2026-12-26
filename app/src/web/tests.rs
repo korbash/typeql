@@ -1,4 +1,5 @@
 use super::*;
+mod refresh;
 const ACCESS: &str = "1111111111111111111111111111111111111111111111111111111111111111";
 fn client_builder() -> reqwest::ClientBuilder {
     let mut headers = reqwest::header::HeaderMap::new();
@@ -151,6 +152,21 @@ async fn post(
         .unwrap()
 }
 
+const HTTP_MODEL: &str = r#"
+local ns=tq.namespace('core')
+ns.Item=tq.dimension{key=tq.Number}
+local Item=ns.Item:with_namespace(ns)
+Item:declare('field',tq.String)
+tq.use(ns)
+local dwh=tq.namespace('dwh')
+local t=ns.Item:materialized_as{database='main',table='items'}
+t.id=t.id.key[1];t.field=t.field
+dwh.ITEMS=t
+ns.Item:require_storage()
+local observed=ns.Item.field
+return ns.Item
+"#;
+
 struct PendingBackend {
     began: tokio::sync::mpsc::Sender<()>,
     cancelled: tokio::sync::mpsc::Sender<()>,
@@ -179,25 +195,7 @@ impl QueryBackend for PendingBackend {
 async fn http_disconnect_cancels_sql_and_releases_query_limit() {
     let repository = Path::new(env!("CARGO_MANIFEST_DIR")).parent().unwrap();
     let directory = Directory::new();
-    fs::write(
-        directory.0.join("model.lua"),
-        r#"
-local ns=tq.namespace('core')
-ns.Item=tq.dimension()
-local Item=ns.Item:with_namespace(ns)
-Item:declare('id',tq.Number,{inverse=true})
-Item:declare('field',tq.String)
-tq.use(ns)
-local dwh=tq.namespace('dwh')
-local t=ns.Item:materialized_as{database='main',table='items'}
-t.id=t.id;t.field=t.field
-dwh.ITEMS=t
-ns.Item:require_storage()
-local observed=ns.Item.field
-return ns.Item
-"#,
-    )
-    .unwrap();
+    fs::write(directory.0.join("model.lua"), HTTP_MODEL).unwrap();
     fs::write(
         directory.0.join("typeql.json"),
         json!({"library":repository}).to_string(),
@@ -449,7 +447,7 @@ async fn a_namespace_path_opens_the_current_publication_of_the_name() {
     let repository = Path::new(env!("CARGO_MANIFEST_DIR")).parent().unwrap();
     fs::write(
         directory.0.join("model.lua"),
-        "local ns=tq.namespace('deals')\nns.Deal=tq.dimension()\nns.Deal:with_namespace(ns):declare('amount',tq.Number)\nreturn true\n",
+        "local ns=tq.namespace('deals')\nns.Deal=tq.dimension{key=tq.Integer}\nns.Deal:with_namespace(ns):declare('amount',tq.Number)\nreturn true\n",
     )
     .unwrap();
     fs::write(

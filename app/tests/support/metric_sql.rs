@@ -1,14 +1,14 @@
 const DEALS: &str = r#"
 
 local ns=tq.use('metric_sql')
-ns.Deal=tq.dimension()
+ns.Deal=tq.dimension{key=tq.Number}
 local Deal=ns.Deal:with_namespace(ns)
-Deal:declare('id',tq.Number,{inverse=true})
+
 Deal:declare('country',tq.String|nil)
 Deal:declare('buyer',tq.String|nil)
 Deal:declare('amount',tq.Number|nil)
 local stored=ns.Deal:materialized_as{database='main',table='deals'}
-stored.id=Deal.id;stored.country=Deal.country;stored.buyer=Deal.buyer;stored.amount=Deal.amount
+stored.id=Deal.id.key[1];stored.country=Deal.country;stored.buyer=Deal.buyer;stored.amount=Deal.amount
 local tables=tq.namespace('metric_sql_tables')
 tables.DEALS=stored
 Deal:require_storage{from={tables.DEALS}}
@@ -31,15 +31,15 @@ fn catalog_keeps_country_without_deals_while_defined_revenue_drops_it() {
 local Deal=tq.namespace('metric_sql').Deal:with_namespace(tq.namespace('metric_sql'))
 local ns=tq.namespace('countries')
 tq.set_default_namespace(tq.file_namespace('group_keys'))
-ns.Country=tq.dimension()
+ns.Country=tq.dimension{key=tq.String}
 local Country=ns.Country:with_namespace(ns)
-Country:declare('id',tq.String,{inverse=true})
+Country.identifier=Country.id.key[1]
 local catalog=tq.catalog{schema=ns.Country,rows={{id='FR'},{id='RU'}}}
-catalog.id=Country.id
+catalog.id=Country.id.key[1]
 local tables=tq.namespace('country_tables')
 tables.COUNTRIES=catalog
-Country:with_namespace(ns:only{'id'}):require_storage{from={tables.COUNTRIES}}
-local key=Country.id:inverse(Deal.country)
+Country:with_namespace(ns:only{'identifier'}):require_storage{from={tables.COUNTRIES}}
+local key=Country.id.key[1]:inverse(Deal.country)
 local revenue=Deal.amount:sum{by=key}
 Country.revenue=revenue
 local views=tq.namespace('country_fixture_views')
@@ -71,9 +71,9 @@ return Country
         "tables":[deal_table(json!([{"id":1,"country":"RU","amount":10}]))],
         "queries":[
             {"name":"country catalog","sql":catalog["sql"],"parameters":catalog["parameters"],
-             "expected":[{"id":"FR","revenue":null},{"id":"RU","revenue":10}]},
+             "expected":[{"identifier":"FR","revenue":null},{"identifier":"RU","revenue":10}]},
             {"name":"defined revenue","sql":populated["sql"],"parameters":populated["parameters"],
-             "expected":[{"id":"RU","revenue":10}]}
+             "expected":[{"identifier":"RU","revenue":10}]}
         ]
     });
     assert_eq!(sql_execution::check(&fixture, false), 2);
@@ -297,7 +297,7 @@ fn fact_is_an_ordinary_metric_name_and_the_old_call_is_rejected() {
     let source = r#"
 
 local ns=tq.use('facts')
-ns.Row=tq.dimension()
+ns.Row=tq.dimension{key=tq.Integer}
 local row=ns.Row:with_namespace(ns)
 row:declare('fact',tq.String)
 local out=ns.Row:with_namespace(tq.file_namespace('out'))
@@ -403,8 +403,8 @@ local out=tq.file_namespace('output');tq.set_default_namespace(out)
     for (name, source, expected) in [
         (
             "ordinary",
-            "Large.id=large.id; return Large",
-            json!([{"id":2},{"id":3}]),
+            "Large.identifier=large.id.key[1]; return Large",
+            json!([{"identifier":2},{"identifier":3}]),
         ),
         (
             "grouped",
@@ -413,9 +413,9 @@ local out=tq.file_namespace('output');tq.set_default_namespace(out)
         ),
         (
             "membership",
-            "local rows=Deal:with_namespace(out); rows.id=Deal.id; rows.large=Deal:is(large); return rows",
-            json!([{"id":1,"large":false},{"id":2,"large":true},{"id":3,"large":true},
-                   {"id":4,"large":false},{"id":5,"large":false}]),
+            "local rows=Deal:with_namespace(out); rows.identifier=Deal.id.key[1]; rows.large=Deal:is(large); return rows",
+            json!([{"identifier":1,"large":false},{"identifier":2,"large":true},{"identifier":3,"large":true},
+                   {"identifier":4,"large":false},{"identifier":5,"large":false}]),
         ),
     ] {
         let source = format!("{prefix}{source}");
@@ -466,7 +466,7 @@ fn invalid_day_literal_names_the_day() {
     let source = r#"
 
 local ns=tq.file_namespace('typed_days')
-ns.Event=tq.dimension()
+ns.Event=tq.dimension{key=tq.Integer}
 local Event=ns.Event:with_namespace(ns)
 Event.day=tq.value(tq.Day,'2026-02-30')
 return Event
@@ -486,7 +486,7 @@ fn as_type_names_the_unproved_temporal_target() {
     let source = r#"
 
 local ns=tq.file_namespace('typed_casts')
-ns.Event=tq.dimension()
+ns.Event=tq.dimension{key=tq.Integer}
 local Event=ns.Event:with_namespace(ns)
 Event:declare('at',tq.Time)
 Event.hour=Event.at:as_type(tq.Hour)

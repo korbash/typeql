@@ -6,7 +6,7 @@ use typeql_core::read_model::{ExpressionRead, Namespace, Reference};
 const KNOWN: &str = r#"
 local shop = tq.use("shop")
 shop.WithChannel = shop.Deal.channel:defined()
-return shop.WithChannel:with_namespace(shop:only{"id", "channel"})
+return shop.WithChannel:with_namespace(shop:only{"identifier", "channel"})
 "#;
 
 fn publish(project: &mut Project) -> PublishedModel {
@@ -58,10 +58,10 @@ fn types(root: &Path, saved: &PublishedModel, stats: Option<&StatisticsSnapshot>
         json!(view)
     };
     let paid = display("paid.lua");
-    column(&paid, "id", "Integer", false);
+    column(&paid, "identifier", "Integer", false);
     column(&paid, "country", "Null | String", true);
     let known = display("known.lua");
-    column(&known, "id", "Integer", false);
+    column(&known, "identifier", "Integer", false);
     let narrowed = column(&known, "channel", "String", false);
     let completion = |set: &str, ty: &str| {
         let request = ExpressionRead {

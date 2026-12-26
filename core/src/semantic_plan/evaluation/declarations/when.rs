@@ -108,6 +108,10 @@ pub(crate) fn when_fields(
                 pending.push(inputs.next().ok_or(SAME_FACT)?);
                 static_targets(inputs, fetch)?;
             }
+            // A value taken on another fact, including a total.
+            Operation::Call {
+                method: Method::At, ..
+            } => return Err(SAME_FACT.into()),
             Operation::Call { method, .. } => {
                 return Err(
                     format!("declare option when does not support :{}()", method.name()).into(),

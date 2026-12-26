@@ -10,8 +10,8 @@ local T, t = W2.T, W2.t
 local O = tq.file_namespace("output")
 
 local out = T:with_namespace(O)
-out.id = t.id
+out.identifier = t.id.key[1]
 local mp = deal.amt:sum{by = deal.day}
 out.a = mp:asof(t.n)
-out.u = mp:asof(user.id:inverse(t.big):with_namespace(s).score)
+out.u = mp:asof(user.id.key[1]:inverse(t.big):with_namespace(s).score)
 return out

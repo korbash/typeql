@@ -14,9 +14,19 @@ impl Graph {
             operation,
         } = syntax;
         let name = operation.name();
+        let family = matches!(operation, SdkOperator::Family { .. });
         match self.sdk_operation(&site, &scope, operation, name) {
             Err(error) if !error.invalidates_command() => {
-                self.constructor_error(&site, name, error.to_string())
+                self.constructor_error(&site, name, error.to_string())?;
+                if family {
+                    // A bad declaration still owns both addresses. Reads on
+                    // objects must report the original error, not a missing handle.
+                    self.values.insert(
+                        format!("{}:objects", site.reference),
+                        self.values[&site.reference].clone(),
+                    );
+                }
+                Ok(())
             }
             result => result,
         }
@@ -31,6 +41,10 @@ impl Graph {
     ) -> Result<()> {
         use SdkOperator::*;
         match operation {
+            Family {
+                options,
+                argument_count,
+            } => self.family(site, options, argument_count),
             HistoryFamily {
                 namespace,
                 object,
@@ -42,6 +56,7 @@ impl Graph {
                 label,
                 argument_count,
             } => self.history_branch(site, family, label, argument_count),
+            Known { receiver, argument_count } => self.known_keys(site, receiver, argument_count),
             Current {
                 receiver,
                 argument_count,
@@ -135,6 +150,10 @@ impl Graph {
                     return Err("tuple position must be positive".into());
                 }
                 let receiver = self.syntax_cell(receiver)?;
+                if let Some(component) = Self::key_position(receiver, index as usize)? {
+                    self.values.insert(site.reference.clone(), AddressValue::Cell(component));
+                    return Ok(());
+                }
                 self.complete_expression(site, name, CellFormula {
                     operation: Operation::Member(cell_operation::Member {
                         name: Some(index.to_string()),
@@ -206,7 +225,9 @@ impl Graph {
             UnpublishedDimension => {
                 Err("local dimension must be exported before its references can be resolved".into())
             }
-            LocalDimension { arguments, parent } => self.check_local_parent(site, arguments, parent),
+            LocalDimension { arguments, parent, options } => {
+                self.check_local_parent(site, arguments, parent, options)
+            }
             NamedProduct { fields } => self.named_product(site, &fields),
             WithFieldsIn { namespace, fields } => self.field_destination(site, namespace, fields),
             UnknownApi { member } => Err(format!("tq.{member} is not part of the API").into()),
@@ -267,7 +288,7 @@ impl Graph {
             StaticType::Set(_) | StaticType::Error => Ok(cell),
             StaticType::Literal(dtype) => type_cell_for(&dtype, &mut complete),
             StaticType::Metric(_)
-                if matches!(operator, SetOperator::Intersection | SetOperator::Product) =>
+                if matches!(operator, SetOperator::PublicUnion | SetOperator::Intersection | SetOperator::Product) =>
             {
                 complete(CellFormula {
                     operation: Operation::Defined,

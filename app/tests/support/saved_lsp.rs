@@ -76,7 +76,11 @@ impl Lsp {
             .arg("--stdio")
             .current_dir(&root)
             .env("TYPEQL_SELECTED_LAUNCHER", "test")
-            .env("TYPEQL_EXPLORER_AUTOSTART", if autostart { "1" } else { "0" })
+            .env(
+                "TYPEQL_EXPLORER_AUTOSTART",
+                if autostart { "1" } else { "0" },
+            )
+            .envs(autostart.then(|| ("TYPEQL_SNOWFLAKE_OWNER", root.join("owner.json"))))
             .env_remove("TYPEQL_EXPLORER_URL")
             .env("TYPEQL_EDITOR_BRIDGE", "0")
             .env("TYPEQL_LSP_RESTRICT", if restricted { "1" } else { "0" })
@@ -238,7 +242,7 @@ pub(super) fn model(delay: f64, dtype: &str) -> String {
         let rounds = (delay * 300.0).ceil();
         format!("for i=1,{rounds} do local s=string.rep('x',1048576) end;")
     };
-    format!("\ntq.use('demo')\n{delay}\nlocal ns=tq.namespace('demo');ns.Item=tq.dimension()\nns.Item:with_namespace(ns):declare('field',tq.{dtype})\nlocal field=ns.Item.field\nreturn true\n")
+    format!("\ntq.use('demo')\n{delay}\nlocal ns=tq.namespace('demo');ns.Item=tq.dimension{{key=tq.Integer}}\nns.Item:with_namespace(ns):declare('field',tq.{dtype})\nlocal field=ns.Item.field\nreturn true\n")
 }
 
 pub(super) fn string_hover(reply: &Value) {

@@ -4,7 +4,7 @@
     "oracle": "manual",
     "columns": [
       {
-        "name": "id",
+        "name": "identifier",
         "nullable": false,
         "type": "Integer"
       },
@@ -49,7 +49,7 @@
       ]
     ],
     "metrics": {
-      "reads": {"inline:975bc0449e3f":2,"inline:cdb05686cdd3":1},
+      "reads": {"inline:975bc0449e3f":2,"inline:3b703e0c248f":1},
       "joins": 2,
       "grouping_sets": 0,
       "aggregations": 0,
@@ -85,7 +85,7 @@
     "oracle": "manual",
     "columns": [
       {
-        "name": "id",
+        "name": "identifier",
         "nullable": false,
         "type": "Integer"
       },
@@ -130,7 +130,7 @@
       ]
     ],
     "metrics": {
-      "reads": {"inline:975bc0449e3f":2,"inline:cdb05686cdd3":1},
+      "reads": {"inline:975bc0449e3f":2,"inline:3b703e0c248f":1},
       "joins": 2,
       "grouping_sets": 0,
       "aggregations": 0,
@@ -142,13 +142,13 @@
     "oracle": "manual",
     "columns": [
       {
-        "name": "id",
+        "name": "identifier",
         "nullable": false,
         "type": "Integer"
       },
       {
         "name": "x",
-        "nullable": true,
+        "nullable": false,
         "type": "String"
       }
     ],
@@ -189,7 +189,7 @@
     "metrics": {
       "reads": {
         "inline:6d47a92f81ee": 1,
-        "inline:9de62e422937": 1,
+        "inline:ce058a0114bb": 1,
         "inline:bb2511bc141f": 1
       },
       "joins": 2,
@@ -203,13 +203,13 @@
     "oracle": "manual",
     "columns": [
       {
-        "name": "id",
+        "name": "identifier",
         "nullable": false,
         "type": "Integer"
       },
       {
         "name": "x",
-        "nullable": true,
+        "nullable": false,
         "type": "String"
       }
     ],
@@ -250,7 +250,7 @@
     "metrics": {
       "reads": {
         "inline:6d47a92f81ee": 1,
-        "inline:9de62e422937": 1,
+        "inline:ce058a0114bb": 1,
         "inline:bb2511bc141f": 1
       },
       "joins": 2,
@@ -265,7 +265,7 @@
     "diagnostics": [
       {
         "code": "module_failure",
-        "line": 559,
+        "line": 558,
         "message": "formula nesting depth exceeds 1024",
         "path": "project.lua"
       }
@@ -276,13 +276,13 @@
     "oracle": "manual",
     "columns": [
       {
-        "name": "id",
+        "name": "identifier",
         "nullable": false,
         "type": "Integer"
       },
       {
         "name": "x",
-        "nullable": true,
+        "nullable": false,
         "type": "String"
       }
     ],
@@ -323,7 +323,7 @@
     "metrics": {
       "reads": {
         "inline:6d47a92f81ee": 1,
-        "inline:9de62e422937": 1,
+        "inline:ce058a0114bb": 1,
         "inline:bb2511bc141f": 1
       },
       "joins": 2,

@@ -20,7 +20,7 @@ tq.namespace("literal_case_probes").build = function(family, count)
   if family == "ualts_ref" then
     for _, name in ipairs{"Alpha", "Beta", "Gamma"} do
       local _, target = base(name, tq.Integer, {}, {{ID = 1}})
-      references[#references + 1] = target.id:inverse(source.ref)
+      references[#references + 1] = target.id.key[1]:inverse(source.ref)
     end
   end
   local branches = {}
@@ -44,7 +44,7 @@ tq.namespace("literal_case_probes").build = function(family, count)
     end
     branches.default = source.code + source.amount:coalesce(500)
     local out = Source:with_namespace(tq.file_namespace("output"))
-    out.id = source.id
+    out.identifier = source.id.key[1]
     out.value = Source:case(branches)
     return out
   end
@@ -63,7 +63,7 @@ tq.namespace("literal_case_probes").build = function(family, count)
   end
   local value = Source:case(branches)
   local out = Source:with_namespace(tq.file_namespace("output"))
-  out.id = source.id
+  out.identifier = source.id.key[1]
   if family == "eqmap" then
     out.label = value
   else

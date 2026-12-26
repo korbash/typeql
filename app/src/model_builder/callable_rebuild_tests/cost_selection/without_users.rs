@@ -56,14 +56,14 @@ fn both_planners_can_read_stored_country_without_a_user_source() {
                 json!(columns),
                 json!([
                     {"name":"country", "type":"String", "nullable":true},
-                    {"name":"id", "type":"Integer", "nullable":false}
+                    {"name":"identifier", "type":"Integer", "nullable":false}
                 ])
             );
             let mut stmt = db.prepare(&sql(&plan)).unwrap();
             let mut rows = stmt
                 .query_map([], |r| {
                     Ok((
-                        r.get::<_, i64>("id")?,
+                        r.get::<_, i64>("identifier")?,
                         r.get::<_, Option<String>>("country")?,
                     ))
                 })
@@ -95,11 +95,11 @@ fn both_planners_can_read_stored_country_without_a_user_source() {
         );
         assert_eq!(
             json!(ids.query.result_columns),
-            json!([{"name":"id", "type":"Integer", "nullable":false}])
+            json!([{"name":"identifier", "type":"Integer", "nullable":false}])
         );
         let mut stmt = db.prepare(&sql(&ids)).unwrap();
         let mut rows = stmt
-            .query_map([], |r| r.get::<_, i64>("id"))
+            .query_map([], |r| r.get::<_, i64>("identifier"))
             .unwrap()
             .collect::<Result<Vec<_>, _>>()
             .unwrap();
@@ -121,7 +121,7 @@ local D = shop.Deal:with_namespace(shop)
 local other = shop.Deal:materialized_as{
     database = "dwh", table = "SECOND_WIDE", max_lag = tq.minutes(30),
 }
-other.ID = D.id
+other.ID = D.id.key[1]
 other.KIND = D.kind
 other.STATUS = D.status
 other.COUNTRY = D.buyer.country
@@ -147,7 +147,7 @@ dwh.SECOND_WIDE = other
         let mut rows = stmt
             .query_map([], |r| {
                 Ok((
-                    r.get::<_, i64>("id")?,
+                    r.get::<_, i64>("identifier")?,
                     r.get::<_, Option<String>>("country")?,
                 ))
             })

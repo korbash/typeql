@@ -26,6 +26,6 @@ local h8 = d.ds:to_date():gt(tq.value(tq.Day, "2000-01-08")):choose(tq.tuple(h7,
 local h9 = d.ds:to_date():gt(tq.value(tq.Day, "2000-01-09")):choose(tq.tuple(h8, 9), nil)
 local h10 = d.ds:to_date():gt(tq.value(tq.Day, "2000-01-10")):choose(tq.tuple(h9, 10), nil)
 local out = D:with_namespace(O)
-out.id = d.id
+out.identifier = d.id.key[1]
 out.c = d.ok:choose(h10, nil)
 return out

@@ -11,8 +11,8 @@ local O = tq.file_namespace("output")
 
 local parts = {}
 local out = T:with_namespace(O)
-out.id = t.id
-local acc = t.id * 0
+out.identifier = t.id.key[1]
+local acc = t.id.key[1] * 0
 for i = 1, 15 do
   acc = acc + t:case{{t.ok, t.ds:to_date():to_year():to_number()}, default = i}
 end

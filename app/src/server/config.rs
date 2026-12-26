@@ -113,7 +113,6 @@ impl Config {
             "TYPEQL_REFRESH_RAW",
             "TYPEQL_REFRESH_BATCHES",
             "TYPEQL_REFRESH_PAUSED_AT",
-            "TYPEQL_REFRESH_SCHEMA_APPROVALS",
             "TYPEQL_REFRESH_DELIVERY",
         ]
         .iter()

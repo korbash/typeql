@@ -6,11 +6,9 @@ use typeql_core::{interrupt, CoreError, PublishedModel};
 
 const SCHEMA: &str = r#"
 local n = tq.namespace('sales')
-n.User = tq.dimension()
-n.User:with_namespace(n):declare('id', tq.Integer, {inverse=true})
-n.Deal = tq.dimension()
+n.User = tq.dimension{key=tq.Integer}
+n.Deal = tq.dimension{key=tq.Integer}
 local d = n.Deal:with_namespace(n)
-d:declare('id', tq.Integer, {inverse=true})
 d:declare('amount', tq.Integer)
 d:declare('fee', tq.Integer | nil)
 d:declare('buyer', n.User)
@@ -21,16 +19,16 @@ const STORAGE: &str = r#"
 local n = tq.use('sales')
 local w = tq.namespace('warehouse')
 local u = n.User:materialized_as{database='fixture', table='PEOPLE'}
-u.ID = u.id
+u.ID = u.id.key[1]
 w.Users = u
 local a = n.Deal:materialized_as{database='fixture', table='PRICES'}
-a.ID = a.id
+a.ID = a.id.key[1]
 a.AMOUNT = a.amount
-a.BUYER = a.buyer.id
-a.SELLER = a.seller.id
+a.BUYER = a.buyer.id.key[1]
+a.SELLER = a.seller.id.key[1]
 w.Prices = a
 local b = n.Deal:materialized_as{database='fixture', table='CHARGES'}
-b.ID = b.id
+b.ID = b.id.key[1]
 b.FEE = b.fee
 w.Charges = b
 n.Deal:require_storage{from={w.Prices, w.Charges}}
@@ -40,11 +38,11 @@ const COMBINED: &str = r#"
 local n = tq.use('sales')
 local w = tq.namespace('warehouse')
 local c = n.Deal:materialized_as{database='fixture', table='COMBINED'}
-c.ID = c.id
+c.ID = c.id.key[1]
 c.AMOUNT = c.amount
 c.FEE = c.fee
-c.BUYER = c.buyer.id
-c.SELLER = c.seller.id
+c.BUYER = c.buyer.id.key[1]
+c.SELLER = c.seller.id.key[1]
 "#;
 
 fn view(name: &str, factor: i64, filter: &str) -> String {
@@ -53,7 +51,7 @@ fn view(name: &str, factor: i64, filter: &str) -> String {
 local d = tq.use('sales').User
 tq.use('metrics')
 local out = d:with_namespace(tq.namespace('{name}'))
-out.id = d.id
+out.identifier = d.id.key[1]
 out.score = d.prefix * {factor}
 return d{filter}:with_namespace(tq.namespace('{name}'))
 "#
@@ -205,7 +203,7 @@ fn observe(projection: &CompiledProjection) -> Value {
     let mut rows = statement
         .query_map([], |row| {
             Ok((
-                row.get::<_, i64>("id")?,
+                row.get::<_, i64>("identifier")?,
                 row.get::<_, Option<i64>>("score")?,
             ))
         })
@@ -303,15 +301,14 @@ fn single_identity_group_translates_only_the_requested_choice() {
 local n = tq.namespace("items")
 tq.set_default_namespace(n)
 tq.use(n)
-n.Item = tq.dimension()
+n.Item = tq.dimension{key=tq.Integer}
 local d = n.Item
-d:declare("id", tq.Integer, {inverse=true})
 d:declare("x", tq.Integer)
 local w = tq.namespace("warehouse")
 for i = 1, 8 do
     local name = "ITEMS_" .. i
     local t = d:materialized_as{database="fixture", table=name}
-    t.ID = t.id
+    t.ID = t.id.key[1]
     t.X = t.x
     w[name] = t
 end
@@ -354,7 +351,7 @@ fn forced_choices_span_only_usable_identity_groups() {
 local n = tq.namespace("items")
 tq.set_default_namespace(n)
 tq.use(n)
-n.Item = tq.dimension()
+n.Item = tq.dimension{key=tq.Integer}
 local d = n.Item
 d:declare("a", tq.Integer, {inverse=true})
 d:declare("b", tq.Integer, {inverse=true})
@@ -506,7 +503,7 @@ fn readers_recheck_roles_and_newly_published_sources() {
     let filtered = view(
         "second",
         3,
-        ":filter(d.id:gt(tq.Integer:parameter('lim', 'minimum ID')))",
+        ":filter(d.id.key[1]:gt(tq.Integer:parameter('lim', 'minimum ID')))",
     );
     project.write("b.lua", Some(&filtered));
     let subset = Snapshot::new(&mut project);

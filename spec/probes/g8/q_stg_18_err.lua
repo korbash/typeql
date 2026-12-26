@@ -43,7 +43,7 @@ n[8] = P:case{{n[1], n[7]}, {p.e, p.c}}
 n[9] = n[5]:or_(p.e)
 n[10] = n[9]:eq(n[8])
 n[11] = n[5]:choose(q2, q2)
-n[12] = n[6]:lag{partition_by = p.g, order_by = p.id}
+n[12] = n[6]:lag{partition_by = p.g, order_by = p.id.key[1]}
 n[13] = n[12]:coalesce(n[3], 0)
 n[14] = n[13]:eq(n[4])
 n[15] = n[10]:choose(q, n[11])

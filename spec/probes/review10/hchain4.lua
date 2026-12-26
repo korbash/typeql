@@ -12,8 +12,8 @@ local Cal, cal = base("Cal", tq.Day, {name = tq.String}, {
   {ID = tq.value(tq.Day, "2026-01-03"), NAME = "jan3"}})
 local Num, num = base("Num", tq.Integer, {name = tq.String}, {{ID = 1, NAME = "one"}, {ID = 2, NAME = "two"}, {ID = 3, NAME = "three"}})
 local O = tq.file_namespace("output")
-local function cn(k) return cal.id:inverse(k):with_namespace(s) end
-local function nn(k) return num.id:inverse(k):with_namespace(s) end
+local function cn(k) return cal.id.key[1]:inverse(k):with_namespace(s) end
+local function nn(k) return num.id.key[1]:inverse(k):with_namespace(s) end
 local v0 = P:with_namespace(s)
 s.V1 = P:filter(v0.c:ne(2):and_(cn(v0.ds:to_date()).name:ne("jan3")))
 local v1 = s.V1:with_namespace(s)
@@ -24,6 +24,6 @@ local v3 = s.V3:with_namespace(s)
 s.V4 = s.V3:filter(nn(v3.d * 4 + 1 - 4 * v3.d).name:ne("zz"))
 local v4 = s.V4:with_namespace(s)
 local out = s.V4:with_namespace(O)
-out.id = v4.id
+out.identifier = v4.id.key[1]
 out.f = cn(v4.ds:to_date()).name
 return out

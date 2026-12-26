@@ -1,7 +1,7 @@
 {
   "01_bigint_basic": {
     "columns": [
-      "id",
+      "identifier",
       "is_larger_id",
       "plus1",
       "txt"
@@ -32,7 +32,7 @@
       "bid",
       "buyer",
       "cnt",
-      "id",
+      "identifier",
       "mn",
       "mx",
       "name",
@@ -41,7 +41,7 @@
     "rows": [
       [
         "9007199254740993",
-        "9007199254740993",
+        "{\"type\":{\"@base\":[\"s\",\"U\"]},\"key\":[9007199254740993]}",
         2,
         "9007199254740993",
         1,
@@ -51,7 +51,7 @@
       ],
       [
         "9007199254740992",
-        "9007199254740992",
+        "{\"type\":{\"@base\":[\"s\",\"U\"]},\"key\":[9007199254740992]}",
         1,
         "9007199254740992",
         "9007199254740992",
@@ -65,7 +65,7 @@
     "columns": [
       "cmp",
       "div",
-      "id",
+      "identifier",
       "inv",
       "kx",
       "mix"
@@ -110,7 +110,7 @@
       "avgk",
       "cmp",
       "div",
-      "id",
+      "identifier",
       "inv",
       "kx",
       "mix",
@@ -185,7 +185,7 @@
   },
   "05_union_numeric_widen": {
     "columns": [
-      "id",
+      "identifier",
       "pos",
       "txt",
       "x"
@@ -222,7 +222,7 @@
   },
   "05b_numeric_text": {
     "columns": [
-      "id",
+      "identifier",
       "pos",
       "txt",
       "x"
@@ -262,7 +262,7 @@
       "co",
       "empty",
       "has_q",
-      "id",
+      "identifier",
       "isnull",
       "s",
       "up"
@@ -338,7 +338,7 @@
       "after",
       "day",
       "hour",
-      "id",
+      "identifier",
       "month",
       "notb",
       "t",
@@ -382,7 +382,7 @@
       "after",
       "day",
       "hour",
-      "id",
+      "identifier",
       "month",
       "notb",
       "t",
@@ -450,7 +450,7 @@
   },
   "09_filter_chain_cast": {
     "columns": [
-      "id",
+      "identifier",
       "p"
     ],
     "rows": [
@@ -462,7 +462,7 @@
   },
   "10_guard_via_join": {
     "columns": [
-      "id",
+      "identifier",
       "p"
     ],
     "rows": [
@@ -474,7 +474,7 @@
   },
   "11_case_guard_cast": {
     "columns": [
-      "id",
+      "identifier",
       "tot",
       "v"
     ],
@@ -504,7 +504,7 @@
   "12_guarded_lookup_cast": {
     "columns": [
       "cnt",
-      "id",
+      "identifier",
       "label"
     ],
     "rows": [
@@ -532,7 +532,7 @@
   },
   "13_guarded_lookup_min": {
     "columns": [
-      "id",
+      "identifier",
       "label"
     ],
     "rows": [
@@ -722,7 +722,7 @@
     ],
     "rows": [
       [
-        42,
+        "{\"type\":{\"@base\":[\"s\",\"User\"]},\"key\":[42]}",
         42,
         1,
         "u42",
@@ -730,7 +730,7 @@
         null
       ],
       [
-        42,
+        "{\"type\":{\"@base\":[\"s\",\"Bot\"]},\"key\":[42]}",
         42,
         2,
         null,
@@ -738,7 +738,7 @@
         "b42"
       ],
       [
-        "9007199254740993",
+        "{\"type\":{\"@base\":[\"s\",\"User\"]},\"key\":[9007199254740993]}",
         "9007199254740993",
         1,
         "ubig",
@@ -820,21 +820,21 @@
     ],
     "rows": [
       [
-        42,
+        "{\"type\":{\"@base\":[\"s\",\"User\"]},\"key\":[42]}",
         1,
         "u42",
         false,
         null
       ],
       [
-        42,
+        "{\"type\":{\"@base\":[\"s\",\"Bot\"]},\"key\":[42]}",
         2,
         null,
         true,
         "b42"
       ],
       [
-        "9007199254740993",
+        "{\"type\":{\"@base\":[\"s\",\"User\"]},\"key\":[9007199254740993]}",
         1,
         "ubig",
         false,
@@ -952,7 +952,7 @@
     "columns": [
       "diff",
       "eq",
-      "id",
+      "identifier",
       "pt",
       "ptxt"
     ],
@@ -1132,7 +1132,7 @@
   },
   "25_vertical_split": {
     "columns": [
-      "id",
+      "identifier",
       "name",
       "score"
     ],
@@ -1164,7 +1164,7 @@
       "bcity",
       "bname",
       "has",
-      "id"
+      "identifier"
     ],
     "rows": [
       [
@@ -1239,7 +1239,7 @@
   },
   "28_windows_null": {
     "columns": [
-      "id",
+      "identifier",
       "prev",
       "prev_all",
       "rn"
@@ -1296,7 +1296,7 @@
       "co",
       "div",
       "fnull",
-      "id",
+      "identifier",
       "inlist",
       "ne",
       "notin",
@@ -1392,7 +1392,7 @@
   "31_number_to_string_canon": {
     "columns": [
       "half",
-      "id",
+      "identifier",
       "is01",
       "is2",
       "n",
@@ -1480,7 +1480,7 @@
   },
   "33_lookup_double_key_dup": {
     "columns": [
-      "id",
+      "identifier",
       "label"
     ],
     "rows": [
@@ -1681,7 +1681,7 @@
     "columns": [
       "cat",
       "cnt",
-      "id",
+      "identifier",
       "title",
       "w"
     ],
@@ -1796,7 +1796,7 @@
     "columns": [
       "by_double",
       "by_int",
-      "id"
+      "identifier"
     ],
     "rows": [
       [
@@ -1818,7 +1818,7 @@
   },
   "44_scalar_or_product": {
     "columns": [
-      "id",
+      "identifier",
       "isint",
       "order",
       "plus"
@@ -1878,7 +1878,7 @@
     "columns": [
       "day",
       "dweek",
-      "id",
+      "identifier",
       "minute",
       "quarter",
       "week"
@@ -1936,7 +1936,7 @@
   },
   "48_window_tuple_partition": {
     "columns": [
-      "id",
+      "identifier",
       "prev",
       "rn"
     ],
@@ -2053,7 +2053,7 @@
       "amount",
       "at",
       "buyer",
-      "id",
+      "identifier",
       "qty",
       "status"
     ],
@@ -2069,7 +2069,7 @@
       [
         10.5,
         "2026-01-01T10:00:00Z",
-        9007199254740993,
+        "{\"type\":{\"@base\":[\"s\",\"User\"]},\"key\":[9007199254740993]}",
         1.0,
         2.0,
         "paid"
@@ -2077,7 +2077,7 @@
       [
         2.0,
         "2026-01-03T05:00:00Z",
-        3.0,
+        "{\"type\":{\"@base\":[\"s\",\"User\"]},\"key\":[3]}",
         9007199254740995,
         3.0,
         "new"
@@ -2085,7 +2085,7 @@
       [
         4.0,
         "2026-01-02T01:00:00Z",
-        3.0,
+        "{\"type\":{\"@base\":[\"s\",\"User\"]},\"key\":[3]}",
         3.0,
         0.0,
         "paid"
@@ -2093,7 +2093,7 @@
       [
         null,
         "2026-01-01T23:00:00Z",
-        9007199254740992,
+        "{\"type\":{\"@base\":[\"s\",\"User\"]},\"key\":[9007199254740992]}",
         2.0,
         1.0,
         null
@@ -2135,7 +2135,7 @@
       "amount",
       "at",
       "buyer",
-      "id",
+      "identifier",
       "qty",
       "status"
     ],
@@ -2143,7 +2143,7 @@
       [
         10.5,
         "2026-01-01T10:00:00Z",
-        9007199254740993,
+        "{\"type\":{\"@base\":[\"s\",\"User\"]},\"key\":[9007199254740993]}",
         1.0,
         2.0,
         "paid"
@@ -2151,7 +2151,7 @@
       [
         4.0,
         "2026-01-02T01:00:00Z",
-        3.0,
+        "{\"type\":{\"@base\":[\"s\",\"User\"]},\"key\":[3]}",
         3.0,
         0.0,
         "paid"
@@ -2164,7 +2164,7 @@
       "amount",
       "at",
       "buyer",
-      "id",
+      "identifier",
       "qty",
       "status"
     ],
@@ -2172,7 +2172,7 @@
       [
         10.5,
         "2026-01-01T10:00:00Z",
-        9007199254740993,
+        "{\"type\":{\"@base\":[\"s\",\"User\"]},\"key\":[9007199254740993]}",
         1.0,
         2.0,
         "paid"
@@ -2180,7 +2180,7 @@
       [
         4.0,
         "2026-01-02T01:00:00Z",
-        3.0,
+        "{\"type\":{\"@base\":[\"s\",\"User\"]},\"key\":[3]}",
         3.0,
         0.0,
         "paid"
@@ -2193,7 +2193,7 @@
       "amount",
       "at",
       "buyer",
-      "id",
+      "identifier",
       "qty",
       "status"
     ],
@@ -2201,7 +2201,7 @@
       [
         10.5,
         "2026-01-01T10:00:00Z",
-        9007199254740993,
+        "{\"type\":{\"@base\":[\"s\",\"User\"]},\"key\":[9007199254740993]}",
         1.0,
         2.0,
         "paid"
@@ -2214,7 +2214,7 @@
       "amount",
       "at",
       "buyer",
-      "id",
+      "identifier",
       "qty",
       "status"
     ],
@@ -2222,7 +2222,7 @@
       [
         10.5,
         "2026-01-01T10:00:00Z",
-        9007199254740993,
+        "{\"type\":{\"@base\":[\"s\",\"User\"]},\"key\":[9007199254740993]}",
         1.0,
         2.0,
         "paid"
@@ -2235,7 +2235,7 @@
       "amount",
       "at",
       "buyer",
-      "id",
+      "identifier",
       "qty",
       "status"
     ],
@@ -2243,7 +2243,7 @@
       [
         10.5,
         "2026-01-01T10:00:00Z",
-        9007199254740993,
+        "{\"type\":{\"@base\":[\"s\",\"User\"]},\"key\":[9007199254740993]}",
         1.0,
         2.0,
         "paid"
@@ -2383,7 +2383,7 @@
     "columns": [
       "cnt",
       "country",
-      "id",
+      "identifier",
       "name",
       "org",
       "spent"
@@ -2394,7 +2394,7 @@
         "DE",
         9007199254740993,
         "big",
-        10.0,
+        "{\"type\":{\"@base\":[\"s\",\"Org\"]},\"key\":[10]}",
         10.5
       ],
       [
@@ -2402,7 +2402,7 @@
         null,
         9007199254740992,
         "big0",
-        11.0,
+        "{\"type\":{\"@base\":[\"s\",\"Org\"]},\"key\":[11]}",
         null
       ],
       [
@@ -2425,25 +2425,25 @@
     ],
     "rows": [
       [
-        3,
+        "{\"type\":{\"@base\":[\"s\",\"User\"]},\"key\":[3]}",
         "2026-01-02",
         1,
         4
       ],
       [
-        3,
+        "{\"type\":{\"@base\":[\"s\",\"User\"]},\"key\":[3]}",
         "2026-01-03",
         1,
         2
       ],
       [
-        "9007199254740992",
+        "{\"type\":{\"@base\":[\"s\",\"User\"]},\"key\":[9007199254740992]}",
         "2026-01-01",
         1,
         null
       ],
       [
-        "9007199254740993",
+        "{\"type\":{\"@base\":[\"s\",\"User\"]},\"key\":[9007199254740993]}",
         "2026-01-01",
         1,
         10.5
@@ -2488,7 +2488,7 @@
   },
   "probe_a15_agg_agg": {
     "columns": [
-      "id",
+      "identifier",
       "maxu",
       "region",
       "title",
@@ -2498,7 +2498,7 @@
       [
         10.0,
         10.5,
-        1.0,
+        "{\"type\":{\"@base\":[\"s\",\"Region\"]},\"key\":[1]}",
         "acme",
         10.5
       ],
@@ -2604,7 +2604,7 @@
       "amount",
       "at",
       "buyer",
-      "id",
+      "identifier",
       "qty",
       "status"
     ],
@@ -3013,7 +3013,7 @@
     "columns": [
       "country",
       "email",
-      "id",
+      "identifier",
       "score"
     ],
     "rows": [
@@ -3042,7 +3042,7 @@
     "columns": [
       "country",
       "email",
-      "id",
+      "identifier",
       "score"
     ],
     "rows": [
@@ -3065,7 +3065,7 @@
     "columns": [
       "country",
       "email",
-      "id",
+      "identifier",
       "score"
     ],
     "rows": [
@@ -3124,7 +3124,7 @@
     "columns": [
       "country",
       "email",
-      "id",
+      "identifier",
       "score",
       "spent"
     ],
@@ -3190,37 +3190,37 @@
       "amount",
       "at",
       "buyer",
-      "id"
+      "identifier"
     ],
     "rows": [
       [
         1.0,
         "2026-01-02T12:00:00Z",
-        "z",
+        "{\"type\":{\"@base\":[\"s\",\"Bot\"]},\"key\":[\"z\"]}",
         4.0
       ],
       [
         10.0,
         "2026-01-01T10:00:00Z",
-        "1",
+        "{\"type\":{\"@base\":[\"s\",\"User\"]},\"key\":[1]}",
         1.0
       ],
       [
         2.0,
         "2026-01-03T12:00:00Z",
-        "1",
+        "{\"type\":{\"@base\":[\"s\",\"User\"]},\"key\":[1]}",
         5.0
       ],
       [
         3.0,
         "2026-01-01T11:00:00Z",
-        "1",
+        "{\"type\":{\"@base\":[\"s\",\"Bot\"]},\"key\":[\"1\"]}",
         2.0
       ],
       [
         7.0,
         "2026-01-02T10:00:00Z",
-        "9007199254740993",
+        "{\"type\":{\"@base\":[\"s\",\"User\"]},\"key\":[9007199254740993]}",
         3.0
       ]
     ],
@@ -3346,27 +3346,27 @@
     ],
     "rows": [
       [
-        "1",
+        "{\"type\":{\"@base\":[\"s\",\"User\"]},\"key\":[1]}",
         "2026-01-01",
         10
       ],
       [
-        "1",
+        "{\"type\":{\"@base\":[\"s\",\"Bot\"]},\"key\":[\"1\"]}",
         "2026-01-01",
         3
       ],
       [
-        "1",
+        "{\"type\":{\"@base\":[\"s\",\"User\"]},\"key\":[1]}",
         "2026-01-03",
         2
       ],
       [
-        "9007199254740993",
+        "{\"type\":{\"@base\":[\"s\",\"User\"]},\"key\":[9007199254740993]}",
         "2026-01-02",
         7
       ],
       [
-        "z",
+        "{\"type\":{\"@base\":[\"s\",\"Bot\"]},\"key\":[\"z\"]}",
         "2026-01-02",
         1
       ]
@@ -4122,9 +4122,9 @@
   },
   "probe_g01_cube2": {
     "columns": [
-      "lvl",
+      "level",
       "status",
-      "t"
+      "total"
     ],
     "rows": [
       [
@@ -4340,7 +4340,7 @@
   "probe_h06_filter_bool": {
     "columns": [
       "day",
-      "id",
+      "identifier",
       "price",
       "q",
       "tag"
@@ -4498,7 +4498,7 @@
     "columns": [
       "b",
       "country",
-      "id",
+      "identifier",
       "n",
       "name",
       "org"
@@ -4577,7 +4577,7 @@
       "amount",
       "at",
       "buyer",
-      "id",
+      "identifier",
       "qty",
       "status"
     ],
@@ -4585,7 +4585,7 @@
       [
         10.5,
         "2026-01-01T10:00:00Z",
-        9007199254740993,
+        "{\"type\":{\"@base\":[\"s\",\"User\"]},\"key\":[9007199254740993]}",
         1.0,
         2.0,
         "paid"
@@ -4593,7 +4593,7 @@
       [
         2.0,
         "2026-01-03T05:00:00Z",
-        3.0,
+        "{\"type\":{\"@base\":[\"s\",\"User\"]},\"key\":[3]}",
         9007199254740995,
         3.0,
         "new"
@@ -4601,7 +4601,7 @@
       [
         4.0,
         "2026-01-02T01:00:00Z",
-        3.0,
+        "{\"type\":{\"@base\":[\"s\",\"User\"]},\"key\":[3]}",
         3.0,
         0.0,
         "paid"
@@ -4613,12 +4613,12 @@
     "columns": [
       "amount",
       "buyer",
-      "id"
+      "identifier"
     ],
     "rows": [
       [
         10.0,
-        1.0,
+        "{\"type\":{\"@base\":[\"deals\",\"User\"]},\"key\":[1]}",
         1.0
       ],
       [
@@ -4655,14 +4655,14 @@
     ]
   },
   "51_year_to_number": {
-    "columns": ["id", "year_number"],
+    "columns": ["identifier", "year_number"],
     "rows": [[1, 2026], [2, 1999], [3, null]]
   },
   "52_tuple_json_display": {
     "columns": [
       "date",
       "fact",
-      "id",
+      "identifier",
       "mixed",
       "named",
       "nested",
@@ -4673,38 +4673,38 @@
     "rows": [
       [
         "[\"2026-01-01\",true]",
-        "{\"k\":{\"a\":1,\"b\":\"x\"},\"z\":false}",
+        "{\"k\":{\"type\":{\"@base\":[\"s\",\"Keys\"]},\"key\":[1,\"x\"]},\"z\":false}",
         1,
         "[1,false]",
         "{\"amount\":1,\"buyer\":\"a\\\"\\\\b\"}",
         "{\"key\":[1,false],\"unit\":\"all\"}",
         "[1,\"a\\\"\\\\b\"]",
-        "[1,null]",
-        "{\"actor\":1,\"flag\":true}"
+        "[{\"type\":{\"@base\":[\"s\",\"Rows\"]},\"key\":[1]},null]",
+        "{\"actor\":{\"type\":{\"@base\":[\"s\",\"Rows\"]},\"key\":[1]},\"flag\":true}"
       ],
       [
         "[\"2026-01-01\",true]",
-        "{\"k\":{\"a\":2,\"b\":\"x\"},\"z\":false}",
+        "{\"k\":{\"type\":{\"@base\":[\"s\",\"Keys\"]},\"key\":[2,\"x\"]},\"z\":false}",
         2,
         "2",
         "{\"amount\":2,\"buyer\":null}",
         "{\"key\":[2,false],\"unit\":\"all\"}",
         "[2,null]",
-        "[2,\"r\"]",
-        "{\"actor\":\"r\",\"flag\":true}"
+        "[{\"type\":{\"@base\":[\"s\",\"Rows\"]},\"key\":[2]},\"r\"]",
+        "{\"actor\":{\"type\":{\"@base\":[\"s\",\"References\"]},\"key\":[2]},\"flag\":true}"
       ]
     ]
   },
   "90_lateral_alias_chain": {
-    "columns": ["a", "b", "c", "id"],
+    "columns": ["a", "b", "c", "identifier"],
     "rows": [[3, 12, 33, 1], [-3, 6, 21, 2]]
   },
   "91_lateral_alias_filter": {
-    "columns": ["id", "is_abc", "norm"],
+    "columns": ["identifier", "is_abc", "norm"],
     "rows": [[1, true, "ABC"], [4, false, "XY"]]
   },
   "92_simplified_predicates": {
-    "columns": ["either", "id", "nested", "settled"],
+    "columns": ["either", "identifier", "nested", "settled"],
     "rows": [[false, 5, false, false], [true, 1, true, true], [true, 2, true, false], [true, 3, false, false], [true, 4, false, null]]
   }
 }

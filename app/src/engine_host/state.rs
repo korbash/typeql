@@ -617,11 +617,22 @@ impl State {
         sdk_candidate: &mut Option<Arc<SdkIndex>>,
     ) -> Result<RebuildOutcome, CoreError> {
         let saved = self.engines.get_mut(&1).unwrap();
+        // The journal tells where the time after the last module went.
+        let mut phases = BTreeMap::new();
+        let mut last = std::time::Instant::now();
+        let mut lap = |phase: &'static str| {
+            let now = std::time::Instant::now();
+            phases.insert(phase, (now - last).as_millis() as u64);
+            last = now;
+        };
         let finish_error = self.rebuild_failure.take().or_else(|| {
             success
                 .then(|| {
-                    saved.engine.saved_names_finish()?;
-                    saved.engine.complete_saved(&pending).map(|_| ())
+                    let names = saved.engine.saved_names_finish();
+                    lap("names_ms");
+                    let completed = names.and_then(|()| saved.engine.complete_saved(&pending));
+                    lap("files_ms");
+                    completed.map(|_| ())
                 })
                 .and_then(Result::err)
         });
@@ -644,7 +655,9 @@ impl State {
             let sdk =
                 SdkIndex::updated(&self.workspace.library, &self.snapshot, previous.as_ref())?;
             *sdk_candidate = Some(sdk.clone());
+            lap("sdk_index_ms");
             let (publication, storage) = saved.engine.commit_saved()?;
+            lap("commit_ms");
             #[cfg(all(test, unix))]
             tests::inject(&self.workspace.root, tests::PanicPoint::AfterDurableCommit);
             *self.published.write().unwrap() = Some(PublishedRevision {
@@ -657,6 +670,11 @@ impl State {
             saved.command(command)?;
             attempted
         };
+        crate::journal::event(
+            &self.workspace.root,
+            "rebuild.finish",
+            json!({"committed":committed,"phases":phases}),
+        );
         Ok(RebuildOutcome {
             storage,
             modules: std::mem::take(&mut self.rebuild_modules),

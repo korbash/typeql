@@ -10,7 +10,7 @@ local shop=tq.namespace('shop')
 local out=tq.namespace('observed')
 tq.set_default_namespace(shop)
 tq.use(shop)
-shop.Deal=tq.dimension()
+shop.Deal=tq.dimension{key=tq.Integer}
 local D=shop.Deal
 D:declare('version',tq.Integer)
 D:declare('amount',tq.Number)
@@ -73,7 +73,7 @@ local ns=tq.namespace('sales')
 local out=tq.namespace('observed')
 tq.set_default_namespace(ns)
 tq.use(ns)
-ns.Row=tq.dimension()
+ns.Row=tq.dimension{key=tq.Integer}
 local D=ns.Row
 D:declare('revision',tq.Integer|nil)
 D:declare('country',tq.String|nil)
@@ -140,7 +140,7 @@ local ext=tq.namespace('other')
 local out=tq.namespace('observed')
 tq.set_default_namespace(ns)
 tq.use(ns)
-ns.Person=tq.dimension()
+ns.Person=tq.dimension{key=tq.Integer}
 local P=ns.Person
 local other=P:with_namespace(ext)
 P:declare('level',tq.Integer)
@@ -180,7 +180,7 @@ fn conditional_fields_use_branch_evidence_and_closed_literal_types() {
 local ns=tq.namespace('v')
 tq.set_default_namespace(ns)
 tq.use(ns)
-ns.Row=tq.dimension()
+ns.Row=tq.dimension{key=tq.Integer}
 local D=ns.Row
 local out=tq.namespace('observed')
 local all=D:with_namespace(out)
@@ -230,7 +230,7 @@ fn conditional_fields_are_independent_across_many_predicates() {
 local ns=tq.namespace('input')
 tq.set_default_namespace(ns)
 tq.use(ns)
-ns.Row=tq.dimension()
+ns.Row=tq.dimension{key=tq.Integer}
 local D=ns.Row
 for i=1,40 do
     D:declare('v'..i,tq.Integer)
@@ -260,7 +260,7 @@ local ns=tq.namespace('limits')
 tq.set_default_namespace(ns)
 tq.use(ns)
 local out=tq.namespace('observed')
-ns.Row=tq.dimension()
+ns.Row=tq.dimension{key=tq.Integer}
 local D=ns.Row
 D:declare('v',tq.Integer|nil)
 D:declare('n',tq.Number)
@@ -309,7 +309,7 @@ local ns=tq.namespace('constants')
 tq.set_default_namespace(ns)
 tq.use(ns)
 local out=tq.namespace('observed')
-ns.Row=tq.dimension()
+ns.Row=tq.dimension{key=tq.Integer}
 local D=ns.Row
 D:declare('v',tq.Integer)
 D:declare('flag',tq.Bool|nil)
@@ -362,7 +362,7 @@ local ns=tq.namespace('support')
 tq.set_default_namespace(ns)
 tq.use(ns)
 local out=tq.namespace('observed')
-ns.Row=tq.dimension()
+ns.Row=tq.dimension{key=tq.Integer}
 local D=ns.Row
 D:declare('v',tq.Integer)
 D:declare('a',tq.Number,{when=D.v:gte(2)})
@@ -387,6 +387,38 @@ return D
             ("by_case", "Number"),
             ("by_choose", "Number"),
             ("by_other", "Null|Number"),
+        ],
+    );
+}
+
+/// The version of a history decides which fields its state has, although no
+/// formula of such a field reads the version.
+#[test]
+fn a_condition_on_a_history_version_narrows_the_fields_of_its_branch() {
+    types(
+        r#"
+local shop=tq.namespace('shop')
+local out=tq.namespace('observed')
+tq.set_default_namespace(shop)
+tq.use(shop)
+local S=tq.history{id=tq.Integer,revision=tq.Integer}
+S(1):declare('amount',tq.Number)
+S(2):declare('amount',tq.Number)
+S(2):declare('discount',tq.Number)
+shop.States=tq.one_of{S(1),S(2),S("deleted")}
+local H=shop.States
+local seen=H:with_namespace(out)
+seen.wide=H.discount
+seen.chosen=H:case{{H.version:eq(2),H.discount},default=0}
+seen.computed=H:case{{H.version:eq(2),H.amount-H.discount},default=0}
+seen.other=H:case{{H.version:eq(1),H.discount},default=0}
+return H
+"#,
+        &[
+            ("wide", "Null|Number"),
+            ("chosen", "Number"),
+            ("computed", "Number"),
+            ("other", "Null|Number<0>"),
         ],
     );
 }

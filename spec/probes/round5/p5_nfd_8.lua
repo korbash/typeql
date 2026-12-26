@@ -23,6 +23,6 @@ local v7 = s.V7:with_namespace(s)
 s.V8 = s.V7:filter(v7.ds:to_date():gt(tq.value(tq.Day, "2000-01-07")))
 local v8 = s.V8:with_namespace(s)
 local out = s.V8:with_namespace(O)
-out.id = v8.id
+out.identifier = v8.id.key[1]
 out.d = v8.ds:to_date()
 return out

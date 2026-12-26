@@ -9,7 +9,7 @@ local Cal, cal = W.Cal, W.cal
 local O = tq.file_namespace("output")
 s.V = G:filter(g.ok)
 local v = s.V:with_namespace(s)
-local n = cal.id:inverse(v.ds:to_date()):with_namespace(s).name
+local n = cal.id.key[1]:inverse(v.ds:to_date()):with_namespace(s).name
 local image = v.k:image{"k"}
 image.c = n:count{by = v.k}
 image.u = n:uniq{by = v.k}

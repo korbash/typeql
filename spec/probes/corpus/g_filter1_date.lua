@@ -9,6 +9,6 @@ local O = tq.file_namespace("output")
 s.V = G:filter(g.ok)
 local vv = s.V:with_namespace(s)
 local out = s.V:with_namespace(O)
-out.id = vv.id
+out.identifier = vv.id.key[1]
 out.c001 = tq.tuple(vv.ds:to_date(), 1)
 return out

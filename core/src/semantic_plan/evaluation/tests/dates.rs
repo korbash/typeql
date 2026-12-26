@@ -531,7 +531,7 @@ fn saved_temporal_errors_retain_causes_and_repair_and_equal_types_keep_distinct_
     let fb = call(&b, "to_month", vec![], &[]);
     let ra = evaluate(&mut e, &fa, &cells);
     let rb = evaluate(&mut e, &fb, &cells);
-    assert_eq!(ra.type_hash, rb.type_hash);
+    assert_eq!(ra.type_id(), rb.type_id());
     assert_ne!(fa.id().unwrap(), fb.id().unwrap());
     assert_ne!(
         serde_json::to_value(&ra.value).unwrap(),
@@ -605,7 +605,7 @@ fn saved_date_after_filtered_temporal_max_preserves_owned_group_source_and_arith
     let plain_max = evaluate(&mut e, &plain_max_formula, &cells);
     let plain_max = insert(&mut cells, plain_max_formula, plain_max);
     let plain_date = evaluate(&mut e, &call(&plain_max, "to_day", vec![], &[]), &cells);
-    assert_eq!(plain_date.type_hash, r.type_hash);
+    assert_eq!(plain_date.type_id(), r.type_id());
     assert_ne!(
         serde_json::to_value(plain_date.value).unwrap(),
         serde_json::to_value(r.value).unwrap()

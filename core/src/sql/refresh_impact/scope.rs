@@ -62,7 +62,7 @@ impl Paths {
                     ExpressionKind::InQuery { .. } => {
                         self.widen = Some("membership lookup needs both complete candidate sets")
                     }
-                    ExpressionKind::Aggregate { .. } => {
+                    ExpressionKind::Aggregate { .. } | ExpressionKind::First { .. } => {
                         self.widen = Some("nested group needs its complete input")
                     }
                     _ => {}

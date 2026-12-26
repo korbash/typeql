@@ -11,7 +11,7 @@ s.B = G:filter(g.ok:and_(g.k:eq(3)))
 s.U = s.A | s.B
 local u = s.U:with_namespace(s)
 local out = s.U:with_namespace(O)
-out.id = u.id
+out.identifier = u.id.key[1]
 out.f = u.ds:to_date()
 out.m = (u.big * 2)
 return out

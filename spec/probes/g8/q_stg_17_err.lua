@@ -43,11 +43,11 @@ n[8] = n[7]:eq(n[7])
 n[9] = (n[5] * 3)
 n[10] = (p.y - 3)
 n[11] = n[3]:coalesce(n[7])
-n[12] = n[9]:lag{order_by = p.id}
+n[12] = n[9]:lag{order_by = p.id.key[1]}
 n[13] = n[12]:sum{by = p.g}:at(p.g)
 n[14] = n[10]:coalesce(n[5], 0)
 n[15] = n[3]:coalesce(n[11])
-n[16] = n[5]:lag{order_by = p.id}
+n[16] = n[5]:lag{order_by = p.id.key[1]}
 n[17] = q2:eq(J1)
 n[18] = n[15]:or_(n[7])
 n[19] = n[4]:to_month()

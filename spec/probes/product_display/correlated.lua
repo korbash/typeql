@@ -14,5 +14,5 @@ local fact = tq.tuple(P[1], P[2], P[3])
 out.distributed = fact:is(Q)
 out.fact = fact
 out.forbidden = tq.tuple(a.key:inverse(1), d.key:inverse(4), e.key:inverse(5)):is(P)
-out.third = P[3].id
+out.third = P[3].identifier
 return out

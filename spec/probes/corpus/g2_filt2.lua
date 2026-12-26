@@ -11,7 +11,7 @@ local vv = s.V:with_namespace(s)
 s.W = s.V:filter(vv.at:to_timezone(vv.zone):to_day():gt(tq.value(tq.Day, "2026-01-01")))
 local ww = s.W:with_namespace(s)
 local out = s.W:with_namespace(O)
-out.id = ww.id
+out.identifier = ww.id.key[1]
 out.d = ww.at:to_timezone(ww.zone):to_day()
-out.t = tq.tuple(ww.at:to_timezone(ww.zone):to_day(), ww.id)
+out.t = tq.tuple(ww.at:to_timezone(ww.zone):to_day(), ww.id.key[1])
 return out

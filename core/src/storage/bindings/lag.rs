@@ -14,11 +14,19 @@ impl Representation {
 }
 
 impl Store {
-    pub(super) fn source_meets_lag(&self, key: &str, max_lag: Option<u64>) -> bool {
-        self.map_physical_binding(key, |row| match &row.contract {
-            Contract::Representation(table) => table.meets_lag(max_lag),
-            Contract::Recovery(_) => false,
-        }) == Some(true)
+    /// Whether `key` is a published table that passes `test`.
+    fn table_satisfies(&self, key: &str, test: impl FnOnce(&Representation) -> bool) -> Result<bool> {
+        Ok(match self.physical_binding(key)? {
+            Some(PhysicalBinding {
+                contract: Contract::Representation(table),
+                ..
+            }) => test(&table),
+            _ => false,
+        })
+    }
+
+    pub(super) fn source_meets_lag(&self, key: &str, max_lag: Option<u64>) -> Result<bool> {
+        self.table_satisfies(key, |table| table.meets_lag(max_lag))
     }
 
     /// Restrict a published record before collecting demand. Source numbers
@@ -51,16 +59,12 @@ impl Store {
             let mut eligible = BTreeSet::new();
             for (name, binding) in &recovery.sources {
                 crate::interrupt::check()?;
-                if max_lag.is_some() && !self.source_meets_lag(binding, max_lag) {
+                if max_lag.is_some() && !self.source_meets_lag(binding, max_lag)? {
                     excluded.push(name.clone());
                     continue;
                 }
                 if let Some(allowed) = independent {
-                    if self.map_physical_binding(binding, |row| match &row.contract {
-                        Contract::Representation(table) => allowed(table),
-                        Contract::Recovery(_) => false,
-                    }) != Some(true)
-                    {
+                    if !self.table_satisfies(binding, allowed)? {
                         continue;
                     }
                 }
@@ -122,7 +126,25 @@ fn declared_lag_must_establish_the_requested_inclusive_limit() {
 
 #[test]
 fn freshness_preserves_recipe_indices_and_requires_a_complete_enumerator() -> Result<()> {
+    use crate::semantic_plan::{
+        identity::{BaseIdentity, BuiltinKind},
+        values::{Completed, SetPlan},
+    };
     let store = Store::memory()?;
+    let number = Type::Base(BaseIdentity::Builtin(BuiltinKind::Number));
+    let root = store.save_cell(
+        CellFormula {
+            operation: Operation::fixture("lag-root".into(), Datum::Null),
+            inputs: vec![],
+        },
+        Completed::new(
+            Value::Set {
+                plan: SetPlan::Static(number.clone()),
+                source: None,
+            },
+            StaticType::Set(number),
+        )?,
+    )?;
     let slot = BindingCell::named("record", "target");
     let formula = CellId::fixture("amount");
     let mut record = Recovery {
@@ -169,13 +191,12 @@ fn freshness_preserves_recipe_indices_and_requires_a_complete_enumerator() -> Re
             unused: vec![],
             row_inverse: vec![],
         };
-        store.physical_put(
+        store.stage_physical_binding(
             name,
-            &PhysicalBinding {
-                owner: "fixture".into(),
-                factory: false,
-                contract: Contract::Representation(table),
-            },
+            root,
+            Contract::Representation(table),
+            NameOwner::from_module("fixture"),
+            None,
         )?;
         record.sources.insert(name.into(), name.into());
         record.stored.push(StoredFormula {

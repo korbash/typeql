@@ -4,18 +4,17 @@ use typeql_core::statistics::PlanningOptions;
 
 const MODEL: &str = r#"
 local n = tq.use('sales')
-n.User = tq.dimension()
+n.User = tq.dimension{key=tq.Integer}
 local u = n.User:with_namespace(n)
-u:declare('id', tq.Integer, {inverse=true})
 u:declare('alternate', tq.Integer, {inverse=true})
 u:declare('region', tq.Integer)
 
-n.Deal = tq.dimension()
+n.Deal = tq.dimension{key=tq.Integer}
 local d = n.Deal:with_namespace(n)
-d:declare('id', tq.Integer, {inverse=true})
+d.identifier = d.id.key[1]
 d:declare('code', tq.product(n.User, n.User))
 local report = n.Deal:with_namespace(tq.namespace('report'))
-report.id = d.id
+report.identifier = d.id.key[1]
 report.first_region = d.code[1].region
 report.second_region = d.code[2].region
 "#;
@@ -24,19 +23,19 @@ const TABLES: &str = r#"
 local n = tq.use('sales')
 local w = tq.namespace('warehouse')
 local d = n.Deal:materialized_as{database='fixture', table='DEALS', max_lag=tq.minutes(5)}
-d.ID = d.id
+d.ID = d.id.key[1]
 d.A1 = d.code[1].alternate
-d.B1 = d.code[1].id
-d.A2 = d.code[2].id
+d.B1 = d.code[1].id.key[1]
+d.A2 = d.code[2].id.key[1]
 d.B2 = d.code[2].alternate
 w.Deals = d
 
 local u = n.User:materialized_as{database='fixture', table='USERS', max_lag=tq.minutes(10)}
-u.ID = u.id
+u.ID = u.id.key[1]
 u.REGION = u.region
 w.Users = u
 local old = n.User:materialized_as{database='fixture', table='USER_KEYS', max_lag=tq.hours(2)}
-old.ID = old.id
+old.ID = old.id.key[1]
 old.ALT_ID = old.alternate
 w.Keys = old
 "#;
@@ -46,10 +45,10 @@ fn requirement_needs_a_fresh_key_for_each_tuple_role() {
     let mut p = project(MODEL, TABLES);
     requirement(
         &mut p,
-        "n.Deal:with_namespace(n:only{'id','code'}):require_storage{from={w.Deals}, max_lag=tq.minutes(15)}",
+        "n.Deal:with_namespace(n:only{'identifier','code'}):require_storage{from={w.Deals}, max_lag=tq.minutes(15)}",
     );
     Reader::open(&mut p);
-    for slot in ["d.B1 = d.code[1].id", "d.A2 = d.code[2].id"] {
+    for slot in ["d.B1 = d.code[1].id.key[1]", "d.A2 = d.code[2].id.key[1]"] {
         p.write("storage.lua", Some(&TABLES.replace(slot, "")));
         rejected(&mut p);
     }

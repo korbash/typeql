@@ -11,7 +11,7 @@ local O = tq.file_namespace("output")
 
 local v = t:case{{t.n:gt(0), t.s:substring(t.n)}}
 local out = T:with_namespace(O)
-out.id = t.id
+out.identifier = t.id.key[1]
 out.a = v
 out.b = tq.tuple(v, v)
 return out

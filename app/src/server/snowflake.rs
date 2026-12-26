@@ -3,7 +3,7 @@
 //! working directory holds only attested trees and ephemeral model caches.
 mod api;
 mod authority;
-pub(in crate::server) use authority::{downstream_checks, view_proof};
+pub(in crate::server) use authority::downstream_checks;
 mod bridge;
 mod checks;
 mod deploy;

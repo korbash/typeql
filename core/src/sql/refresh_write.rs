@@ -389,7 +389,7 @@ impl<'a> Target<'a> {
             .into_iter()
             .map(|source| self.read_keys(source).query())
             .collect();
-        let all = stage(ctes, Query::union(inputs, true));
+        let all = stage(ctes, Query::union(inputs));
         let mut select = self.read_keys(all);
         select.clauses.push(Clause::Group(
             self.keys

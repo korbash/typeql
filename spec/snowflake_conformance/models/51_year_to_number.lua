@@ -8,6 +8,6 @@ local D, d = base('Years', tq.Integer, {year = tq.Year | nil}, {
   {ID = 3},
 })
 local out = D:with_namespace(tq.file_namespace('output'))
-out.id = d.id
+out.identifier = d.id.key[1]
 out.year_number = d.year:to_number()
 return out

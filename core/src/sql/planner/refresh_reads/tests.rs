@@ -35,21 +35,21 @@ pub(in crate::sql) fn model(
     builtins.push(json!({"name":"Integer","input":integer}));
     let mut records = vec![
         json!({"kind":"namespace","ref":"@typeql:ns","name":"dwh","location":location}),
-        json!({"kind":"dimension","ref":"@typeql:d","namespace":"shop","name":"Deal","arguments":0,"location":location}),
+        json!({"kind":"dimension","ref":"@typeql:d","namespace":"shop","name":"Deal","arguments":1,"options":{"kind":"table","entries":{"s:key":{"dimension":integer}}},"location":location}),
     ];
     for (name, dtype) in [
-        ("id", &integer),
         ("buyer", &integer),
         ("amount", &number),
         ("status", &string),
     ] {
-        let mut field = json!({"kind":"field","ref":format!("@typeql:{name}"),"domain":"@typeql:d",
-          "namespace":"shop","name":name,"returns":dtype,"location":location});
-        if name == "id" {
-            field["options"] = json!({"kind":"table","entries":{"s:inverse":{"value":true}}});
-        }
-        records.push(field);
+        records.push(json!({"kind":"field","ref":format!("@typeql:{name}"),"domain":"@typeql:d",
+          "namespace":"shop","name":name,"returns":dtype,"location":location}));
     }
+    let key = crate::storage::CellNameKey::base_key(
+        &crate::semantic_plan::identity::NominalDeclKey {
+            namespace: "shop".into(), name: "Deal".into(),
+        },
+    )?;
     for (publication, table) in [
         ("a", "RESULT"),
         ("alias", "RESULT"),
@@ -62,7 +62,7 @@ pub(in crate::sql) fn model(
             "table":{"domain":"@typeql:d","storage":{"kind":"table","entries":{
                 "s:database":{"value":"main"},"s:table":{"value":table}}},
               "columns":[
-                {"name":"ID","value":{"reference":"@typeql:id"}},
+                {"name":"ID","value":{"reference":{"$typeql_name":key}}},
                 {"name":"BUYER","value":{"reference":"@typeql:buyer"}},
                 {"name":"AMOUNT","value":{"reference":"@typeql:amount"}},
                 {"name":"STATUS","value":{"reference":"@typeql:status"}}

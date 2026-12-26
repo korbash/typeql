@@ -9,10 +9,8 @@ fn literal(db: &Store, value: u64) -> CellId {
         ),
         inputs: vec![],
     };
-    let cell = db.cell_put(&formula).unwrap();
-    db.cell_complete(&cell, &super::test_result(json!(value)))
-        .unwrap();
-    cell
+    db.save_cell(formula, super::test_result(json!(value)))
+        .unwrap()
 }
 fn candidate(cell: &CellId) -> Name {
     Name {
@@ -20,6 +18,29 @@ fn candidate(cell: &CellId) -> Name {
         source: None,
         metadata: NameMetadata::fixture("fixture", None, None),
     }
+}
+
+#[test]
+fn cell_work_counts_row_operations_across_reload_and_collection() -> Result<()> {
+    use crate::interrupt::{WorkCounters, WorkKind::*};
+
+    let db = Store::memory()?;
+    let work = WorkCounters::default();
+    let _scope = work.enter();
+    let counts = || {
+        [FormulaReads, ResultReads, FormulaWrites, ResultWrites].map(|kind| work.count(kind))
+    };
+    let id = literal(&db, 1);
+    assert_eq!(literal(&db, 1), id);
+    assert_eq!(counts(), [0, 0, 1, 1]);
+    db.load_cells()?;
+    assert!(db.formula(&id)?.is_some());
+    assert!(db.result(&id)?.is_some());
+    assert_eq!(counts(), [1, 1, 1, 1]);
+    db.cell_collect_garbage()?;
+    assert!(db.result(&id)?.is_none());
+    assert_eq!(counts(), [1, 1, 2, 2]);
+    Ok(())
 }
 
 #[test]
@@ -75,12 +96,209 @@ fn path() -> std::path::PathBuf {
 }
 
 #[test]
-fn name_keys_survive_the_compact_formula_codec_in_scopes_and_conflicts() {
+fn conflicting_claims_survive_reopen_and_withdrawing_either_restores_the_other() -> Result<()> {
+    let metric = NameKey::metric("shop", "price", CellId::fixture("Deal"));
+    let object = NameKey::object("shop", "Deal");
+    for (key, withdraw_first) in [(&metric, true), (&metric, false), (&object, true), (&object, false)] {
+        let path = path();
+        let parked = NameKey::Project(ProjectName::Parked {
+            module: "b".into(),
+            key: Box::new(key.clone()),
+        });
+        assert!(parked.subscriptions().any(|affected| &affected == key));
+        let mut definitions = BTreeMap::new();
+        {
+            let db = Store::open(&path)?;
+            // Register before there is a single reader, in reverse owner order.
+            for (module, value) in [("b", 20), ("a", 10)] {
+                let cell = literal(&db, value);
+                definitions.insert(module, cell);
+                let site = DeclarationLocation { path: format!("{module}.lua"), line: 3 };
+                let metadata = NameMetadata::fixture(module, Some(site), None);
+                db.cell_put_name(key, &Name { cell, source: None, metadata })?;
+            }
+            assert!(db.published_name(key)?.is_none());
+            assert_eq!(db.cell_diagnostic_names(Some("b"))?.len(), 1);
+            db.commit()?;
+        }
+        {
+            let db = Store::open(&path)?;
+            let check_conflict = || -> Result<()> {
+                assert!(db.published_name(key)?.is_none());
+                assert_eq!(db.cell_get_name(key)?.unwrap().cell, definitions["a"]);
+                assert_eq!(db.cell_get_name(&parked)?.unwrap().cell, definitions["b"]);
+                let cause = db.cell_selector_bindings(key)?[0].cell;
+                assert!(db.cell_error(&cause)?.unwrap().as_str().contains("duplicate export"));
+                if key.domain().is_some() {
+                    let group = NameKey::MetricFamily { namespace: "shop".into(), name: "price".into() };
+                    assert_eq!(db.cell_selector_bindings(&group)?[0].cell, cause);
+                    assert_eq!(db.metric_validation_bindings(&group)?[0].cell, definitions["a"]);
+                }
+                Ok(())
+            };
+            check_conflict()?;
+            let removed = if withdraw_first { key } else { &parked };
+            let survivor = definitions[if withdraw_first { "b" } else { "a" }];
+            let restore = || -> Result<()> {
+                db.cell_delete_name(removed)?;
+                let mut changed = BTreeSet::from([removed.clone()]);
+                changed.extend(removed.subscriptions());
+                db.cell_substitute(
+                    BTreeMap::new(),
+                    &changed,
+                    |_, _| panic!("the remaining declaration has no readers"),
+                    |_, _| panic!("promotion requires no evaluation"),
+                )?;
+                assert_eq!(db.published_name(key)?.unwrap().cell, survivor);
+                assert_eq!(db.cell_selector_bindings(key)?[0].cell, survivor);
+                assert!(db.cell_diagnostic_names(Some("b"))?.is_empty());
+                Ok(())
+            };
+            restore()?;
+            db.abort()?;
+            db.begin()?;
+            check_conflict()?;
+            restore()?;
+            db.commit()?;
+            drop(db);
+            let reopened = Store::open(&path)?;
+            assert_eq!(reopened.published_name(key)?.unwrap().cell, survivor);
+            assert!(reopened.cell_get_name(&parked)?.is_none());
+            reopened.abort()?;
+        }
+        std::fs::remove_file(path).unwrap();
+    }
+    Ok(())
+}
+
+#[test]
+fn family_objects_and_states_share_one_registration_verdict() -> Result<()> {
+    let family = NameKey::Project(ProjectName::Family("shop.X".into()));
+    let objects = NameKey::Project(ProjectName::FamilyObjects("shop.X".into()));
+    let families = NameKey::Project(ProjectName::Families);
+    for (order, removed) in [
+        (["a", "z"], "a"), (["a", "z"], "z"),
+        (["z", "a"], "a"), (["z", "a"], "z"),
+    ] {
+        let db = Store::memory()?;
+        let mut expected = BTreeMap::new();
+        for module in order {
+            let metadata = NameMetadata::new(
+                NameOwner::from_module(module),
+                NameProvenance::LocalValidation(DeclarationLocation {
+                    path: format!("{module}.lua"),
+                    line: 2,
+                }),
+            );
+            let base = if module == "a" { 1 } else { 3 };
+            for (key, value) in [(&family, base), (&objects, base + 1)] {
+                let cell = literal(&db, value);
+                expected.insert((module, key), cell);
+                db.cell_put_name(key, &Name { cell, source: None, metadata: metadata.clone() })?;
+            }
+        }
+        let diagnostics = db.cell_diagnostic_names(None)?;
+        assert_eq!(diagnostics.len(), 1);
+        for key in [&family, &objects] {
+            assert_eq!(db.cell_get_name(key)?.unwrap().metadata.owner(), "a");
+            assert!(db.published_name(key)?.is_none());
+            assert_eq!(db.cell_selector_bindings(key)?[0].cell, diagnostics[0].1.cell);
+        }
+        assert_eq!(db.cell_selector_bindings(&families)?[0].cell, diagnostics[0].1.cell);
+        db.commit()?;
+        db.begin()?;
+        let mut changed = BTreeSet::new();
+        for key in [&family, &objects] {
+            let address = if removed == "a" {
+                key.clone()
+            } else {
+                NameKey::Project(ProjectName::Parked {
+                    module: removed.into(),
+                    key: Box::new(key.clone()),
+                })
+            };
+            db.cell_delete_name(&address)?;
+            changed.extend(address.subscriptions());
+            changed.insert(address);
+        }
+        db.cell_substitute(
+            BTreeMap::new(),
+            &changed,
+            |_, _| panic!("the remaining family already has a descriptor"),
+            |_, _| panic!("promotion requires no evaluation"),
+        )?;
+        let survivor = if removed == "a" { "z" } else { "a" };
+        for key in [&family, &objects] {
+            let selected = db.published_name(key)?.unwrap();
+            assert_eq!(selected.metadata.owner(), survivor);
+            assert_eq!(selected.cell, expected[&(survivor, key)]);
+        }
+        assert_eq!(db.cell_selector_bindings(&families)?[0].cell, expected[&(survivor, &family)]);
+        assert!(db.cell_diagnostic_names(None)?.is_empty());
+        db.abort()?;
+    }
+    Ok(())
+}
+
+#[test]
+fn a_family_verdict_reselects_a_metric_alias_even_when_its_exact_row_is_unchanged() -> Result<()> {
+    use crate::error::{SemanticError, SemanticErrorKind};
+    use crate::semantic_plan::{evaluation::Evaluator, values::{Completed, StaticType, Value}};
+    let db = Store::memory()?;
+    let key = NameKey::metric("shop", "price", CellId::fixture("Deal"));
+    let group = key.registration_group().unwrap();
+    let object = NameKey::object("report", "total");
+    let target = literal(&db, 1);
+    db.cell_put_name(&key, &candidate(&target))?;
+    let mut alias = candidate(&target);
+    alias.source = Some(key.clone());
+    db.cell_put_name(&object, &alias)?;
+    assert_eq!(db.name_users(&group)?, vec![User::Name {
+        key: object.clone(),
+        declared_by: "fixture".into(),
+    }]);
+    let verdict = NameKey::MetricValidation {
+        module: "fixture".into(),
+        namespace: "shop".into(),
+        name: Some("price".into()),
+    };
+    let cause = SemanticError::new(
+        SemanticErrorKind::MetricFamily("price".into()),
+        "incompatible metric domains shop.price".into(),
+    );
+    let error = db.save_cell(
+        Formula { operation: operation::Operation::Error(cause.message.clone()), inputs: vec![] },
+        Completed::new(Value::Error(cause), StaticType::Error)?,
+    )?;
+    let wave = || -> Result<()> {
+        let mut evaluator = Evaluator::new(&db.sdk_types())?;
+        db.cell_substitute(
+            BTreeMap::new(),
+            &BTreeSet::from([verdict.clone()]),
+            |formula, _| Ok(evaluator.select_decision(formula, db.names(), db.fetch())?.formula),
+            |_, _| panic!("the alias reuses the selected definition"),
+        )?;
+        assert_eq!(db.cell_get_name(&key)?.unwrap().cell, target);
+        Ok(())
+    };
+    db.cell_put_name(&verdict, &candidate(&error))?;
+    wave()?;
+    assert!(db.published_name(&key)?.is_none());
+    assert!(db.published_name(&object)?.is_none());
+    assert_eq!(db.cell_get_name(&object)?.unwrap().cell, error);
+    db.cell_delete_name(&verdict)?;
+    wave()?;
+    assert_eq!(db.published_name(&object)?.unwrap().cell, target);
+    Ok(())
+}
+
+#[test]
+fn name_keys_survive_the_builder_codec_in_scopes_and_conflicts() {
     use crate::semantic_plan::evaluation::{NameConflict, SelectionCondition};
     use operation::{Member, Operation};
 
-    let namespace = NameNamespace::Public("sales".into());
-    let columns = NameNamespace::Public("decoder".into());
+    let namespace = NameNamespace("sales".into());
+    let columns = NameNamespace("decoder".into());
     let scope = CellId::fixture("scope");
     let keys = vec![
         NameKey::object(namespace.clone(), "orders"),
@@ -147,8 +365,12 @@ fn name_keys_survive_the_compact_formula_codec_in_scopes_and_conflicts() {
             operation,
             inputs: keys.iter().cloned().map(Input::Name).collect(),
         };
-        let bytes = codec::formula(&formula).unwrap();
-        assert_eq!(codec::read_formula(&bytes).unwrap(), formula);
+        let target = Formula { operation: formula.operation.clone(), inputs: vec![] };
+        let address = target.id().unwrap();
+        let bytes = expressions::expression(address, &formula, &[]).unwrap();
+        let restored = read_expression(&bytes, |key| (*key == address).then_some(&target)).unwrap();
+        assert_eq!(restored, (address, formula, vec![]));
+        assert!(read_expression(&bytes, |_| None).is_err());
     }
 
     let exact_address = json!({"kind":"metric","value":{"namespace":"sales","name":"amount","domain":CellId::fixture("exact-domain")}});
@@ -576,7 +798,7 @@ fn namespace_and_metric_ranges_separate_prefixes_domains_and_unicode() {
 }
 
 #[test]
-fn schema_or_engine_mismatch_drops_old_key_types_without_decoding_rows() {
+fn schema_or_engine_mismatch_preserves_old_key_types_without_decoding_rows() {
     for mismatch in ["named-79", "older", "newer", "semantics", "codec", "engine"] {
         let path = path();
         {
@@ -623,6 +845,15 @@ fn schema_or_engine_mismatch_drops_old_key_types_without_decoding_rows() {
                 .unwrap();
             tx.commit().unwrap();
         }
+        let error = Store::open(&path).err().unwrap().to_string();
+        assert!(error.contains("new empty database"), "{error}");
+        {
+            let db = Database::open(&path).unwrap();
+            let tx = db.begin_read().unwrap();
+            let table = tx.open_table(TableDefinition::<&str, &[u8]>::new("cells.formulas")).unwrap();
+            assert_eq!(table.get("hex-key").unwrap().unwrap().value(), b"unreadable-row");
+        }
+        std::fs::remove_file(&path).unwrap();
         let db = Store::open(&path).unwrap();
         assert!(db.cell_names().unwrap().is_empty());
         let cell = literal(&db, 1);
@@ -736,32 +967,31 @@ fn file_scope_is_one_canonical_row_and_keeps_name_subscriptions_on_reopen() {
         let db = Store::open(&path).unwrap();
         let value = crate::scope::FileScope::default();
         scope = db
-            .cell_put(&Formula {
-                operation: crate::storage::cell_operation::Operation::Scope(value.clone()),
-                inputs: vec![],
-            })
-            .unwrap();
-        db.cell_complete(
-            &scope,
-            &crate::semantic_plan::values::Completed::new(
-                crate::semantic_plan::values::Value::Scope(value),
-                crate::semantic_plan::values::StaticType::Scope,
+            .save_cell(
+                Formula {
+                    operation: crate::storage::cell_operation::Operation::Scope(value.clone()),
+                    inputs: vec![],
+                },
+                crate::semantic_plan::values::Completed::new(
+                    crate::semantic_plan::values::Value::Scope(value),
+                    crate::semantic_plan::values::StaticType::Scope,
+                )
+                .unwrap(),
             )
-            .unwrap(),
-        )
-        .unwrap();
+            .unwrap();
         db.cell_put_name(&NameKey::FileScope(file.into()), &candidate(&scope))
             .unwrap();
         let reader = db
-            .cell_put(&Formula {
-                operation: crate::storage::cell_operation::Operation::fixture(
-                    "test".into(),
-                    crate::storage::cell_operation::Datum::Integer(0),
-                ),
-                inputs: vec![Input::Name(scope_name.clone())],
-            })
-            .unwrap();
-        db.cell_complete(&reader, &super::test_result(json!(0)))
+            .save_cell(
+                Formula {
+                    operation: crate::storage::cell_operation::Operation::fixture(
+                        "test".into(),
+                        crate::storage::cell_operation::Datum::Integer(0),
+                    ),
+                    inputs: vec![Input::Name(scope_name.clone())],
+                },
+                super::test_result(json!(0)),
+            )
             .unwrap();
         db.cell_bind("fixture", "reader", &candidate(&reader))
             .unwrap();
@@ -1106,11 +1336,12 @@ fn nested_diagnostic_metadata_uses_slots_and_keeps_its_public_shape() -> Result<
         },
     );
     let entry = Name { cell: CellId::fixture("item"), source: None, metadata };
-    let bytes = codec::candidate(&entry)?;
+    let bytes = codec::candidate(&entry, entry.cell)?;
     for key in ["declared_by", "phase", "related", "location", "path", "line"] {
         assert!(!bytes.windows(key.len()).any(|part| part == key.as_bytes()));
     }
-    let decoded = codec::read_candidate(&bytes)?;
+    let (decoded, published) = codec::read_candidate(&bytes)?;
+    assert_eq!(published, entry.cell);
     assert_eq!(decoded.metadata, entry.metadata);
     assert_eq!(crate::canonical::key(&decoded.report())?, crate::canonical::key(&entry.report())?);
     Ok(())
@@ -1217,13 +1448,39 @@ fn compact_formula_and_result_keep_input_order_roles_and_type_hash() -> Result<(
         },
         StaticType::Set(dtype),
     )?;
-    let row = codec::result(&completed)?;
-    assert_binary_ids(&row, left, 2); // Source::Input and nested Expr::Input
-    assert_binary_ids(&row, right, 1);
-    let decoded = codec::read_result(&row)?;
-    assert_eq!(decoded.type_hash, completed.type_hash);
+    let empty = Cell::new(
+        Formula { operation: operation::Operation::Namespace("fixture".into()), inputs: vec![] },
+        Completed::new(Value::Namespace("fixture".into()), StaticType::Namespace)?,
+    );
+    let inputs = vec![Some(empty); 3];
+    let cell = Cell::new(formula.clone(), completed.clone());
+    let _ = cell.type_hash.set(completed.type_id());
+    let row = codec::result(&cell, &inputs)?;
+    let body = codec::body(&completed, &formula, &inputs)?;
+    // References are slots: the first one with this cell. Source::Input and
+    // the nested Expr::Input name the same slot.
+    assert_binary_ids(&row, left, 0);
+    assert_binary_ids(&row, right, 0);
+    let (hash, decoded) = codec::read_result(&row, &formula, &inputs)?;
+    assert_eq!((hash, decoded.type_id()), (completed.type_id(), completed.type_id()));
     assert_eq!(crate::canonical::key(&decoded)?, crate::canonical::key(&completed)?);
-    assert_eq!(codec::result(&decoded)?, row);
+    assert_eq!(codec::body(&decoded, &formula, &inputs)?, body);
+    // The same bytes mean other cells in another formula, and a slot that is
+    // absent or holds a name is not a cell.
+    let swapped = Formula {
+        inputs: vec![Input::Cell(right), Input::Cell(left)],
+        ..formula.clone()
+    };
+    let (_, other) = codec::read_result(&row, &swapped, &inputs)?;
+    assert_ne!(crate::canonical::key(&other)?, crate::canonical::key(&completed)?);
+    for broken in [
+        vec![Input::Cell(left)],
+        vec![Input::Cell(left), Input::Name(NameKey::object("shop", "Item"))],
+    ] {
+        let formula = Formula { inputs: broken, ..formula.clone() };
+        assert!(codec::read_result(&row, &formula, &inputs).is_err());
+    }
+    assert!(codec::read_result(&row[..20], &formula, &inputs).is_err());
     Ok(())
 }
 
@@ -1288,5 +1545,92 @@ fn defined_and_null_filters_recover_disjointness_after_graph_reload() -> Result<
     // subject and polarity of the stored expression.
     db.load_cells()?;
     assert!(disjoint()?);
+    Ok(())
+}
+
+#[test]
+fn filter_slots_are_checked_and_keep_their_owner_through_imports() -> Result<()> {
+    use crate::semantic_plan::{
+        identity::{BaseIdentity, BuiltinKind, NominalDeclKey},
+        values::{MetricType, SetPlan, Source, StaticType, Value},
+        Expr, Type,
+    };
+    let dtype = Type::Base(BaseIdentity::Declared(NominalDeclKey {
+        namespace: "shop".into(),
+        name: "Users".into(),
+    }));
+    let set = |source| CellResult::new(
+        Value::Set { plan: SetPlan::Static(dtype.clone()), source: Some(source) },
+        StaticType::Set(dtype.clone()),
+    );
+    let leaf = || Formula { operation: operation::Operation::Unit, inputs: vec![] };
+    let input = Cell::new(leaf(), set(Source::Nominal { domain: dtype.clone() })?);
+    let metric = Cell::new(leaf(), CellResult::new(
+        Value::Literal { expression: Expr::Input(CellId::fixture("unused")) },
+        StaticType::Metric(MetricType { domain: dtype.clone(), result: Type::builtin(BuiltinKind::Bool) }),
+    )?);
+    let rows = CellId::fixture("rows");
+    let test = CellId::fixture("test");
+    let filter = |index| Formula {
+        operation: operation::Operation::Call {
+            method: operation::Method::Filter,
+            arguments: vec![operation::Argument::Input(index)],
+        },
+        inputs: vec![Input::Cell(rows), Input::Cell(test)],
+    };
+    let result = |target| set(Source::Filter {
+        input: Box::new(Source::Input(target)),
+        predicate: Expr::Input(test),
+        proof: None,
+    });
+    let checked = Cell::new(filter(1), result(rows)?);
+    let _ = checked.type_hash.set(checked.result.type_id());
+    let inputs = [Some(input.clone()), Some(metric.clone())];
+    let row = codec::result(&checked, &inputs)?;
+    // A partial application needs both the slot and the executable CASE.
+    let guarded = |function| {
+        use crate::formula::{Branch, Expression, ExpressionKind, Metadata};
+        let node = |kind| Expr::Node(Box::new(Expression { meta: Metadata::default(), kind }));
+        let predicate = node(ExpressionKind::Case {
+            branches: vec![Branch {
+                when: node(ExpressionKind::NullCheck { value: Expr::Input(rows) }),
+                then_value: Expr::Apply { function, receiver: rows },
+            }],
+            default: node(ExpressionKind::Null {}),
+        });
+        set(Source::Filter { input: Box::new(Source::Input(rows)), predicate, proof: None })
+    };
+    let partial = Cell::new(filter(1), guarded(test)?);
+    let _ = partial.type_hash.set(partial.result.type_id());
+    let bytes = codec::result(&partial, &inputs)?;
+    let (_, reopened) = codec::read_result(&bytes, &filter(1), &inputs)?;
+    assert_eq!(codec::body(&partial.result, &filter(1), &inputs)?,
+               codec::body(&reopened, &filter(1), &inputs)?);
+    assert!(codec::read_result(&bytes, &filter(0), &inputs).is_err());
+    assert!(codec::body(&guarded(rows)?, &filter(1), &inputs).is_err());
+    assert!(codec::body(&result(test)?, &filter(1), &inputs).is_err());
+    assert!(codec::read_result(&row, &filter(0), &inputs).is_err());
+    assert!(codec::read_result(&row, &filter(1), &[Some(metric.clone()), Some(metric)]).is_err());
+    let (hash, restored) = codec::read_result(&row, &filter(1), &inputs)?;
+    let owner = Cell::new(filter(1), restored);
+    let _ = owner.type_hash.set(hash);
+    let selected = owner.formula.id()?;
+    let reference = Cell::new(
+        Formula {
+            operation: operation::Operation::PreparedFields(vec![]),
+            inputs: vec![Input::Cell(selected)],
+        },
+        set(Source::Input(selected))?,
+    );
+    let _ = reference.type_hash.set(hash);
+    let imports = [Some(owner.clone())];
+    let row = codec::result(&reference, &imports)?;
+    let (_, imported) = codec::read_result(&row, &reference.formula, &imports)?;
+    assert!(matches!(imported.value, Value::Set { source: Some(Source::Input(id)), .. } if id == selected));
+    let Value::Set { source: Some(Source::Filter { input, predicate: Expr::Input(id), .. }), .. } = &owner.result.value else {
+        panic!("lost filter in its owning result")
+    };
+    assert_eq!(*id, test);
+    assert!(matches!(&**input, Source::Input(id) if *id == rows));
     Ok(())
 }

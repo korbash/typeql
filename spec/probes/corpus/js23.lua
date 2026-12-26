@@ -11,7 +11,7 @@ local O = tq.file_namespace("output")
 
 local mixed = Deal:case{{deal.isu, deal.amt}, default = deal.tag}
 local out = Deal:with_namespace(O)
-out.id = deal.id
+out.identifier = deal.id.key[1]
 out.j = tq.tuple(mixed)
 out.k = tq.tuple{m = mixed}
 return out

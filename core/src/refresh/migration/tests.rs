@@ -39,7 +39,6 @@ fn target() -> Definition {
         key: vec!["ID".into()],
         fixed_key_role: None,
         key_proof: None,
-        on_schema_change: Default::default(),
         single_row: None,
         domain: "paid.buyers".into(),
         slots: vec![
@@ -78,7 +77,6 @@ fn applied(old: &Definition) -> Discovery {
     let to = position(if old.input.is_some() { "RAW" } else { "DEALS" }, 41);
     Discovery {
         version: VERSION,
-        history: None,
         plan_id: "discover".into(),
         scope: scope.clone(),
         pin: "pinned".into(),
@@ -163,19 +161,30 @@ fn a_changed_filter_needs_evidence_for_both_selected_keys() {
 
 #[test]
 fn legacy_derived_results_require_an_independent_comparison_even_without_table_reads() {
-    let mut def = target();
-    let mut state = applied(&def);
-    def.refresh_semantics = Some(RefreshSemantics::V2);
-    assert_eq!(plan(&def, &state).action, Action::FullRequired);
-    state.intervals[0].to.version += 1;
-    assert_eq!(plan(&def, &state).action, Action::FullRequired);
-    state.intervals.clear();
-    state.previous.as_mut().unwrap().positions.clear();
-    assert_eq!(plan(&def, &state).action, Action::FullRequired);
-    let full = |d: &Definition| decide(d, Some(&state), true, false, &[]).unwrap().action;
-    assert_eq!(full(&def), Action::Full);
-    def.slots[0].formula = "other key".into();
-    assert_eq!(full(&def), Action::Reset);
+    for applied_semantics in [None, Some(RefreshSemantics::V2)] {
+        let mut def = target();
+        def.refresh_semantics = applied_semantics;
+        let mut state = applied(&def);
+        def.refresh_semantics = Some(RefreshSemantics::V3);
+        assert_eq!(plan(&def, &state).action, Action::FullRequired);
+        // A target recomputed as a whole compares itself without a flag, and
+        // only its own new receipt permits verification alone.
+        let whole = Definition { mode: Mode::Full, ..def.clone() };
+        let mut previous = state.clone();
+        previous.previous.as_mut().unwrap().definition.mode = Mode::Full;
+        assert_eq!(plan(&whole, &previous).action, Action::Full);
+        assert_eq!(plan(&whole, &applied(&whole)).action, Action::Verify);
+        assert_eq!(plan(&def, &applied(&def)).action, Action::Verify);
+        state.intervals[0].to.version += 1;
+        assert_eq!(plan(&def, &state).action, Action::FullRequired);
+        state.intervals.clear();
+        state.previous.as_mut().unwrap().positions.clear();
+        assert_eq!(plan(&def, &state).action, Action::FullRequired);
+        let full = |d: &Definition| decide(d, Some(&state), true, false, &[]).unwrap().action;
+        assert_eq!(full(&def), Action::Full);
+        def.slots[0].formula = "other key".into();
+        assert_eq!(full(&def), Action::Reset);
+    }
 }
 
 #[test]

@@ -17,6 +17,6 @@ local v4 = s.V4:with_namespace(s)
 s.V5 = s.V4:filter((v4.a / v4.z):is_not())
 local v5 = s.V5:with_namespace(s)
 local out = s.V5:with_namespace(O)
-out.id = v5.id
+out.identifier = v5.id.key[1]
 out.t = tq.tuple(tq.tuple(v5.at:to_timezone(v5.zone):to_day(), v5.ds:to_date()), tq.tuple((v5.big * v5.big), (v5.a / v5.z)))
 return out

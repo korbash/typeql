@@ -57,8 +57,8 @@ local P, p = base("P", tq.Integer, {k = tq.Integer | nil, t = tq.Bool, v = tq.In
   {ID = 50, K = 99, T = true, V = 500, D1 = "bad", D2 = "bad", D3 = "bad", D4 = "bad"}})
 local Cal, cal = base("Cal", tq.Day, {name = tq.String, n = tq.String | nil}, {{ID = tq.value(tq.Day, "2026-01-01"), NAME = "jan1", N = "1"}, {ID = tq.value(tq.Day, "2026-01-02"), NAME = "jan2", N = "2"}, {ID = tq.value(tq.Day, "2026-01-03"), NAME = "jan3", N = "3"}, {ID = tq.value(tq.Day, "2026-01-04"), NAME = "jan4"}})
 local O = tq.file_namespace("output")
-local function cn(k) return cal.id:inverse(k):with_namespace(s) end
+local function cn(k) return cal.id.key[1]:inverse(k):with_namespace(s) end
 local out = P:with_namespace(O)
-out.id = p.id
-out.l = P:case{{p.k:eq(1), P:case{{cn(p.d1:to_date()).name:eq("jan1"), cn(p.d2:to_date()).name}, default = "s0"}}, {p.k:eq(2), P:case{{cn(p.d2:to_date()).name:eq("jan1"), cn(p.d1:to_date()).name}, default = "s0"}}, {p.k:eq(3), P:case{{cn(p.d1:to_date()).name:eq("jan1"), cn(p.d3:to_date()).name}, default = "s0"}}, {p.k:eq(4), P:case{{cn(p.d3:to_date()).name:eq("jan1"), cn(p.d1:to_date()).name}, default = "s0"}}, {p.k:eq(5), P:case{{cn(p.d1:to_date()).name:eq("jan1"), cn(p.d4:to_date()).name}, default = "s0"}}, {p.k:eq(6), P:case{{cn(p.d4:to_date()).name:eq("jan1"), cn(p.d1:to_date()).name}, default = "s0"}}}:lag{order_by = p.id}
+out.identifier = p.id.key[1]
+out.l = P:case{{p.k:eq(1), P:case{{cn(p.d1:to_date()).name:eq("jan1"), cn(p.d2:to_date()).name}, default = "s0"}}, {p.k:eq(2), P:case{{cn(p.d2:to_date()).name:eq("jan1"), cn(p.d1:to_date()).name}, default = "s0"}}, {p.k:eq(3), P:case{{cn(p.d1:to_date()).name:eq("jan1"), cn(p.d3:to_date()).name}, default = "s0"}}, {p.k:eq(4), P:case{{cn(p.d3:to_date()).name:eq("jan1"), cn(p.d1:to_date()).name}, default = "s0"}}, {p.k:eq(5), P:case{{cn(p.d1:to_date()).name:eq("jan1"), cn(p.d4:to_date()).name}, default = "s0"}}, {p.k:eq(6), P:case{{cn(p.d4:to_date()).name:eq("jan1"), cn(p.d1:to_date()).name}, default = "s0"}}}:lag{order_by = p.id.key[1]}
 return out

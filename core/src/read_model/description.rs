@@ -3,6 +3,12 @@ use crate::lua_boundary::{CallableDescription, DeclarationLocation};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 
+/// First current publication in each contributing file, keyed by project path.
+pub struct NamespaceSources {
+    pub name: String,
+    pub files: BTreeMap<String, DeclarationLocation>,
+}
+
 #[derive(Debug, Deserialize, Serialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum ExpressionView {
@@ -61,6 +67,12 @@ pub struct SymbolicView {
     pub r#type: PresentedType,
     pub domain: Option<PresentedType>,
     pub invertible: bool,
+    /// A typed system identity has built-in projections regardless of its display name.
+    #[serde(default, rename = "systemId", skip_serializing_if = "std::ops::Not::not")]
+    pub system_id: bool,
+    /// Structural fields have no declaration and must not enter the selected metric list.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub roles: BTreeMap<String, String>,
     pub metrics: Vec<MetricMember>,
     pub functions: Vec<MethodDescription>,
     #[serde(rename = "commonFunctions")]

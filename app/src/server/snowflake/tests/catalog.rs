@@ -13,6 +13,17 @@ use crate::{
 use serde_json::Value;
 use std::{fs, path::Path, process::Command};
 
+mod explorer;
+mod slots;
+
+/// Bindings of the managed log. A direct input has only those of its key.
+const LOG: &str = "    log.revision=event.revision
+    log.FORMAT_ID=event.version
+    log.SERIES=event.batch:with_namespace(channels).generation
+    log.SEQUENCE_ID=event.batch:with_namespace(channels).batch_id
+    bind(log,event)
+";
+
 const MODEL: &str = r#"
 local stations = tq.namespace("stations")
 local store = tq.namespace("warehouse")
@@ -37,18 +48,18 @@ for sensor=1,FAMILIES do
     local event = all:with_namespace(channels)
     local source={database="EXAMPLE.LANDING",table=name}
     local log=all:materialized_as{database="EXAMPLE.STORE",table=name.."_Log",changes={input=source}}
-    log.id=event.id
+    log.id=event.key.id.key[1]
     log.revision=event.revision
     log.FORMAT_ID=event.version
     log.SERIES=event.batch:with_namespace(channels).generation
-    log.SEQUENCE_ID=event.batch:with_namespace(channels).id
+    log.SEQUENCE_ID=event.batch:with_namespace(channels).batch_id
     bind(log,event)
     store[name.."_Log"]=log
     outputs[name.."_Now"]=all:current()
     local latest=stations[name.."_Now"]
     local view=latest:materialized_as{database="EXAMPLE.STORE",table=name,refresh={mode="incremental"}}
     local measurement=latest:with_namespace(channels)
-    view.GAUGE_ID=measurement.id
+    view.GAUGE_ID=measurement.id.key[1]
     bind(view,measurement)
     store[name]=view
 end
@@ -83,12 +94,12 @@ fn check_owner_plan(model: &std::sync::Arc<ModelBuilder>) {
     f.build.build_id = crate::release::request(&f.config, model, None)
         .unwrap()
         .build;
-    let value = server.owner_plan(model, &f.build, None).unwrap();
+    let value = server.owner_plan(model, &f.build).unwrap();
     assert_eq!(value["targets"].as_array().unwrap().len(), 4);
     assert_eq!(value["version"], 2);
     assert!(value.get("views").is_none());
-    assert_eq!(value["input_registries"].as_array().unwrap().len(), 2);
-    assert_eq!(value["control"].as_array().unwrap().len(), 8);
+    assert_eq!(value["input_registries"].as_array().unwrap().len(), 3);
+    assert_eq!(value["control"].as_array().unwrap().len(), 6);
     assert_eq!(value["slots"].as_array().unwrap().len(), 2);
     assert_eq!(value["owner"].as_array().unwrap().len(), 2);
     assert!(!value.to_string().contains("_TQ_GUARDS"));
@@ -128,7 +139,7 @@ fn check_owner_plan(model: &std::sync::Arc<ModelBuilder>) {
             if t["kind"] == "target" {
                 assert_eq!(
                     t["columns"]["UPDATED_AT"],
-                    json!({"ty":"TIMESTAMP_TZ","nullable":false})
+                    json!({"type":"TIMESTAMP_TZ","nullable":false})
                 );
                 assert_eq!(t["columns"]["signal_1"]["nullable"], true);
             }
@@ -175,7 +186,7 @@ fn check_owner_plan(model: &std::sync::Arc<ModelBuilder>) {
     );
     let mut wrong = f.build.clone();
     wrong.build_id = "other".into();
-    assert!(server.owner_plan(model, &wrong, None).is_err());
+    assert!(server.owner_plan(model, &wrong).is_err());
 }
 
 #[test]
@@ -200,19 +211,19 @@ fn check_projections(logical: bool) {
         .replace(",changes=", ",view=true,changes=")
         .replace("refresh={mode=\"incremental\"}", "view=true")
         + r#"
-stations.Selected=tq.dimension()
+stations.Selected=tq.dimension{key=tq.Integer}
 local selected=stations.Selected
-selected:declare("id",tq.Integer,{inverse=true})
 selected:declare("reading",tq.product{station=tq.String})
 local alias=selected:materialized_as{database="EXAMPLE.STORE",table="Gauge_1",key={"GAUGE_ID"}}
-alias.GAUGE_ID=selected.id
+alias.GAUGE_ID=selected.id.key[1]
 alias.signal_1=selected.reading
 alias:with_inverse(function(r) return r:filter(r.GAUGE_ID:eq(7)) end)
 store.Selected=alias
 "#;
     let source = if logical {
         MODEL.replace("FAMILIES","1").replace("1,40","1,2").replace("tq.Integer | nil","tq.String | nil")
-            .replace(r#"all:materialized_as{database="EXAMPLE.STORE",table=name.."_Log",changes={input=source}}"#, "all:changes{input=source}")
+            .replace(r#"all:materialized_as{database="EXAMPLE.STORE",table=name.."_Log",changes={input=source}}"#, "all:changes{input=source,json={params={keys={signal_2='tag'}}}}")
+            .replace(LOG, "")
             .replace(r#"refresh={mode="incremental"}"#,r#"refresh={mode="full"}"#)
             .replace("    bind(view,measurement)", "    view.VALUE=measurement.signal_1")
     } else {
@@ -231,9 +242,16 @@ local C=n.Gauge_1_Now
 local out=tq.file_namespace()
 out.Active=C:filter(C.signal_2:eq("A"))
 local active=out.Active:with_namespace(out)
-active.device=out.Active.id
+active.device=out.Active.id.key[1]
 return active
 "#,
+        )
+        .unwrap();
+        // signal_1 is covered by the ordinary materialization in the same
+        // release. Only the signal_2 report needs the history route.
+        fs::write(
+            root.join("ordinary.lua"),
+            fs::read_to_string(&report).unwrap().replace("signal_2", "signal_1"),
         )
         .unwrap();
     }
@@ -261,36 +279,7 @@ return active
     f.build.build_id = crate::release::request(&f.config, &model, None)
         .unwrap()
         .build;
-    let required = json!({"type":"NUMBER(38,0)","nullable":false});
-    let mut formats = vec![];
-    for version in [0, 1] {
-        let mut layout = json!({"id":required,"revision":required,"_batch_id":required});
-        let mut columns = json!({"id":"id"});
-        if version == 1 {
-            layout["V"] = json!({"type":"VARCHAR","nullable":true});
-            columns["signal_1"] = json!("V");
-            if logical {
-                layout["TAG"] = layout["V"].clone();
-                columns["signal_2"] = json!("TAG");
-            }
-        }
-        formats.push(json!({"source":"EXAMPLE.LANDING.Gauge_1","schema_version":version+1,"version":version,"input_table":format!("RAW_{version}"),"layout":layout,"columns":columns}));
-    }
-    let render = |schemas: &[Value]| {
-        server.owner_plan(
-            &model,
-            &f.build,
-            Some(&serde_json::to_vec(schemas).unwrap()),
-        )
-    };
-    assert!(render(&formats[..1]).is_err());
-    let mut invalid = formats.clone();
-    invalid[1]["input_table"] = invalid[0]["input_table"].clone();
-    assert!(render(&invalid).is_err());
-    invalid[1]["input_table"] = json!("RAW_1");
-    invalid[1]["layout"]["V"]["type"] = json!("NUMBER(38,0)");
-    assert!(render(&invalid).is_err());
-    let value = render(&formats).unwrap();
+    let value = server.owner_plan(&model, &f.build).unwrap();
     // Allow offline operator tooling to consume this synthetic two-slot
     // example with --nocapture, without a pinned SDK or a warehouse.
     if std::env::var_os("TYPEQL_PRINT_VIEW_PLAN").is_some() {
@@ -334,6 +323,19 @@ return active
         physical["result"]["reads"] = json!([]);
         f.write_owner(bad);
         assert!(server.spec(&model, &f.build, &"b".repeat(32)).is_err());
+        // The same definition compiled by another SDK proves nothing about the
+        // stored rows. The new slot gets its own table.
+        let mut older = value["owner"].clone();
+        for binding in older[0]["bindings"].as_array_mut().unwrap() {
+            if let Some(result) = binding.get_mut("result") {
+                result["compiler"] = json!("an earlier SDK");
+            }
+        }
+        f.write_owner(older);
+        let mut separate = value.clone();
+        super::super::routing::retain(&f.config, &mut separate, first.slot().unwrap()).unwrap();
+        assert_eq!(separate["slots"][1]["retained"], json!([]));
+        assert_eq!(separate["slots"][1]["tables"], value["slots"][1]["tables"]);
         f.write_owner(value["owner"].clone());
         let mut retained = value.clone();
         super::super::routing::retain(&f.config, &mut retained, first.slot().unwrap()).unwrap();
@@ -391,9 +393,8 @@ return active
         for guard in &guards {
             assert!(
                 guard.contains("MAX(")
-                    && guard.contains("RAW_0")
-                    && guard.contains("RAW_1")
-                    && guard.contains(&format!("TQ_{id}___TQ_PARTS"))
+                    && guard.contains(r#""LANDING"."Gauge_1""#)
+                    && guard.contains(&format!("TQ_{id}___TQ_ACCEPTED"))
                     && !guard.contains("SYSTEM$TYPEOF"),
                 "{guard}"
             );
@@ -415,7 +416,11 @@ return active
                 scope: None,
                 max_lag: None,
             };
-            let output = model
+            let saved::SavedReply::Compiled {
+                projection,
+                reads,
+                local: None,
+            } = model
                 .execute_saved(
                     SavedRequest::CompileRelease {
                         request: Box::new(display),
@@ -426,18 +431,52 @@ return active
                     || false,
                 )
                 .unwrap()
-                .wire()
-                .unwrap();
+            else {
+                panic!("missing release read plan")
+            };
+            let template = projection["sql"].as_str().unwrap();
+            assert!(!reads.is_empty());
             let sql = routes
-                .expand(output["sql"].as_str().expect("display SQL"))
+                .display(template, &reads, &manifest.bindings, true)
                 .unwrap();
+            let mut wide = reads.clone();
+            for read in &mut wide {
+                read.columns = None;
+            }
+            let unpruned = routes
+                .display(template, &wide, &manifest.bindings, true)
+                .unwrap();
+            // The nested decoder lists every field. A field is read when
+            // its slot is selected from the decoder.
+            assert!(unpruned.contains(r#"."params.signal_1""#));
+            let mut unrelated = manifest.bindings.clone();
+            unrelated
+                .iter_mut()
+                .find(|b| b.address == history.address)
+                .unwrap()
+                .definition = "wrong".into();
+            assert!(routes.display(template, &reads, &unrelated, true).is_err());
+            let mut unrelated = manifest.bindings.clone();
+            unrelated
+                .iter_mut()
+                .find(|b| b.address != history.address)
+                .unwrap()
+                .definition = "unused".into();
+            assert_eq!(
+                routes.display(template, &reads, &unrelated, true).unwrap(),
+                sql
+            );
+            let mut stale = reads.clone();
+            stale[0].start += 1;
+            assert!(routes
+                .display(template, &stale, &manifest.bindings, true)
+                .is_err());
             assert!(
                 sql.contains("MAX(")
-                    && sql.contains("RAW_0")
-                    && sql.contains("RAW_1")
-                    && sql.contains(&format!("TQ_{id}___TQ_PARTS"))
-                    && sql.contains(r#"r."TAG""#)
-                    && !sql.contains(r#"r."V""#)
+                    && sql.contains(r#""LANDING"."Gauge_1""#)
+                    && sql.contains(&format!("TQ_{id}___TQ_ACCEPTED"))
+                    && sql.contains(r#"."params.signal_2""#)
+                    && !sql.contains(r#"."params.signal_1""#)
                     && !sql.contains("__typeql_input")
                     && !sql.contains("TQ_SERVER_ACTIVE"),
                 "{sql}"
@@ -458,7 +497,7 @@ return active
                         "TYPEQL_SNOWFLAKE_OWNER",
                         f.config.snowflake_owner.as_ref().unwrap(),
                     )
-                    .args(["sql", "active.lua"]);
+                    .args(["sql", "active.lua", "--json"]);
                 if let Some(slot) = slot {
                     cmd.env("TYPEQL_SNOWFLAKE_SLOT", slot);
                 }
@@ -470,13 +509,18 @@ return active
                 "{}",
                 String::from_utf8_lossy(&output.stderr)
             );
-            let local = String::from_utf8(output.stdout).unwrap();
+            let cli_projection: Value = serde_json::from_slice(&output.stdout).unwrap();
+            assert_eq!(
+                cli_projection["result_columns"],
+                projection["result_columns"]
+            );
+            assert!(cli_projection.get("reads").is_none());
+            let local = cli_projection["sql"].as_str().unwrap();
             assert!(
-                local.contains(&format!("TQ_{id}___TQ_PARTS"))
-                    && local.contains("RAW_0")
-                    && local.contains("RAW_1")
+                local.contains(&format!("TQ_{id}___TQ_ACCEPTED"))
+                    && local.contains(r#""LANDING"."Gauge_1""#)
                     && !local.contains("__typeql_input")
-                    && !local.contains(r#"r."V""#),
+                    && !local.contains(r#"."params.signal_1""#),
                 "{local}"
             );
             if id == a.manifest.release {
@@ -488,18 +532,22 @@ return active
                     "{no_slot:?}"
                 );
             }
-            replay_inline_prefix(&routes, &history.address, id);
+            replay_inline_prefix(&routes, &history.address, id, [local, &sql, &unpruned]);
+            explorer::check(
+                &root,
+                f.config.snowflake_owner.as_deref().unwrap(),
+                manifest,
+                &sql,
+            );
             let query = format!(
                 r#"SELECT "s"."id" FROM "{}"."{}" AS "s""#,
                 history.address.database, history.address.table
             );
             let sql = routes.expand(&query).unwrap();
             assert!(
-                sql.contains("RAW_0")
-                    && sql.contains("RAW_1")
-                    && sql.contains("_TQ_PARTS")
-                    && !sql.contains("signal_1")
-                    && !sql.contains("TAG"),
+                sql.contains(r#""LANDING"."Gauge_1""#)
+                    && sql.contains("_TQ_ACCEPTED")
+                    && !sql.contains(r#"."params.signal_"#),
                 "{sql}"
             );
         } else {
@@ -509,44 +557,104 @@ return active
                 .unwrap();
             assert!(
                 sql.contains("MAX(")
-                    && sql.contains("RAW_0")
-                    && sql.contains("RAW_1")
-                    && !sql.contains("signal_1")
-                    && !sql.contains(r#"r."V""#)
+                    && sql.contains(r#""LANDING"."Gauge_1""#)
+                    && !sql.contains(r#"."signal_1""#)
                     && !sql.contains("TQ_SERVER_ACTIVE"),
                 "{sql}"
             );
         }
     }
+    if logical {
+        // Save after compilation but before consuming the slot proof.
+        // The reply must still bind the first SQL to its own equations.
+        let compile = || {
+            use typeql_core::read_model::{DisplayRequest, DisplayTarget};
+            let reply = model
+                .execute_saved(
+                    SavedRequest::CompileSql {
+                        request: Box::new(DisplayRequest {
+                            selector: DisplayTarget::File {
+                                path: crate::platform::normalized(&report),
+                            },
+                            scope: None,
+                            max_lag: None,
+                        }),
+                        budget_ms: None,
+                        bind_slot: true,
+                        statistics: None,
+                    },
+                    || false,
+                )
+                .unwrap();
+            let saved::SavedReply::Compiled {
+                projection,
+                reads,
+                local: Some((build, bindings)),
+            } = reply
+            else {
+                panic!("missing local read plan")
+            };
+            assert_eq!(bindings.len(), 1);
+            assert_eq!(bindings[0].address, history.address);
+            (
+                projection["sql"].as_str().unwrap().to_owned(),
+                reads,
+                build,
+                bindings,
+            )
+        };
+        let (sql, reads, build, bindings) = compile();
+        let file = root.join("gauges.lua");
+        let changed = fs::read_to_string(&file)
+            .unwrap()
+            .replace("signal_2='tag'", "signal_2='kind'");
+        fs::write(file, changed).unwrap();
+        let (_, _, next_build, next_bindings) = compile();
+        assert_ne!(build, next_build);
+        let routes = crate::connectors::snowflake::inline::Routes::from_bytes(
+            &serde_json::to_vec(&value["owner"]).unwrap(),
+            &a.manifest.release,
+        )
+        .unwrap();
+        assert!(routes.display(&sql, &reads, &bindings, false).is_ok());
+        assert!(routes.display(&sql, &reads, &next_bindings, false).is_err());
+    }
     drop(model);
     drop(project);
 }
 
-// Run the actual inline branch SQL in memory. Only the database qualifiers
+// Run the actual inline decoder in memory. Only the database qualifiers
 // differ here. The old slot stops at batch 1, the new one includes a switch
 // of tag and a tombstone. A future header and rows lacking a header must
-// never join an accepted slot's exact part set.
+// never join the accepted batches of a slot.
 fn replay_inline_prefix(
     routes: &crate::connectors::snowflake::inline::Routes,
     history: &typeql_protocol::refresh::Address,
     id: &str,
+    displays: [&str; 3],
 ) {
-    let db = rusqlite::Connection::open_in_memory().unwrap();
-    let parts = format!("TQ_{id}___TQ_PARTS");
-    db.execute_batch(&format!(r#"
+    let db = crate::connectors::sqlite::fixture_database();
+    let accepted = format!("TQ_{id}___TQ_ACCEPTED");
+    db.execute_batch(&format!(
+        r#"
         ATTACH ':memory:' AS TECH;
         ATTACH ':memory:' AS LANDING;
-        CREATE TABLE LANDING.RAW_1(id,revision,_batch_id,V,TAG);
-        CREATE TABLE LANDING.RAW_0(id,revision,_batch_id);
-        CREATE TABLE LANDING.BATCHES(SOURCE,BATCH_ID);
-        CREATE TABLE TECH."{parts}"(SOURCE,BATCH_ID,SCHEMA_VERSION);
-        INSERT INTO LANDING.RAW_1 VALUES (7,1,1,'v1','A'),(7,2,2,'v2','B'),(7,4,4,'v4','ERROR'),(7,5,5,'v5','A');
-        INSERT INTO LANDING.RAW_0 VALUES (7,3,3);
-        INSERT INTO LANDING.BATCHES SELECT 'EXAMPLE.LANDING.Gauge_1',column1 FROM (VALUES(1),(2),(3),(4));
-        INSERT INTO TECH."{parts}" VALUES ('EXAMPLE.LANDING.Gauge_1',1,2),('EXAMPLE.LANDING.Gauge_1',5,2);
-    "#)).unwrap();
+        CREATE TABLE LANDING.Gauge_1(_batch_id,id,revision,version,params);
+        CREATE TABLE LANDING.BATCHES(SOURCE,BATCH_ID,PUBLISHED_AT);
+        CREATE TABLE TECH."{accepted}"(SOURCE,BATCH_ID);
+        INSERT INTO LANDING.Gauge_1 VALUES
+            (1,7,1,1,CAST('{{"signal_1":"v1","tag":"A"}}' AS BLOB)),
+            (2,7,2,1,CAST('{{"signal_1":"v2","tag":"B"}}' AS BLOB)),
+            (3,7,3,-1,NULL),
+            (4,7,4,1,CAST('{{"signal_1":"v4","tag":"ERROR"}}' AS BLOB)),
+            (5,7,5,1,CAST('{{"signal_1":"v5","tag":"A"}}' AS BLOB));
+        INSERT INTO LANDING.BATCHES(SOURCE,BATCH_ID) SELECT 'EXAMPLE.LANDING.Gauge_1',column1 FROM (VALUES(1),(2),(3),(4));
+        INSERT INTO TECH."{accepted}" VALUES ('EXAMPLE.LANDING.Gauge_1',1),('EXAMPLE.LANDING.Gauge_1',5);
+    "#
+    ))
+    .unwrap();
     let sql = format!(
-        r#"SELECT "id","revision","signal_2","FORMAT_ID" FROM "{}"."{}""#,
+        r#"SELECT "id","revision","params.signal_2","version" FROM "{}"."{}""#,
         history.database, history.table
     );
     let query = routes
@@ -554,28 +662,51 @@ fn replay_inline_prefix(
         .unwrap()
         .replace(r#""EXAMPLE"."#, "")
         .replace(r#""PHYSICAL"."#, "");
+    let check_displays = |expected: &[i64]| {
+        for sql in displays {
+            let query = sql
+                .trim()
+                .trim_end_matches(';')
+                .replace(r#""EXAMPLE"."#, "")
+                .replace(r#""PHYSICAL"."#, "");
+            let mut statement = db
+                .prepare(&query)
+                .unwrap_or_else(|e| panic!("{e}: {query}"));
+            let index = statement.column_index("device").unwrap();
+            let values = statement
+                .query_map([], |r| r.get::<_, i64>(index))
+                .unwrap()
+                .collect::<rusqlite::Result<Vec<_>>>()
+                .unwrap();
+            assert_eq!(values, expected, "{query}");
+        }
+    };
+    check_displays(&[7]);
     let selected = |tag: &str| {
-        db.query_row(&format!(r#"SELECT COUNT(*) FROM (SELECT *,MAX(revision) OVER (PARTITION BY id) winner FROM ({query})) WHERE revision=winner AND "FORMAT_ID" IS NOT NULL AND "signal_2"=?1"#),[tag],|r|r.get::<_,i64>(0)).unwrap()
+        db.query_row(&format!(r#"SELECT COUNT(*) FROM (SELECT *,MAX(revision) OVER (PARTITION BY id) winner FROM ({query})) WHERE revision=winner AND "version" IS NOT NULL AND "params.signal_2"=?1"#),[tag],|r|r.get::<_,i64>(0)).unwrap()
     };
     if id.starts_with('b') {
         db.execute_batch(&format!(
-            r#"INSERT INTO TECH."{parts}" VALUES ('EXAMPLE.LANDING.Gauge_1',2,2)"#
+            r#"INSERT INTO TECH."{accepted}" VALUES ('EXAMPLE.LANDING.Gauge_1',2)"#
         ))
         .unwrap();
+        check_displays(&[]);
         assert_eq!((selected("A"), selected("B")), (0, 1));
         db.execute_batch(&format!(
-            r#"INSERT INTO TECH."{parts}" VALUES ('EXAMPLE.LANDING.Gauge_1',3,1)"#
+            r#"INSERT INTO TECH."{accepted}" VALUES ('EXAMPLE.LANDING.Gauge_1',3)"#
         ))
         .unwrap();
+        check_displays(&[]);
         assert_eq!((selected("A"), selected("B")), (0, 0));
         // An application error is another model-defined state. It cannot
         // make an older tag visible when the filter follows current().
         db.execute_batch(&format!(
             r#"
-            INSERT INTO TECH."{parts}" VALUES ('EXAMPLE.LANDING.Gauge_1',4,2);
+            INSERT INTO TECH."{accepted}" VALUES ('EXAMPLE.LANDING.Gauge_1',4);
         "#
         ))
         .unwrap();
+        check_displays(&[]);
         assert_eq!((selected("A"), selected("B"), selected("ERROR")), (0, 0, 1));
     } else {
         assert_eq!((selected("A"), selected("B")), (1, 0));

@@ -35,7 +35,7 @@ local J1, J2, J3, D0 = day("2026-01-01"), day("2026-01-02"), day("2026-01-03"), 
 n[1] = P:case{{p.c, q2}, {p.b, q}}
 n[2] = p.x:coalesce(p.y, 0)
 n[3] = p.y:gt(1)
-n[4] = p.x:lag{order_by = p.id}
+n[4] = p.x:lag{order_by = p.id.key[1]}
 n[5] = P:case{{n[3], n[3]}, {p.e, n[3]}, default = p.e}
 n[6] = P:case{{n[5], n[5]}, {p.e, p.b}}
 n[7] = p.e:eq(n[6])

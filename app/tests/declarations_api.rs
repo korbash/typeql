@@ -1,14 +1,32 @@
 //! Active file-scope/namespace acceptance against the matching executable.
+#[path = "support/cell_path.rs"]
+mod cell_path;
+#[path = "../../core/tests/reference/mod.rs"]
+mod reference;
+#[path = "support/base_key.rs"]
+mod base_key;
 #[path = "support/catalog_when.rs"]
 mod catalog_when;
 #[path = "support/dimension_case.rs"]
 mod dimension_case;
+#[path = "support/expected_objects.rs"]
+mod expected_objects;
 #[path = "support/from_sets.rs"]
 mod from_sets;
+#[path = "support/guarantee.rs"]
+mod guarantee;
+#[path = "identity_rows.rs"]
+mod identity_rows;
+#[path = "support/identity_image.rs"]
+mod identity_image;
+#[path = "support/system_id.rs"]
+mod system_id;
 #[path = "support/independent_bases.rs"]
 mod independent_bases;
 #[path = "support/inverse_rules.rs"]
 mod inverse_rules;
+#[path = "support/mixed_inverse.rs"]
+mod mixed_inverse;
 #[path = "support/module_diagnostics.rs"]
 mod module_diagnostics;
 #[path = "support/physical_bindings.rs"]
@@ -210,7 +228,7 @@ fn metric(report: &Value, namespace: &str, name: &str) -> String {
         .unwrap()
         .into()
 }
-const SETUP:&str="local ns=tq.namespace('core');ns.Item=tq.dimension();local Item=ns.Item;tq.set_default_namespace(ns);tq.use(ns);";
+const SETUP:&str="local ns=tq.namespace('core');ns.Item=tq.dimension{key=tq.Number};local Item=ns.Item;tq.set_default_namespace(ns);tq.use(ns);";
 #[test]
 fn d1_named_bases_are_independent_and_computed_formulas_share() {
     let source=format!("{SETUP}Item:declare('a',tq.Number);Item:declare('b',tq.Number);Item.one=Item.a+1;Item.two=Item.a+1;return true");
@@ -254,7 +272,7 @@ fn d2_file_namespaces_defaults_and_definition_file() {
 }
 #[test]
 fn d3_use_options_only_transform_metrics_and_include_is_explicit() {
-    let provider="local ns=tq.namespace('core');ns.user=tq.dimension();ns.purchase=tq.dimension();ns.purchase:with_namespace(ns):declare('user',ns.user);ns.purchase:with_namespace(ns):declare('unused',tq.Number);return true";
+    let provider="local ns=tq.namespace('core');ns.user=tq.dimension{key=tq.Integer};ns.purchase=tq.dimension{key=tq.Integer};ns.purchase:with_namespace(ns):declare('user',ns.user);ns.purchase:with_namespace(ns):declare('unused',tq.Number);return true";
     for (options, visible) in [
         ("only={'user'}", "user"),
         ("hide={'unused'}", "user"),
@@ -287,7 +305,7 @@ fn d3_use_options_only_transform_metrics_and_include_is_explicit() {
 }
 #[test]
 fn d4_qualified_receivers_and_file_top_level_contract() {
-    let source="local ns=tq.namespace('core');ns.Item=tq.dimension();local qualified=ns.Item:with_namespace(ns);ns.Alias=qualified;qualified:declare('a',tq.Number);qualified.total=qualified.a+1;return true";
+    let source="local ns=tq.namespace('core');ns.Item=tq.dimension{key=tq.Integer};local qualified=ns.Item:with_namespace(ns);ns.Alias=qualified;qualified:declare('a',tq.Number);qualified.total=qualified.a+1;return true";
     let report = Model::new(&[("demo/model.lua", source)]).rebuild();
     assert_eq!(report["errors"], json!([]), "{report}");
     metric(&report, "core", "total");
@@ -360,7 +378,7 @@ fn d8_memo_cannot_republish_the_same_exact_key() {
 }
 #[test]
 fn d8_alias_dependency_retargets_without_consumer_lua() {
-    let provider="local ns=tq.namespace('core');ns.Item=tq.dimension();local Item=ns.Item;tq.set_default_namespace(ns);tq.use(ns);Item:declare('a',tq.Number);Item.base=Item.a+1;return true";
+    let provider="local ns=tq.namespace('core');ns.Item=tq.dimension{key=tq.Integer};local Item=ns.Item;tq.set_default_namespace(ns);tq.use(ns);Item:declare('a',tq.Number);Item.base=Item.a+1;return true";
     let consumer="local ns=tq.use('core');local out=tq.namespace('out');ns.Item:with_namespace(out).alias=ns.Item.base;return true";
     let model = Model::new(&[
         (
@@ -408,7 +426,7 @@ fn d2_default_and_file_namespace_do_not_import_and_use_covers_the_file() {
     assert!(has_error(&report, "no metric hidden"));
 }
 #[test]
-fn d8_narrow_publication_leaves_the_wide_declaration_unchanged() {
+fn d8_rejected_narrow_publication_leaves_the_wide_declaration_unchanged() {
     let source = format!("{SETUP}Item:declare('email',tq.String);return true");
     let model = Model::new(&[("demo/model.lua", &source)]);
     let first = model.rebuild();
@@ -419,7 +437,10 @@ fn d8_narrow_publication_leaves_the_wide_declaration_unchanged() {
         "ns.Bot=tq.dimension(Item);ns.Bot.email='bot';return true",
     );
     let next = model.save("demo/model.lua", &extended);
-    assert_eq!(next["errors"], json!([]));
+    assert!(has_error(
+        &next,
+        "incompatible metric domains core.email: nested domains are not proved disjoint"
+    ));
     let emails = next["names"]
         .as_array()
         .unwrap()
@@ -436,7 +457,7 @@ fn d8_narrow_publication_leaves_the_wide_declaration_unchanged() {
 }
 #[test]
 fn c4_original_error_and_namespace_diagnostics_disappear_after_repair() {
-    let provider="local ns=tq.namespace('core');ns.Item=tq.dimension();local Item=ns.Item;tq.set_default_namespace(ns);tq.use(ns);Item:declare('a',tq.String);Item.base=Item.a+1;return true";
+    let provider="local ns=tq.namespace('core');ns.Item=tq.dimension{key=tq.Integer};local Item=ns.Item;tq.set_default_namespace(ns);tq.use(ns);Item:declare('a',tq.String);Item.base=Item.a+1;return true";
     let consumer="local ns=tq.use('core');local out=tq.namespace('out');ns.Item:with_namespace(out).alias=ns.Item.base;return true";
     let model = Model::new(&[
         (
@@ -639,14 +660,14 @@ fn column_names(display: &Value) -> Vec<&str> {
 
 #[test]
 fn d9_returned_dimension_uses_request_scope_and_direct_imported_names() {
-    let provider="local ns=tq.namespace('core');ns.Item=tq.dimension();ns.User=tq.dimension();local Item=ns.Item;tq.set_default_namespace(ns);tq.use(ns);Item:declare('id',tq.Number,{inverse=true});Item:declare('amount',tq.Number);Item:declare('optional',tq.String|nil);Item:declare('buyer',ns.User);ns.User:declare('email',tq.String);Item.total=Item.amount+1;return Item";
+    let provider="local ns=tq.namespace('core');ns.Item=tq.dimension{key=tq.Number};ns.User=tq.dimension{key=tq.Number};local Item=ns.Item;tq.set_default_namespace(ns);tq.use(ns);Item.identifier=Item.id.key[1];Item:declare('amount',tq.Number);Item:declare('optional',tq.String|nil);Item:declare('buyer',ns.User);ns.User:declare('email',tq.String);Item.total=Item.amount+1;return Item";
     let model=Model::new(&[("demo/model.lua",provider),("demo/view.lua","local Item=tq.namespace('core').Item;tq.use('core',{only={'amount','optional','buyer','total'},hide={'amount'},rename={total='sum'},prefix='out_',suffix='_v'});return Item")]);
     let first = model.rebuild();
     assert_eq!(first["errors"], json!([]), "{first}");
     let original = display(&model, "demo/model.lua");
     assert_eq!(
         column_names(&original),
-        vec!["amount", "buyer", "id", "optional", "total"]
+        vec!["amount", "buyer", "identifier", "optional", "total"]
     );
     // Load the view as part of the saved model, then show its returned set.
     let main = provider.replace("return Item", "return Item");
@@ -718,7 +739,8 @@ fn d9_qualified_return_and_saved_expression_choose_the_explicit_namespace_view()
         ),
     );
     assert_eq!(none["errors"], json!([]), "{none}");
-    assert!(column_names(&display(&model, "demo/model.lua")).is_empty());
+    // Without imports only the nominal fact's own display value remains.
+    assert_eq!(column_names(&display(&model, "demo/model.lua")), ["id"]);
 }
 
 #[test]
@@ -771,7 +793,7 @@ fn d9_namespace_changes_refresh_columns_without_reexecuting_the_saved_reader() {
 
 #[test]
 fn d9_anonymous_return_preserves_the_exact_set_through_reuse_reopen_and_replacement() {
-    let source=format!("{SETUP}Item:declare('amount',tq.Number);ns.Other=tq.dimension();ns.Third=tq.dimension();return Item | ns.Other");
+    let source=format!("{SETUP}Item:declare('amount',tq.Number);ns.Other=tq.dimension{{key=tq.Integer}};ns.Third=tq.dimension{{key=tq.Integer}};return Item | ns.Other");
     let model = Model::new(&[("demo/model.lua", &source)]);
     let report = model.rebuild();
     assert_eq!(report["errors"], json!([]), "{report}");
@@ -805,11 +827,11 @@ fn d9_anonymous_return_preserves_the_exact_set_through_reuse_reopen_and_replacem
 
 #[test]
 fn d9_partial_metric_is_nullable_without_narrowing_the_returned_dimension() {
-    let source=format!("{SETUP}ns.Bot=tq.dimension(Item);ns.Bot:declare('bot_value',tq.String);Item:declare('id',tq.Number,{{inverse=true}});return Item");
+    let source=format!("{SETUP}ns.Bot=tq.dimension(Item);ns.Bot:declare('bot_value',tq.String);Item.identifier=Item.id.key[1];return Item");
     let model = Model::new(&[("demo/model.lua", &source)]);
     assert_eq!(model.rebuild()["errors"], json!([]));
     let full = display(&model, "demo/model.lua");
-    assert_eq!(column_names(&full), vec!["bot_value", "id"]);
+    assert_eq!(column_names(&full), vec!["bot_value", "identifier"]);
     assert_eq!(full["columns"][0]["nullable"], true);
     assert_eq!(full["columns"][0]["applicability"], "partial");
     let report = model.save(
@@ -864,19 +886,19 @@ fn direct_binding_columns_with_two_nominal_bases_require_a_discriminator() {
 
 local ns = tq.namespace('direct')
 tq.use(ns)
-ns.User = tq.dimension()
-ns.Bot = tq.dimension()
-ns.Row = tq.dimension()
+ns.User = tq.dimension{key=tq.Integer}
+ns.Bot = tq.dimension{key=tq.Integer}
+ns.Row = tq.dimension{key=tq.Number}
 local row = ns.Row:with_namespace(ns)
-row:declare('id', tq.Number, {inverse=true})
+
 row:declare('actor', ns.User | ns.Bot)
 local dwh = tq.namespace('dwh')
 local t = ns.Row:materialized_as{database='main',table='actors'}
-t.ID = t.id
+t.ID = t.id.key[1]
 t.ACTOR = t.actor
 dwh.ACTORS = t
 local c = tq.catalog{schema=ns.Row, rows={}}
-c.ID = c.id
+c.ID = c.id.key[1]
 c.ACTOR = c.actor
 dwh.CATALOG = c
 return row
@@ -886,7 +908,7 @@ return row
     assert_eq!(
         messages(&report["errors"]).collect::<Vec<_>>(),
         [
-            "physical column ACTOR needs a discriminator for facts from multiple nominal bases",
+            "table main.actors: physical column ACTOR needs a discriminator for facts from multiple nominal bases",
             "physical column ACTOR needs a discriminator for facts from multiple nominal bases",
         ],
         "{}",
@@ -899,9 +921,9 @@ fn invalid_physical_column_is_diagnosed_reactively_without_hiding_other_tables()
     let schema = r#"
 
 local ns = tq.namespace('hot')
-ns.Row = tq.dimension()
-ns.User = tq.dimension()
-ns.Bot = tq.dimension()
+ns.Row = tq.dimension{key=tq.Integer}
+ns.User = tq.dimension{key=tq.Integer}
+ns.Bot = tq.dimension{key=tq.Integer}
 ns.Row:with_namespace(ns):declare('actor', ns.User)
 return true
 "#;
@@ -919,10 +941,10 @@ local schema = tq.use('hot')
 local stable = tq.namespace('stable')
 tq.use(stable)
 local dwh = tq.namespace('dwh')
-stable.Row = tq.dimension()
-stable.Row:with_namespace(stable):declare('id', tq.Integer)
+stable.Row = tq.dimension{key=tq.Integer}
+stable.Row:with_namespace(stable):declare('identifier', tq.Integer)
 local unaffected = stable.Row:materialized_as{database='main',table='unaffected',key={'ID'}}
-unaffected.ID = unaffected.id
+unaffected.ID = unaffected.id.key[1]
 dwh.UNAFFECTED = unaffected
 local source = schema.Row:materialized_as{database='main',table='source',key={'ACTOR'}}
 source.ACTOR = source.actor
@@ -960,7 +982,7 @@ return true
         let errors = report["errors"].as_array().unwrap();
         assert_eq!(
             messages(&report["errors"]).collect::<Vec<_>>(),
-            ["physical column ACTOR needs a discriminator for facts from multiple nominal bases",]
+            ["table main.source: physical column ACTOR needs a discriminator for facts from multiple nominal bases",]
         );
         assert_eq!(
             errors[0]["path"]
@@ -987,7 +1009,7 @@ return true
         changed,
         json!([
             {"schema":"main","table":"source",
-             "skipped":"physical column ACTOR needs a discriminator for facts from multiple nominal bases"},
+             "skipped":"table main.source: physical column ACTOR needs a discriminator for facts from multiple nominal bases"},
             baseline[1].clone()
         ])
     );
@@ -1017,24 +1039,24 @@ fn schema_reads_only_saved_table_bindings_in_the_authors_view() {
     // is the renamed `amount`, hidden metrics are not readable.
     let source = r#"
 local ns=tq.namespace('core')
-ns.Rows=tq.dimension()
+ns.Rows=tq.dimension{key=tq.Number}
 local Rows=ns.Rows:with_namespace(ns)
-tq.use(ns,{only={'id','amount','missing'},rename={amount='total'}})
-Rows:declare('id',tq.Number,{inverse=true})
+tq.use(ns,{only={'amount','missing'},rename={amount='total'}})
+
 Rows:declare('secret',tq.String)
 Rows:declare('amount',tq.Number|nil,{doc='Recorded amount'})
 Rows:declare('missing',(tq.Empty|nil))
 local dwh=tq.namespace('dwh')
 local zeta=ns.Rows:materialized_as{database='main',table='zeta'}
-zeta.ID=zeta.id
+zeta.ID=zeta.id.key[1]
 dwh.ZETA=zeta
 local alpha=ns.Rows:materialized_as{database='main',table='alpha'}
-alpha.ID=alpha.id
+alpha.ID=alpha.id.key[1]
 alpha.MISSING=alpha.missing
 alpha.TOTAL=alpha.total
 dwh.ALPHA=alpha
 local rows=tq.catalog{schema=ns.Rows,rows={{ID=1}}}
-rows.ID=rows.id
+rows.ID=rows.id.key[1]
 dwh.ROWS=rows
 return true
 "#;
@@ -1049,7 +1071,7 @@ return true
         serde_json::from_slice::<Value>(&out.stdout).unwrap()
     };
     let field = |name: &str, table: &str, column: &str, key: &str| {
-        let premises = if name == "id" {
+        let premises = if name == "id.key" {
             vec![]
         } else {
             vec!["dwh.ALPHA: таблица всего Rows; соединение по идентичности, когда факты перечисляет другая таблица"]
@@ -1058,21 +1080,21 @@ return true
             "columns":[column],"row_key":[key],"premises":premises})
     };
     let recoveries = json!([{
-        "target":"Rows","identity":"id",
+        "target":"Rows","identity":"id.key",
         "sources":{"dwh.ALPHA":"main.alpha","dwh.ROWS":"dwh.ROWS","dwh.ZETA":"main.zeta"},
         "enumerators":["dwh.ALPHA","dwh.ROWS","dwh.ZETA"],
         "fields":[
-            field("id","dwh.ALPHA","ID","ID"),
-            field("id","dwh.ROWS","ID","catalog ordinal"),
-            field("id","dwh.ZETA","ID","ID"),
+            field("id.key","dwh.ALPHA","ID","ID"),
+            field("id.key","dwh.ROWS","ID","catalog ordinal"),
+            field("id.key","dwh.ZETA","ID","ID"),
             field("missing","dwh.ALPHA","MISSING","ID"),
             field("total","dwh.ALPHA","TOTAL","ID")],
         "stored":[
-            {"formula":"id","kind":"whole","table":"dwh.ALPHA","slot":"ID"},
+            {"formula":"id.key","kind":"whole","table":"dwh.ALPHA","slot":"ID"},
             {"formula":"missing","kind":"whole","table":"dwh.ALPHA","slot":"MISSING"},
             {"formula":"amount","kind":"whole","table":"dwh.ALPHA","slot":"TOTAL"},
-            {"formula":"id","kind":"whole","table":"dwh.ROWS","slot":"ID"},
-            {"formula":"id","kind":"whole","table":"dwh.ZETA","slot":"ID"}]
+            {"formula":"id.key","kind":"whole","table":"dwh.ROWS","slot":"ID"},
+            {"formula":"id.key","kind":"whole","table":"dwh.ZETA","slot":"ID"}]
     }]);
     let mut tables = schema();
     for table in tables.as_array_mut().unwrap() {
@@ -1082,7 +1104,7 @@ return true
     let id = json!({"name":"ID","column":"ID","kind":"number","type":"Number",
         "returns":"Number","nullable":false,"unique":true});
     let injective = json!({"rule":"injective metric","columns":["ID"],
-        "premises":["Rows.id: inverse = true"]});
+        "premises":["Rows.id.key: inverse = true"]});
     assert_eq!(
         tables,
         json!([
@@ -1134,7 +1156,7 @@ fn d9_invalid_saved_source_never_displays_its_previous_return() {
 
 #[test]
 fn d9_cached_return_keeps_its_live_name_when_a_consumer_is_replayed() {
-    let provider="local ns=tq.namespace('core');ns.A=tq.dimension();ns.B=tq.dimension();tq.set_default_namespace(ns);ns.A:declare('value',tq.Number);ns.B:declare('value',tq.String);ns.Selected=ns.A;return ns.Selected";
+    let provider="local ns=tq.namespace('core');ns.A=tq.dimension{key=tq.Integer};ns.B=tq.dimension{key=tq.Integer};tq.set_default_namespace(ns);ns.A:declare('value',tq.Number);ns.B:declare('value',tq.String);ns.Selected=ns.A;return ns.Selected";
     let consumer="local value=tq.namespace('core').Selected;tq.use('core');local marker='x';tq.namespace('out').Saved=value;return value";
     let model = Model::new(&[
         (
@@ -1177,7 +1199,7 @@ fn saved_named_dimension_accepts_another_module_field_without_lua_replay() {
     let provider = r#"
 
 local ns=tq.namespace('shared')
-ns.Item=tq.dimension()
+ns.Item=tq.dimension{key=tq.Integer}
 local Item=ns.Item:with_namespace(ns)
 Item:declare('alpha',tq.Number,{inverse=true,doc='Existing amount'})
 return Item
@@ -1217,7 +1239,7 @@ fn f1_qualified_unit_return_survives_loading_a_new_sibling_after_save() {
     let source = r#"
 
 local ns=tq.namespace('inputs')
-ns.Item=tq.dimension()
+ns.Item=tq.dimension{key=tq.Integer}
 local Item=ns.Item:with_namespace(ns)
 Item:declare('amount',tq.Number)
 local out=tq.Unit:with_namespace(tq.file_namespace('output'))
@@ -1244,7 +1266,7 @@ return out
 
 #[test]
 fn f1_symbolic_set_alias_rebuilds_return_and_publication_without_consumer_lua() {
-    let provider = "local ns=tq.namespace('core');ns.A=tq.dimension();ns.B=tq.dimension();ns.Other=tq.dimension();ns.A:with_namespace(ns):declare('only_a',tq.String);ns.B:with_namespace(ns):declare('only_b',tq.Number);ns.Selected=ns.A;return ns.Selected";
+    let provider = "local ns=tq.namespace('core');ns.A=tq.dimension{key=tq.Integer};ns.B=tq.dimension{key=tq.Integer};ns.Other=tq.dimension{key=tq.Integer};ns.A:with_namespace(ns):declare('only_a',tq.String);ns.B:with_namespace(ns):declare('only_b',tq.Number);ns.Selected=ns.A;return ns.Selected";
     let consumer = r#"
 
 local Selected=tq.namespace('core').Selected
@@ -1353,22 +1375,22 @@ fn f2_saved_list_and_range_parameters_keep_their_binding_contracts() {
     let source = r#"
 
 local ns=tq.namespace('readings')
-ns.Reading=tq.dimension()
+ns.Reading=tq.dimension{key=tq.Number}
 local Reading=ns.Reading:with_namespace(ns)
-Reading:declare('id',tq.Number,{inverse=true})
+
 Reading:declare('at',tq.Date|nil)
 Reading:declare('label',tq.String)
 tq.use(ns)
 local dwh=tq.namespace('dwh')
 local physical=ns.Reading:materialized_as{database='main',table='readings'}
-physical.id=physical.id;physical.at=physical.at;physical.label=physical.label
+physical.id=physical.id.key[1];physical.at=physical.at;physical.label=physical.label
 dwh.READINGS=physical
 ns.Reading:require_storage{from={dwh.READINGS}}
 Reading.window=tq.Date:parameter('window','Reporting window')
 local output=Reading:with_namespace(tq.file_namespace('output'))
-output.id=Reading.id
+output.identifier=Reading.id.key[1]
 output.in_range=Reading.window:contains(Reading.at)
-output.in_set=Reading.id:is(tq.Number:parameter('ids','Selected readings'))
+output.in_set=Reading.id.key[1]:is(tq.Number:parameter('ids','Selected readings'))
 output.text=Reading.label:contains('b')
 return output
 "#;
@@ -1395,8 +1417,8 @@ return output
             {"id":3,"at":"2026-02-03","label":"cb"},{"id":4,"at":null,"label":""}
         ]}],
         "queries":[{"name":"start inclusive, end exclusive and null outside","sql":query["sql"],"parameters":query["parameters"],
-            "expected":[{"id":1,"in_range":false,"in_set":true,"text":false},{"id":2,"in_range":true,"in_set":false,"text":true},
-                {"id":3,"in_range":false,"in_set":true,"text":true},{"id":4,"in_range":false,"in_set":false,"text":false}]}]
+            "expected":[{"identifier":1,"in_range":false,"in_set":true,"text":false},{"identifier":2,"in_range":true,"in_set":false,"text":true},
+                {"identifier":3,"in_range":false,"in_set":true,"text":true},{"identifier":4,"in_range":false,"in_set":false,"text":false}]}]
     });
     assert_eq!(sql_execution::check(&fixture, false), 1);
 }
@@ -1406,18 +1428,18 @@ fn f2_named_operation_branches_narrow_exact_fields_and_keep_the_wide_union_nulla
     let source = r#"
 
 local ns=tq.namespace('operations')
-ns.Incoming=tq.dimension();ns.Outgoing=tq.dimension()
+ns.Incoming=tq.dimension{key=tq.Number};ns.Outgoing=tq.dimension{key=tq.Number}
 local Incoming=ns.Incoming:with_namespace(ns)
 local Outgoing=ns.Outgoing:with_namespace(ns)
-Incoming:declare('id',tq.Number,{inverse=true})
-Outgoing:declare('id',tq.Number,{inverse=true})
+
+
 Incoming:declare('left',tq.Number)
 Outgoing:declare('right',tq.Number)
 tq.use(ns)
 local dwh=tq.namespace('dwh')
 local function bind(dimension, name, role, id, value)
   local source=tq.catalog{schema=dimension,rows={{ID=id,VALUE=value}}}
-  source.ID=source.id;source.VALUE=source[role]
+  source.ID=source.id.key[1];source.VALUE=source[role]
   dwh[name]=source
   dimension:require_storage{from={dwh[name]}}
 end
@@ -1466,12 +1488,12 @@ return out
 #[test]
 fn h_publication_alone_compiles_the_saved_dimension_on_request() {
     let source = r#"
-local ns=tq.namespace('core');ns.Item=tq.dimension();local Item=ns.Item
+local ns=tq.namespace('core');ns.Item=tq.dimension{key=tq.Number};local Item=ns.Item
 tq.set_default_namespace(ns);tq.use(ns)
-Item:declare('id',tq.Number,{inverse=true});Item:declare('amount',tq.Number);Item:declare('label',tq.String|nil)
+Item.identifier=Item.id.key[1];Item:declare('amount',tq.Number);Item:declare('label',tq.String|nil)
 local dwh=tq.namespace('dwh')
 local source=Item:materialized_as{database='main',table='items'}
-source.id=source.id;source.amount=source.amount;source.label=source.label
+source.id=source.id.key[1];source.amount=source.amount;source.label=source.label
 dwh.ITEMS=source
 return Item"#;
     let model = Model::new(&[("demo/model.lua", source)]);
@@ -1494,17 +1516,17 @@ return Item"#;
         shape.occurrences("not_null_column:label") == 0,
         "nullable projection must not filter rows: {sql}"
     );
-    let fixture = json!({"tables":[{"database":"main","name":"items","fields":[{"name":"id","kind":"number"},{"name":"amount","kind":"number"},{"name":"label","kind":"string"}],"rows":[{"id":1,"amount":0,"label":null},{"id":2,"amount":0,"label":null},{"id":3,"amount":5,"label":""}]}],"queries":[{"name":"nullable rows","sql":sql,"parameters":[],"expected":[{"id":1,"amount":0,"label":null},{"id":2,"amount":0,"label":null},{"id":3,"amount":5,"label":""}]}]});
+    let fixture = json!({"tables":[{"database":"main","name":"items","fields":[{"name":"id","kind":"number"},{"name":"amount","kind":"number"},{"name":"label","kind":"string"}],"rows":[{"id":1,"amount":0,"label":null},{"id":2,"amount":0,"label":null},{"id":3,"amount":5,"label":""}]}],"queries":[{"name":"nullable rows","sql":sql,"parameters":[],"expected":[{"identifier":1,"amount":0,"label":null},{"identifier":2,"amount":0,"label":null},{"identifier":3,"amount":5,"label":""}]}]});
     assert_eq!(sql_execution::check(&fixture, false), 1);
 }
 
 const BINDING_SCHEMA: &str = r#"
-local ns=tq.namespace('core');ns.Item=tq.dimension();local Item=ns.Item
+local ns=tq.namespace('core');ns.Item=tq.dimension{key=tq.Number};local Item=ns.Item
 tq.set_default_namespace(ns);tq.use(ns)
-Item:declare('id',tq.Number,{inverse=true});Item:declare('amount',tq.Number)
+Item.identifier=Item.id.key[1];Item:declare('amount',tq.Number)
 local dwh=tq.namespace('dwh')
 local source=Item:materialized_as{database='main',table='items'}
-source.id=source.id;source.amount=source.amount
+source.id=source.id.key[1];source.amount=source.amount
 "#;
 
 #[test]
@@ -1539,8 +1561,8 @@ fn h_require_storage_checks_the_explicit_list_of_published_tables() {
 
 #[test]
 fn h_named_handle_survives_module_reopen_and_storage_edits_leave_logical_cells_identical() {
-    let schema="local ns=tq.namespace('core');ns.Item=tq.dimension();ns.Item:with_namespace(ns):declare('id',tq.Number,{inverse=true});ns.Item:with_namespace(ns):declare('amount',tq.Number);return ns.Item";
-    let storage="tq.use('core');local Item=tq.namespace('core').Item;local t=Item:materialized_as{database='storage',table='old_items'};t.id=t.id;t.amount=t.amount;tq.namespace('dwh').ITEMS=t;return true";
+    let schema="local ns=tq.namespace('core');ns.Item=tq.dimension{key=tq.Number};ns.Item:with_namespace(ns).identifier=ns.Item:with_namespace(ns).id.key[1];ns.Item:with_namespace(ns):declare('amount',tq.Number);return ns.Item";
+    let storage="tq.use('core');local Item=tq.namespace('core').Item;local t=Item:materialized_as{database='storage',table='old_items'};t.id=t.id.key[1];t.amount=t.amount;tq.namespace('dwh').ITEMS=t;return true";
     let decoder="tq.use('core');local Item=tq.namespace('core').Item;Item:require_storage{from={tq.namespace('dwh').ITEMS}};return true";
     let view="local Item=tq.namespace('core').Item;tq.use('core',{only={'amount'}});return Item";
     let model = Model::new(&[
@@ -1568,7 +1590,7 @@ fn h_named_handle_survives_module_reopen_and_storage_edits_leave_logical_cells_i
         &storage.replace("old_items", "new_items"),
     );
     assert_eq!(after["errors"], json!([]), "{after}");
-    for name in ["id", "amount"] {
+    for name in ["identifier", "amount"] {
         assert_eq!(metric(&before, "core", name), metric(&after, "core", name));
     }
     let second = compile();
@@ -1585,17 +1607,17 @@ fn saved_finite_case_cells_supply_the_coalesce_result() {
     let source = r#"
 
 local ns=tq.namespace('case_inputs')
-ns.Row=tq.dimension()
+ns.Row=tq.dimension{key=tq.Number}
 local Row=ns.Row:with_namespace(ns)
-Row:declare('id',tq.Number,{inverse=true})
+
 tq.use(ns)
 local source=tq.catalog{schema=ns.Row,rows={{ID=0},{ID=1}}}
-source.ID=source.id
+source.ID=source.id.key[1]
 tq.namespace('dwh').ROWS=source
 ns.Row:require_storage{from={tq.namespace('dwh').ROWS}}
 local out=Row:with_namespace(tq.file_namespace('classified'))
-local label=Row:case{{Row.id:is(0),'cv'}}
-out.id=Row.id
+local label=Row:case{{Row.id.key[1]:is(0),'cv'}}
+out.identifier=Row.id.key[1]
 out.tech=label:coalesce('lite')
 return out
 "#;
@@ -1614,7 +1636,7 @@ return out
     let fixture = json!({"tables":[],"queries":[{
         "name":"finite case fallback",
         "sql":sql["sql"],"parameters":sql["parameters"],
-        "expected":[{"id":0,"tech":"cv"},{"id":1,"tech":"lite"}]
+        "expected":[{"identifier":0,"tech":"cv"},{"identifier":1,"tech":"lite"}]
     }]});
     assert_eq!(sql_execution::check(&fixture, false), 1);
 }
@@ -1625,19 +1647,19 @@ fn hidden_union_identity_still_uses_its_parameter_and_preserves_equal_labels() {
 
 local ns=tq.namespace('union_members')
 tq.use(ns)
-ns.Row=tq.dimension()
+ns.Row=tq.dimension{key=tq.Number}
 local Row=ns.Row:with_namespace(ns)
-Row:declare('id',tq.Number,{inverse=true})
+
 Row:declare('label',tq.Number)
 local source=tq.catalog{schema=ns.Row,rows={{ID=1,LABEL=5},{ID=2,LABEL=5}}}
-source.ID=source.id
+source.ID=source.id.key[1]
 source.LABEL=source.label
 tq.namespace('dwh').ROWS=source
 ns.Row:require_storage{from={tq.namespace('dwh').ROWS}}
-local salted=Row.id+tq.Number:parameter('identity_salt','Offset applied to fact IDs')
+local salted=Row.id.key[1]+tq.Number:parameter('identity_salt','Offset applied to fact IDs')
 local low=Row:filter(salted:lte(8))
 local high=Row:filter(salted:gte(8))
-return tq.one_of{low,high}:with_namespace(ns:only{'label'})
+return (low | high):with_namespace(ns:only{'label'})
 "#;
     let model = Model::new(&[("demo/model.lua", source)]);
     let report = model.rebuild();
@@ -1663,28 +1685,28 @@ fn h_named_sources_use_explicit_union_case_and_keep_equal_external_ids_distinct(
     let model = Model::new(&[(
         "demo/model.lua",
         r#"
-local ns=tq.namespace('core');ns.Event=tq.dimension();local Event=ns.Event
+local ns=tq.namespace('core');ns.Event=tq.dimension{key=tq.String};local Event=ns.Event
 tq.use(ns);tq.set_default_namespace(ns)
-Event:declare('id',tq.String,{inverse=true});Event:declare('native_id',tq.String);Event:declare('amount',tq.Number)
+Event.identifier=Event.id.key[1];Event:declare('native_id',tq.String);Event:declare('amount',tq.Number)
 Event:declare('origin',tq.value(tq.String,'old')|tq.value(tq.String,'current'))
 local dwh=tq.namespace('dwh')
 local old=Event:filter(Event.origin:eq('old')):materialized_as{database='storage',table='old_events'}
-old.native_id=old.id:substring(5):with_inverse(function(v) return 'old/'..v end)
+old.native_id=old.id.key[1]:substring(5):with_inverse(function(v) return 'old/'..v end)
 old.units=old.amount*100
 dwh.OLD=old
 local current=Event:filter(Event.origin:eq('current')):materialized_as{database='storage',table='current_events'}
-current.native_id=current.id:substring(9):with_inverse(function(v) return 'current/'..v end)
+current.native_id=current.id.key[1]:substring(9):with_inverse(function(v) return 'current/'..v end)
 current.units=current.amount
 dwh.CURRENT=current
-Event:with_namespace(ns:only{'id','amount'}):require_storage{from={dwh.OLD,dwh.CURRENT}}
-return Event:with_namespace(ns:only{'id','amount'})"#,
+Event:with_namespace(ns:only{'identifier','amount'}):require_storage{from={dwh.OLD,dwh.CURRENT}}
+return Event:with_namespace(ns:only{'identifier','amount'})"#,
     )]);
     let report = model.rebuild();
     assert_eq!(report["errors"], json!([]), "{report}");
     let query=model.rpc("typeql/explorer",json!({"args":["--compile",json!({"selector":{"path":model.0.join("demo/model.lua")}}).to_string()]}));
     let sql = query["sql"].as_str().unwrap();
     let table = |name: &str, rows: Value| json!({"database":"storage","name":name,"fields":[{"name":"native_id","kind":"string"},{"name":"units","kind":"number"}],"rows":rows});
-    let fixture = json!({"tables":[table("old_events",json!([{"native_id":"same","units":200},{"native_id":"other","units":0}])),table("current_events",json!([{"native_id":"same","units":3}]))],"queries":[{"name":"independent sources","sql":sql,"parameters":[],"expected":[{"id":"old/same","amount":2},{"id":"old/other","amount":0},{"id":"current/same","amount":3}]}]});
+    let fixture = json!({"tables":[table("old_events",json!([{"native_id":"same","units":200},{"native_id":"other","units":0}])),table("current_events",json!([{"native_id":"same","units":3}]))],"queries":[{"name":"independent sources","sql":sql,"parameters":[],"expected":[{"identifier":"old/same","amount":2},{"identifier":"old/other","amount":0},{"identifier":"current/same","amount":3}]}]});
     assert_eq!(sql_execution::check(&fixture, false), 1);
     // Disjoint branches evaluate their values next to their reads: no row
     // identity is numbered and nothing joins back to the read rows.
@@ -1698,24 +1720,24 @@ return Event:with_namespace(ns:only{'id','amount'})"#,
 #[test]
 fn d9_binding_runtime_keeps_relation_references_direct_and_nullable_rows_present() {
     let source = r#"local ns=tq.namespace('core');tq.use(ns);tq.set_default_namespace(ns)
-ns.User=tq.dimension();ns.User:declare('id',tq.Number,{inverse=true});ns.User:declare('email',tq.String)
-ns.Item=tq.dimension();local Item=ns.Item
-Item:declare('id',tq.Number,{inverse=true});Item:declare('owner',ns.User|nil)
+ns.User=tq.dimension{key=tq.Number};ns.User.identifier=ns.User.id.key[1];ns.User:declare('email',tq.String)
+ns.Item=tq.dimension{key=tq.Number};local Item=ns.Item
+Item.identifier=Item.id.key[1];Item:declare('owner',ns.User|nil)
 local dwh=tq.namespace('dwh')
 local users=ns.User:materialized_as{database='storage',table='users'}
-users.id=users.id
+users.id=users.id.key[1]
 dwh.USERS=users
 local source=Item:materialized_as{database='storage',table='items'}
-source.id=source.id;source.owner=source.owner.id
+source.id=source.id.key[1];source.owner=source.owner.id.key[1]
 dwh.ITEMS=source
-ns.User:with_namespace(ns:only{'id'}):require_storage{from={dwh.USERS}}
+ns.User:with_namespace(ns:only{'identifier'}):require_storage{from={dwh.USERS}}
 Item:require_storage{from={dwh.ITEMS}}
 return Item"#;
     let model = Model::new(&[("demo/model.lua", source)]);
     let report = model.rebuild();
     assert_eq!(report["errors"], json!([]), "{report}");
     let shown = display(&model, "demo/model.lua");
-    assert_eq!(column_names(&shown), vec!["id", "owner"]);
+    assert_eq!(column_names(&shown), vec!["identifier", "owner"]);
     assert_eq!(shown["columns"][1]["value"]["kind"], "reference");
     let query=model.rpc("typeql/explorer",json!({"args":["--compile",json!({"selector":{"path":model.0.join("demo/model.lua")}}).to_string()]}));
     let sql = query["sql"].as_str().unwrap();
@@ -1724,26 +1746,26 @@ return Item"#;
         shape.occurrences("alias:email") == 0 && shape.occurrences("column:email") == 0,
         "related properties must not expand: {sql}"
     );
-    let fixture = json!({"tables":[{"database":"storage","name":"users","fields":[{"name":"id","kind":"number"}],"rows":[{"id":7}]},{"database":"storage","name":"items","fields":[{"name":"id","kind":"number"},{"name":"owner","kind":"number"}],"rows":[{"id":1,"owner":7},{"id":2,"owner":null},{"id":3,"owner":7}]}],"queries":[{"name":"direct references","sql":sql,"parameters":[],"expected":[{"id":1,"owner":7},{"id":2,"owner":null},{"id":3,"owner":7}]}]});
+    let fixture = json!({"tables":[{"database":"storage","name":"users","fields":[{"name":"id","kind":"number"}],"rows":[{"id":7}]},{"database":"storage","name":"items","fields":[{"name":"id","kind":"number"},{"name":"owner","kind":"number"}],"rows":[{"id":1,"owner":7},{"id":2,"owner":null},{"id":3,"owner":7}]}],"queries":[{"name":"direct references","sql":sql,"parameters":[],"expected":[{"identifier":1,"owner":r#"{"type":{"@base":["core","User"]},"key":[7]}"#},{"identifier":2,"owner":null},{"identifier":3,"owner":r#"{"type":{"@base":["core","User"]},"key":[7]}"#}]}]});
     assert_eq!(sql_execution::check(&fixture, false), 1);
 }
 
 #[test]
 fn h_repeated_table_in_from_is_read_once_without_row_identity() {
     let source = r#"
-local ns=tq.namespace('core');ns.Item=tq.dimension();local Item=ns.Item
+local ns=tq.namespace('core');ns.Item=tq.dimension{key=tq.Number};local Item=ns.Item
 tq.set_default_namespace(ns);tq.use(ns)
-Item:declare('id',tq.Number,{inverse=true});Item:declare('amount',tq.Number)
+Item.identifier=Item.id.key[1];Item:declare('amount',tq.Number)
 Item:declare('kind',tq.value(tq.String,'raw')|tq.value(tq.String,'keyed'))
 local dwh=tq.namespace('dwh')
 local raw=Item:filter(Item.kind:eq('raw')):materialized_as{database='main',table='raw_items'}
-raw.raw_id=raw.id;raw.raw_amount=raw.amount
+raw.raw_id=raw.id.key[1];raw.raw_amount=raw.amount
 dwh.RAW=raw
 local keyed=Item:filter(Item.kind:eq('keyed')):materialized_as{database='main',table='items'}
-keyed.id=keyed.id;keyed.amount=keyed.amount
+keyed.id=keyed.id.key[1];keyed.amount=keyed.amount
 dwh.ITEMS=keyed
-Item:with_namespace(ns:only{'id','amount'}):require_storage{from={dwh.RAW,dwh.RAW,dwh.ITEMS}}
-return Item:with_namespace(ns:only{'id','amount'})"#
+Item:with_namespace(ns:only{'identifier','amount'}):require_storage{from={dwh.RAW,dwh.RAW,dwh.ITEMS}}
+return Item:with_namespace(ns:only{'identifier','amount'})"#
         .to_owned();
     let model = Model::new(&[("demo/model.lua", &source)]);
     let report = model.rebuild();
@@ -1759,7 +1781,7 @@ return Item:with_namespace(ns:only{'id','amount'})"#
     );
     // A table listed twice is one part; its rows are keyed by the stored
     // identity and need no numbered row identity.
-    let fixture = json!({"tables":[{"database":"main","name":"raw_items","fields":[{"name":"raw_id","kind":"number"},{"name":"raw_amount","kind":"number"}],"rows":[{"raw_id":1,"raw_amount":0},{"raw_id":2,"raw_amount":0}]},{"database":"main","name":"items","fields":[{"name":"id","kind":"number"},{"name":"amount","kind":"number"}],"rows":[{"id":3,"amount":5}]}],"queries":[{"name":"repeated source","sql":sql,"parameters":[],"expected":[{"id":1,"amount":0},{"id":2,"amount":0},{"id":3,"amount":5}]}]});
+    let fixture = json!({"tables":[{"database":"main","name":"raw_items","fields":[{"name":"raw_id","kind":"number"},{"name":"raw_amount","kind":"number"}],"rows":[{"raw_id":1,"raw_amount":0},{"raw_id":2,"raw_amount":0}]},{"database":"main","name":"items","fields":[{"name":"id","kind":"number"},{"name":"amount","kind":"number"}],"rows":[{"id":3,"amount":5}]}],"queries":[{"name":"repeated source","sql":sql,"parameters":[],"expected":[{"identifier":1,"amount":0},{"identifier":2,"amount":0},{"identifier":3,"amount":5}]}]});
     assert_eq!(sql_execution::check(&fixture, false), 1);
 }
 
@@ -1772,13 +1794,13 @@ fn physical_table_rejects_a_repeated_column_name() {
         r#"
 local ns = tq.namespace('column_collision')
 tq.use(ns)
-ns.Item = tq.dimension()
+ns.Item = tq.dimension{key=tq.String}
 local Item = ns.Item:with_namespace(ns)
-Item:declare('id', tq.String, {inverse=true})
+Item.identifier=Item.id.key[1]
 Item:declare('Code', tq.String)
 Item:declare('code', tq.String)
 local t = ns.Item:materialized_as{database='main', table='items'}
-t.ID = t.id
+t.ID = t.id.key[1]
 t.Code = t.Code
 t.code = t.code
 t.code = t.Code
@@ -1862,9 +1884,9 @@ fn reverse_sources_rows(copies: bool) {
 
 #[test]
 fn h_author_scope_fixes_physical_names_and_exact_only_survives_new_properties() {
-    let schema="local ns=tq.namespace('core');ns.Item=tq.dimension();ns.Item:with_namespace(ns):declare('id',tq.Number,{inverse=true});ns.Item:with_namespace(ns):declare('amount',tq.Number);return ns.Item";
-    let storage="local Item=tq.namespace('core').Item;tq.use('core',{only={'id','amount'},prefix='raw_'});local t=Item:materialized_as{database='storage',table='items'};t.RAW_ID=t.raw_id;t.RAW_AMOUNT=t.raw_amount;tq.namespace('dwh').ITEMS=t;return true";
-    let view="local Item=tq.namespace('core').Item;local ns=tq.namespace('core');Item:with_namespace(ns:only{'id','amount'}):require_storage{from={tq.namespace('dwh').ITEMS}};tq.use(ns,{only={'id','amount'},rename={amount='quantity'}});return Item";
+    let schema="local ns=tq.namespace('core');ns.Item=tq.dimension{key=tq.Number};ns.Item:with_namespace(ns).identifier=ns.Item:with_namespace(ns).id.key[1];ns.Item:with_namespace(ns):declare('amount',tq.Number);return ns.Item";
+    let storage="local Item=tq.namespace('core').Item;tq.use('core',{only={'identifier','amount'},prefix='raw_'});local t=Item:materialized_as{database='storage',table='items'};t.RAW_ID=t.raw_identifier;t.RAW_AMOUNT=t.raw_amount;tq.namespace('dwh').ITEMS=t;return true";
+    let view="local Item=tq.namespace('core').Item;local ns=tq.namespace('core');Item:with_namespace(ns:only{'identifier','amount'}):require_storage{from={tq.namespace('dwh').ITEMS}};tq.use(ns,{only={'identifier','amount'},rename={amount='quantity'}});return Item";
     let model = Model::new(&[
         ("demo/model.lua", view),
         ("demo/schema.lua", schema),
@@ -1880,7 +1902,7 @@ fn h_author_scope_fixes_physical_names_and_exact_only_survives_new_properties() 
     assert!(
         shape.occurrences("column:RAW_ID") > 0
             && shape.occurrences("column:RAW_AMOUNT") > 0
-            && shape.occurrences("alias:id") > 0
+            && shape.occurrences("alias:identifier") > 0
             && shape.occurrences("alias:quantity") > 0,
         "{sql}"
     );
@@ -1897,7 +1919,7 @@ fn h_author_scope_fixes_physical_names_and_exact_only_survives_new_properties() 
 
 #[test]
 fn h_requirements_are_independent_of_each_other_and_of_source_selection() {
-    let second = "local second=Item:materialized_as{database='main',table='other_items'}\nsecond.id=second.id;second.amount=second.amount\ndwh.OTHER=second\n";
+    let second = "local second=Item:materialized_as{database='main',table='other_items'}\nsecond.id=second.id.key[1];second.amount=second.amount\ndwh.OTHER=second\n";
     let mut baseline = None;
     for checks in [
         "",
@@ -1967,7 +1989,7 @@ fn h_dimension_examples_use_explicit_bindings_and_return_dimensions() {
     }
     let results = Value::Object(results);
     let table = |name: &str, fields: &[&str], rows: Value| json!({"database":"DEFAULT","name":name,"fields":fields.iter().map(|name|json!({"name":name,"kind":"any"})).collect::<Vec<_>>(),"rows":rows});
-    let expected = json!({"profiles":[{"id":1,"email":"a@example.org","registered":"2026-01-01"},{"id":2,"email":null,"registered":null},{"id":3,"email":"","registered":"2026-01-02"},{"id":4,"email":"a@example.org","registered":"2026-01-03"}],"confirmed":[{"id":1,"confirmed":false},{"id":2,"confirmed":true},{"id":4,"confirmed":false}],"sales":[{"email":"a@example.org","revenue":25,"deals":3},{"email":"","revenue":0,"deals":1}],"bots":[{"name":"Automated agent"}],"narrowed":[{"id":2,"name":"Automated agent","upper_name":"ROBOT"}],"inverse":[{"deal":101,"email":"a@example.org"},{"deal":102,"email":"a@example.org"},{"deal":103,"email":null},{"deal":104,"email":null},{"deal":105,"email":"a@example.org"},{"deal":106,"email":null},{"deal":107,"email":""}],"membership":[{"id":1,"present":true,"email_is_null":false},{"id":2,"present":true,"email_is_null":true},{"id":3,"present":false,"email_is_null":false},{"id":4,"present":true,"email_is_null":false}]});
+    let expected = json!({"profiles":[{"identifier":1,"email":"a@example.org","registered":"2026-01-01"},{"identifier":2,"email":null,"registered":null},{"identifier":3,"email":"","registered":"2026-01-02"},{"identifier":4,"email":"a@example.org","registered":"2026-01-03"}],"confirmed":[{"identifier":1,"confirmed":false},{"identifier":2,"confirmed":true},{"identifier":4,"confirmed":false}],"sales":[{"email":"a@example.org","revenue":25,"deals":3},{"email":"","revenue":0,"deals":1}],"bots":[{"name":"Automated agent"}],"narrowed":[{"identifier":2,"name":"Automated agent","upper_name":"ROBOT"}],"inverse":[{"deal":101,"email":"a@example.org"},{"deal":102,"email":"a@example.org"},{"deal":103,"email":null},{"deal":104,"email":null},{"deal":105,"email":"a@example.org"},{"deal":106,"email":null},{"deal":107,"email":""}],"membership":[{"identifier":1,"present":true,"email_is_null":false},{"identifier":2,"present":true,"email_is_null":true},{"identifier":3,"present":false,"email_is_null":false},{"identifier":4,"present":true,"email_is_null":false}]});
     let fixture = json!({"tables":[table("Users",&["user_id","name","email","registered","kind","confirmed"],json!([{"user_id":1,"name":"Alice","email":"a@example.org","registered":"2026-01-01","kind":"human","confirmed":false},{"user_id":2,"name":"Robot","email":null,"registered":null,"kind":"bot","confirmed":true},{"user_id":3,"name":"Carol","email":"","registered":"2026-01-02","kind":"human","confirmed":null},{"user_id":4,"name":"Dave","email":"a@example.org","registered":"2026-01-03","kind":"human","confirmed":false}])),table("Deals",&["deal_id","buyer_id","amount"],json!([{"deal_id":101,"buyer_id":1,"amount":10},{"deal_id":102,"buyer_id":1,"amount":10},{"deal_id":103,"buyer_id":2,"amount":30},{"deal_id":104,"buyer_id":null,"amount":40},{"deal_id":105,"buyer_id":4,"amount":5},{"deal_id":106,"buyer_id":999,"amount":50},{"deal_id":107,"buyer_id":3,"amount":0}]))],"queries":results.as_object().unwrap().iter().map(|(name,result)|json!({"name":name,"sql":result["value"],"parameters":[],"expected":expected[name]})).collect::<Vec<_>>()});
     assert_eq!(sql_execution::check(&fixture, false), 7);
 }
@@ -1976,29 +1998,29 @@ const INVERSE_READER: &str = r#"
 
 local ns=tq.namespace('schema')
 tq.use(ns)
-ns.Person=tq.dimension();ns.Order=tq.dimension()
+ns.Person=tq.dimension{key=tq.String};ns.Order=tq.dimension{key=tq.Number}
 local Person=ns.Person:with_namespace(ns)
 local Order=ns.Order:with_namespace(ns)
-Person:declare('id',tq.String,{inverse=true})
+
 Person:declare('uid',tq.String,{inverse=true})
-Order:declare('id',tq.Number,{inverse=true})
+Order.identifier=Order.id.key[1]
 Order:declare('buyer',ns.Person|nil)
 local dwh=tq.namespace('dwh')
 local function people_table(name,table)
   local t=ns.Person:materialized_as{database='main',table=table}
-  t.id=t.id
+  t.id=t.id.key[1]
   t.uid=t.uid:upper():with_inverse(function(v) return v:lower() end)
   dwh[name]=t
 end
 people_table('PEOPLE','people')
 people_table('Z_ARCHIVE','archived_people')
 local orders=ns.Order:materialized_as{database='main',table='orders'}
-orders.id=orders.id
+orders.id=orders.id.key[1]
 orders.fk=orders.buyer.uid
 dwh.ORDERS=orders
 ns.Person:require_storage{from={dwh.PEOPLE}}
 ns.Order:require_storage{from={dwh.ORDERS}}
-return Order:filter(true):with_namespace(ns:only{'id','buyer'})
+return Order:filter(true):with_namespace(ns:only{'identifier','buyer'})
 "#;
 
 fn late_people_recovery() -> String {
@@ -2040,7 +2062,7 @@ fn h_inverse_reader_uses_the_selected_key_implementation_and_keeps_missing_order
         );
         queries.push(
             json!({"name": name,"sql":sql,"parameters":query["parameters"],
-                            "expected":[{"id":1,"buyer":"p1"},{"id":2,"buyer":null}]}),
+                            "expected":[{"identifier":1,"buyer":r#"{"type":{"@base":["schema","Person"]},"key":["p1"]}"#},{"identifier":2,"buyer":null}]}),
         );
     }
     assert_eq!(returns[0], returns[1]);
@@ -2117,13 +2139,13 @@ const SELF_INVERSE_READER: &str = r#"
 
 local ns=tq.namespace('schema')
 tq.use(ns)
-ns.Person=tq.dimension()
+ns.Person=tq.dimension{key=tq.Number}
 local Person=ns.Person:with_namespace(ns)
-Person:declare('id',tq.Number,{inverse=true})
+Person.identifier=Person.id.key[1]
 Person:declare('uid',tq.String,{inverse=true})
 Person.manager=Person.uid:inverse(Person.uid:lower())
 local people=ns.Person:materialized_as{database='main',table='people'}
-people.id=people.id
+people.id=people.id.key[1]
 people.uid=people.uid
 tq.namespace('dwh').PEOPLE=people
 ns.Person:require_storage{from={tq.namespace('dwh').PEOPLE}}
@@ -2146,7 +2168,11 @@ fn h_inverse_reader_can_use_its_own_anchored_key() {
                 "tables":[{"database":"main","name":"people","fields":[{"name":"id","kind":"number"},{"name":"uid","kind":"string"}],
                            "rows":[{"id":1,"uid":"p1"},{"id":2,"uid":"P1"},{"id":3,"uid":"P3"}]}],
                 "queries":[{"name":"same dimension inverse", "sql":sql,"parameters":query["parameters"],
-                            "expected":[{"id":1,"uid":"p1","manager":1},{"id":2,"uid":"P1","manager":1},{"id":3,"uid":"P3","manager":null}]}]
+                            "expected":[
+                                {"identifier":1,"uid":"p1","manager":r#"{"type":{"@base":["schema","Person"]},"key":[1]}"#},
+                                {"identifier":2,"uid":"P1","manager":r#"{"type":{"@base":["schema","Person"]},"key":[1]}"#},
+                                {"identifier":3,"uid":"P3","manager":null}
+                            ]}]
             }),
             false
         ),
@@ -2235,7 +2261,7 @@ fn h_explicit_grouped_decoder_distinguishes_copies_of_one_event() {
     let report = model.rebuild();
     assert_eq!(report["errors"], json!([]), "{}", report["errors"]);
     let query=model.rpc("typeql/explorer",json!({"args":["--compile",json!({"selector":{"path":model.0.join("demo/model.lua")}}).to_string()]}));
-    let fixture = json!({"tables":[{"database":"DEFAULT","name":"EventCopies","fields":[{"name":"load_id","kind":"number"},{"name":"native_id","kind":"string"},{"name":"units","kind":"number"}],"rows":[{"load_id":1,"native_id":"duplicate","units":100},{"load_id":2,"native_id":"duplicate","units":100},{"load_id":3,"native_id":"another","units":0}]}],"queries":[{"name":"explicit copies grouping","sql":query["sql"],"parameters":[],"expected":[{"id":"duplicate","amount":1},{"id":"another","amount":0}]}]});
+    let fixture = json!({"tables":[{"database":"DEFAULT","name":"EventCopies","fields":[{"name":"load_id","kind":"number"},{"name":"native_id","kind":"string"},{"name":"units","kind":"number"}],"rows":[{"load_id":1,"native_id":"duplicate","units":100},{"load_id":2,"native_id":"duplicate","units":100},{"load_id":3,"native_id":"another","units":0}]}],"queries":[{"name":"explicit copies grouping","sql":query["sql"],"parameters":[],"expected":[{"identifier":"duplicate","amount":1},{"identifier":"another","amount":0}]}]});
     assert_eq!(sql_execution::check(&fixture, false), 1);
 }
 
@@ -2251,7 +2277,7 @@ fn h_unstored_nullable_property_is_an_error_until_narrowed_or_stored() {
     // implementation and is not silently null.
     let narrowed = missing.replace(
         "Item:require_storage{from={dwh.ITEMS}}",
-        "Item:with_namespace(ns:only{'id','amount'}):require_storage{from={dwh.ITEMS}}",
+        "Item:with_namespace(ns:only{'identifier','amount'}):require_storage{from={dwh.ITEMS}}",
     );
     let report = model.save("demo/model.lua", &narrowed);
     assert_eq!(report["errors"], json!([]), "{}", report["errors"]);
@@ -2268,7 +2294,7 @@ fn h_unstored_nullable_property_is_an_error_until_narrowed_or_stored() {
     let report = model.save("demo/model.lua", &stored);
     assert_eq!(report["errors"], json!([]), "{}", report["errors"]);
     let query=model.rpc("typeql/explorer",json!({"args":["--compile",json!({"selector":{"path":model.0.join("demo/model.lua")}}).to_string()]}));
-    let fixture = json!({"tables":[{"database":"main","name":"items","fields":[{"name":"id","kind":"number"},{"name":"amount","kind":"number"},{"name":"label","kind":"string"}],"rows":[{"id":1,"amount":0,"label":"stored"},{"id":2,"amount":5,"label":null}]}],"queries":[{"name":"stored nullable column","sql":query["sql"],"parameters":[],"expected":[{"id":1,"amount":0,"label":"stored"},{"id":2,"amount":5,"label":null}]}]});
+    let fixture = json!({"tables":[{"database":"main","name":"items","fields":[{"name":"id","kind":"number"},{"name":"amount","kind":"number"},{"name":"label","kind":"string"}],"rows":[{"id":1,"amount":0,"label":"stored"},{"id":2,"amount":5,"label":null}]}],"queries":[{"name":"stored nullable column","sql":query["sql"],"parameters":[],"expected":[{"identifier":1,"amount":0,"label":"stored"},{"identifier":2,"amount":5,"label":null}]}]});
     assert_eq!(sql_execution::check(&fixture, false), 1);
 }
 
@@ -2324,8 +2350,8 @@ return Item"#
 
 #[test]
 fn h_catalog_literals_attributes_and_storage_edits_use_typed_owned_bindings() {
-    let schema="local ns=tq.namespace('core');ns.Item=tq.dimension();local item=ns.Item:with_namespace(ns);item:declare('id',tq.Number,{inverse=true});item:declare('title',tq.String);item:declare('enabled',tq.Bool|nil);item:declare('amount',tq.Number);return ns.Item";
-    let storage="tq.use('core');local Item=tq.namespace('core').Item;local c=tq.catalog{schema=Item,rows={{ID=0,TITLE='',ENABLED=false,AMOUNT=0},{ID=1,TITLE='one',AMOUNT=5}}};c.ID=c.id;c.TITLE=c.title;c.ENABLED=c.enabled;c.AMOUNT=c.amount;tq.namespace('dwh').ITEMS=c;return true";
+    let schema="local ns=tq.namespace('core');ns.Item=tq.dimension{key=tq.Number};local item=ns.Item:with_namespace(ns);item.identifier=item.id.key[1];item:declare('title',tq.String);item:declare('enabled',tq.Bool|nil);item:declare('amount',tq.Number);return ns.Item";
+    let storage="tq.use('core');local Item=tq.namespace('core').Item;local c=tq.catalog{schema=Item,rows={{ID=0,TITLE='',ENABLED=false,AMOUNT=0},{ID=1,TITLE='one',AMOUNT=5}}};c.ID=c.id.key[1];c.TITLE=c.title;c.ENABLED=c.enabled;c.AMOUNT=c.amount;tq.namespace('dwh').ITEMS=c;return true";
     let entry="tq.use('core');local Item=tq.namespace('core').Item;Item:require_storage{from={tq.namespace('dwh').ITEMS}};return Item:with_namespace(tq.namespace('core'))";
     let model = Model::new(&[
         ("demo/model.lua", entry),
@@ -2349,13 +2375,13 @@ fn h_catalog_literals_attributes_and_storage_edits_use_typed_owned_bindings() {
         "{sql}"
     );
     assert!(shape.occurrences("function:ROW_NUMBER") == 0);
-    let fixture = |query: &Value, title: &str| json!({"tables":[],"queries":[{"name":"catalog literals","sql":query["sql"],"parameters":[],"expected":[{"id":0,"title":"","enabled":false,"amount":0},{"id":1,"title":title,"enabled":null,"amount":5}]}]});
+    let fixture = |query: &Value, title: &str| json!({"tables":[],"queries":[{"name":"catalog literals","sql":query["sql"],"parameters":[],"expected":[{"identifier":0,"title":"","enabled":false,"amount":0},{"identifier":1,"title":title,"enabled":null,"amount":5}]}]});
     assert_eq!(sql_execution::check(&fixture(&a, "one"), false), 1);
     assert!(model.command(&["owner", "stop"]).status.success());
     assert_eq!(compile()["sql"], a["sql"]);
     let second = model.save("demo/storage.lua", &storage.replace("'one'", "'changed'"));
     assert_eq!(second["errors"], json!([]));
-    for name in ["id", "title", "enabled", "amount"] {
+    for name in ["identifier", "title", "enabled", "amount"] {
         assert_eq!(metric(&first, "core", name), metric(&second, "core", name));
     }
     // Only the table cell changes; no logical cell is created.
@@ -2421,16 +2447,16 @@ fn h_catalog_literals_attributes_and_storage_edits_use_typed_owned_bindings() {
 fn h_catalog_lowers_exact_large_integer_ids_and_false() {
     let source = r#"
 local ns = tq.namespace('flags')
-ns.Flag = tq.dimension()
+ns.Flag = tq.dimension{key=tq.Integer}
 local flag = ns.Flag:with_namespace(ns)
 tq.use(ns)
-flag:declare('id', tq.Integer, {inverse = true})
+flag.identifier=flag.id.key[1]
 flag:declare('enabled', tq.Bool)
 local catalog = tq.catalog{schema = ns.Flag, rows = {
     {ID = 9007199254740992, ENABLED = true},
     {ID = 9007199254740993, ENABLED = false},
 }}
-catalog.ID = catalog.id
+catalog.ID = catalog.id.key[1]
 catalog.ENABLED = catalog.enabled
 tq.namespace('dwh').FLAGS = catalog
 ns.Flag:require_storage{from={tq.namespace('dwh').FLAGS}}
@@ -2449,8 +2475,8 @@ return flag"#;
         "sql": String::from_utf8(output.stdout).unwrap(),
         "parameters": [],
         "expected": [
-            {"id": 9007199254740992_i64, "enabled": true},
-            {"id": 9007199254740993_i64, "enabled": false},
+            {"identifier": 9007199254740992_i64, "enabled": true},
+            {"identifier": 9007199254740993_i64, "enabled": false},
         ]
     }]});
     assert_eq!(sql_execution::check(&fixture, false), 1);
@@ -2461,14 +2487,14 @@ fn h_catalog_copies_are_their_own_base_and_group_by_the_copied_id() {
     // Copies of one item are rows of their own base keyed by LOAD_ID; the
     // items are the image of the copied id.
     let source = r#"local ns=tq.namespace('core');tq.use(ns);tq.set_default_namespace(ns)
-ns.ItemCopy=tq.dimension();local Copy=ns.ItemCopy
-Copy:declare('load_id',tq.Number,{inverse=true});Copy:declare('id',tq.String)
+ns.ItemCopy=tq.dimension{key=tq.Number};local Copy=ns.ItemCopy
+Copy:declare('identifier',tq.String)
 local source=tq.catalog{schema=Copy,rows={{LOAD_ID=1,ID='same'},{LOAD_ID=2,ID='same'},{LOAD_ID=3,ID=''}}}
-source.LOAD_ID=source.load_id;source.ID=source.id
+source.LOAD_ID=source.id.key[1];source.ID=source.identifier
 tq.namespace('dwh').COPIES=source
 Copy:require_storage{from={tq.namespace('dwh').COPIES}}
-local items=Copy.id:image{'id'}
-items.copies=Copy:count{by=Copy.id}
+local items=Copy.identifier:image{'identifier'}
+items.copies=Copy:count{by=Copy.identifier}
 return items"#;
     let model = Model::new(&[("demo/model.lua", source)]);
     let report = model.rebuild();
@@ -2481,7 +2507,7 @@ return items"#;
     );
     assert_eq!(
         sql_execution::check(
-            &json!({"tables":[],"queries":[{"name":"explicit duplicate grouping","sql":sql,"parameters":[],"expected":[{"id":"same","copies":2},{"id":"","copies":1}]}]}),
+            &json!({"tables":[],"queries":[{"name":"explicit duplicate grouping","sql":sql,"parameters":[],"expected":[{"identifier":"same","copies":2},{"identifier":"","copies":1}]}]}),
             false
         ),
         1
@@ -2544,11 +2570,11 @@ fn h_builtin_examples_catalogs_and_typed_sql_keep_original_expected_rows() {
 
 #[test]
 fn h_named_table_and_catalog_handles_keep_false_and_null_and_selected_column_names() {
-    let source = r#"local ns=tq.namespace('core');ns.Item=tq.dimension();local item=ns.Item:with_namespace(ns);tq.use(ns)
-item:declare('id',tq.Number,{inverse=true});item:declare('value',tq.Bool|nil);item:declare('origin',tq.value(tq.String,'stored')|tq.value(tq.String,'finite'))
-local stored=ns.Item:filter(ns.Item.origin:eq('stored')):materialized_as{database='main',table='items'};stored.id=stored.id;stored.value=stored.value;tq.namespace('dwh').STORED=stored
-local finite=tq.catalog{schema=ns.Item:filter(ns.Item.origin:eq('finite')),rows={{code=2,value=false},{code=3}}};finite.code=finite.id;finite.value=finite.value;tq.namespace('dwh').FINITE=finite
-ns.Item:with_namespace(ns:only{'id','value'}):require_storage{from={tq.namespace('dwh').STORED,tq.namespace('dwh').FINITE}};return item:with_namespace(ns:only{'id','value'})"#;
+    let source = r#"local ns=tq.namespace('core');ns.Item=tq.dimension{key=tq.Number};local item=ns.Item:with_namespace(ns);tq.use(ns)
+item.identifier=item.id.key[1];item:declare('value',tq.Bool|nil);item:declare('origin',tq.value(tq.String,'stored')|tq.value(tq.String,'finite'))
+local stored=ns.Item:filter(ns.Item.origin:eq('stored')):materialized_as{database='main',table='items'};stored.id=stored.id.key[1];stored.value=stored.value;tq.namespace('dwh').STORED=stored
+local finite=tq.catalog{schema=ns.Item:filter(ns.Item.origin:eq('finite')),rows={{code=2,value=false},{code=3}}};finite.code=finite.id.key[1];finite.value=finite.value;tq.namespace('dwh').FINITE=finite
+ns.Item:with_namespace(ns:only{'identifier','value'}):require_storage{from={tq.namespace('dwh').STORED,tq.namespace('dwh').FINITE}};return item:with_namespace(ns:only{'identifier','value'})"#;
     let model = Model::new(&[("demo/model.lua", source)]);
     let report = model.rebuild();
     assert_eq!(report["errors"], json!([]), "{}", report["errors"]);
@@ -2556,7 +2582,7 @@ ns.Item:with_namespace(ns:only{'id','value'}):require_storage{from={tq.namespace
     assert!(query["sql"].as_str().unwrap().contains("UNION ALL"));
     assert_eq!(
         sql_execution::check(
-            &json!({"tables":[{"database":"main","name":"items","fields":[{"name":"id","kind":"number"},{"name":"value","kind":"boolean"}],"rows":[{"id":1,"value":true}]}],"queries":[{"name":"table and finite named handles","sql":query["sql"],"parameters":[],"expected":[{"id":1,"value":true},{"id":2,"value":false},{"id":3,"value":null}]}]}),
+            &json!({"tables":[{"database":"main","name":"items","fields":[{"name":"id","kind":"number"},{"name":"value","kind":"boolean"}],"rows":[{"id":1,"value":true}]}],"queries":[{"name":"table and finite named handles","sql":query["sql"],"parameters":[],"expected":[{"identifier":1,"value":true},{"identifier":2,"value":false},{"identifier":3,"value":null}]}]}),
             false
         ),
         1
@@ -2568,7 +2594,7 @@ ns.Item:with_namespace(ns:only{'id','value'}):require_storage{from={tq.namespace
     assert_eq!(report["errors"][0]["line"], 4);
     let another = bad.replace(
         "ns.Item:with_namespace(ns:only",
-        "local unrelated=tq.catalog{schema=ns.Item:filter(ns.Item.origin:eq('finite')),rows={{id=3}}};unrelated.code=unrelated.id;tq.namespace('dwh').UNRELATED=unrelated\nns.Item:with_namespace(ns:only",
+        "local unrelated=tq.catalog{schema=ns.Item:filter(ns.Item.origin:eq('finite')),rows={{id=3}}};unrelated.code=unrelated.id.key[1];tq.namespace('dwh').UNRELATED=unrelated\nns.Item:with_namespace(ns:only",
     );
     let report = model.save("demo/model.lua", &another);
     assert_errors(&report, &[missing, missing]);
@@ -2581,11 +2607,11 @@ ns.Item:with_namespace(ns:only{'id','value'}):require_storage{from={tq.namespace
 fn h_two_named_catalogs_with_one_schema_keep_distinct_stable_physical_keys() {
     // Two catalogs store the two parts of Item; equal stored IDs stay
     // distinct facts through explicit inverses of their prefixed identity.
-    let source = r#"local ns=tq.namespace('core');local Item=tq.dimension();ns.Item=Item;local item=Item:with_namespace(ns);tq.use(ns)
-item:declare('id',tq.String,{inverse=true});item:declare('value',tq.Number);item:declare('side',tq.value(tq.String,'left')|tq.value(tq.String,'right'))
-local left=tq.catalog{schema=Item:filter(Item.side:eq('left')),rows={{ID='same',VALUE=1}}};left.ID=left.id:substring(6):with_inverse(function(v) return 'left/'..v end);left.VALUE=left.value;tq.namespace('dwh').LEFT=left
-local right=tq.catalog{schema=Item:filter(Item.side:eq('right')),rows={{ID='same',VALUE=2}}};right.ID=right.id:substring(7):with_inverse(function(v) return 'right/'..v end);right.VALUE=right.value;tq.namespace('dwh').RIGHT=right
-Item:with_namespace(ns:only{'id','value'}):require_storage{from={tq.namespace('dwh').LEFT,tq.namespace('dwh').RIGHT}};return item:with_namespace(ns:only{'id','value'})"#;
+    let source = r#"local ns=tq.namespace('core');local Item=tq.dimension{key=tq.String};ns.Item=Item;local item=Item:with_namespace(ns);tq.use(ns)
+item.identifier=item.id.key[1];item:declare('value',tq.Number);item:declare('side',tq.value(tq.String,'left')|tq.value(tq.String,'right'))
+local left=tq.catalog{schema=Item:filter(Item.side:eq('left')),rows={{ID='same',VALUE=1}}};left.ID=left.id.key[1]:substring(6):with_inverse(function(v) return 'left/'..v end);left.VALUE=left.value;tq.namespace('dwh').LEFT=left
+local right=tq.catalog{schema=Item:filter(Item.side:eq('right')),rows={{ID='same',VALUE=2}}};right.ID=right.id.key[1]:substring(7):with_inverse(function(v) return 'right/'..v end);right.VALUE=right.value;tq.namespace('dwh').RIGHT=right
+Item:with_namespace(ns:only{'identifier','value'}):require_storage{from={tq.namespace('dwh').LEFT,tq.namespace('dwh').RIGHT}};return item:with_namespace(ns:only{'identifier','value'})"#;
     let model = Model::new(&[("demo/model.lua", source)]);
     let first = model.rebuild();
     assert_eq!(first["errors"], json!([]), "{}", first["errors"]);
@@ -2599,13 +2625,13 @@ Item:with_namespace(ns:only{'id','value'}):require_storage{from={tq.namespace('d
     let shape = sql_execution::sql_metrics(before_sql);
     assert_eq!(shape["union_alls"], 1, "{before_sql}");
     assert_eq!(shape["array_values"], 0, "{before_sql}");
-    let fixture = |query: &Value, value: i64| json!({"tables":[],"queries":[{"name":"two named finite supports","sql":query["sql"],"parameters":[],"expected":[{"id":"left/same","value":1},{"id":"right/same","value":value}]}]});
+    let fixture = |query: &Value, value: i64| json!({"tables":[],"queries":[{"name":"two named finite supports","sql":query["sql"],"parameters":[],"expected":[{"identifier":"left/same","value":1},{"identifier":"right/same","value":value}]}]});
     assert_eq!(sql_execution::check(&fixture(&before, 2), false), 1);
     let second = model.save("demo/model.lua", &source.replace("VALUE=2", "VALUE=3"));
     assert_eq!(second["errors"], json!([]));
     // Only the catalog cells change; no logical cell is created.
     assert_eq!(logical_cells(&model, "core::"), logical_cells_before);
-    assert_eq!(metric(&first, "core", "id"), metric(&second, "core", "id"));
+    assert_eq!(metric(&first, "core", "identifier"), metric(&second, "core", "identifier"));
     let after = compile();
     assert_ne!(before["sql"], after["sql"]);
     assert_eq!(sql_execution::check(&fixture(&after, 3), false), 1);
@@ -2627,11 +2653,11 @@ Item:with_namespace(ns:only{'id','value'}):require_storage{from={tq.namespace('d
 fn h_catalog_columns_and_same_name_namespace_objects_use_explicit_views() {
     // The column formula `source.raw` reads the metric raw, not the
     // namespace object core.raw.
-    let source = r#"local ns=tq.namespace('core');ns.raw=tq.String;ns.Item=tq.dimension();local Item=ns.Item;local item=Item:with_namespace(ns);tq.use(ns)
-item:declare('id',tq.Number,{inverse=true});item:declare('raw',tq.String);item:declare('amount',tq.Number)
-local source=tq.catalog{schema=Item,rows={{ID=1,RAW='sample',AMOUNT=3}}};source.ID=source.id;source.RAW=source.raw;source.AMOUNT=source.amount;tq.namespace('dwh').ITEMS=source
+    let source = r#"local ns=tq.namespace('core');ns.raw=tq.String;ns.Item=tq.dimension{key=tq.Number};local Item=ns.Item;local item=Item:with_namespace(ns);tq.use(ns)
+item.identifier=item.id.key[1];item:declare('raw',tq.String);item:declare('amount',tq.Number)
+local source=tq.catalog{schema=Item,rows={{ID=1,RAW='sample',AMOUNT=3}}};source.ID=source.id.key[1];source.RAW=source.raw;source.AMOUNT=source.amount;tq.namespace('dwh').ITEMS=source
 Item:require_storage{from={tq.namespace('dwh').ITEMS}}
-local shown=tq.file_namespace('shown');local out=Item:with_namespace(shown);out.id=item.id;out.raw=item.raw;out.doubled=item.amount*2;return out"#;
+local shown=tq.file_namespace('shown');local out=Item:with_namespace(shown);out.identifier=item.id.key[1];out.raw=item.raw;out.doubled=item.amount*2;return out"#;
     let model = Model::new(&[("demo/model.lua", source)]);
     let report = model.rebuild();
     assert_eq!(report["errors"], json!([]), "{}", report["errors"]);
@@ -2643,7 +2669,7 @@ local shown=tq.file_namespace('shown');local out=Item:with_namespace(shown);out.
     let query=model.rpc("typeql/explorer",json!({"args":["--compile",json!({"selector":{"path":model.0.join("demo/model.lua")}}).to_string()]}));
     assert_eq!(
         sql_execution::check(
-            &json!({"tables":[],"queries":[{"name":"explicit physical column scope","sql":query["sql"],"parameters":[],"expected":[{"id":1,"raw":"sample","doubled":6}]}]}),
+            &json!({"tables":[],"queries":[{"name":"explicit physical column scope","sql":query["sql"],"parameters":[],"expected":[{"identifier":1,"raw":"sample","doubled":6}]}]}),
             false
         ),
         1
@@ -2652,8 +2678,8 @@ local shown=tq.file_namespace('shown');local out=Item:with_namespace(shown);out.
 
 #[test]
 fn h_catalog_boolean_inverse_identity_keeps_false_as_a_fact() {
-    let source = r#"local ns=tq.namespace('flags');ns.Flag=tq.dimension();local flag=ns.Flag:with_namespace(ns)
-tq.use(ns);flag:declare('id',tq.Bool,{inverse=true});local source=tq.catalog{schema=ns.Flag,rows={{ID=false},{ID=true}}};source.ID=source.id;tq.namespace('dwh').FLAGS=source
+    let source = r#"local ns=tq.namespace('flags');ns.Flag=tq.dimension{key=tq.Bool};local flag=ns.Flag:with_namespace(ns)
+tq.use(ns);flag.identifier=flag.id.key[1];local source=tq.catalog{schema=ns.Flag,rows={{ID=false},{ID=true}}};source.ID=source.id.key[1];tq.namespace('dwh').FLAGS=source
 ns.Flag:require_storage{from={tq.namespace('dwh').FLAGS}};return flag"#;
     let model = Model::new(&[("demo/model.lua", source)]);
     let report = model.rebuild();
@@ -2661,7 +2687,7 @@ ns.Flag:require_storage{from={tq.namespace('dwh').FLAGS}};return flag"#;
     let query=model.rpc("typeql/explorer",json!({"args":["--compile",json!({"selector":{"path":model.0.join("demo/model.lua")}}).to_string()]}));
     assert_eq!(
         sql_execution::check(
-            &json!({"tables":[],"queries":[{"name":"false fact identity","sql":query["sql"],"parameters":[],"expected":[{"id":false},{"id":true}]}]}),
+            &json!({"tables":[],"queries":[{"name":"false fact identity","sql":query["sql"],"parameters":[],"expected":[{"identifier":false},{"identifier":true}]}]}),
             false
         ),
         1
@@ -2671,12 +2697,12 @@ ns.Flag:require_storage{from={tq.namespace('dwh').FLAGS}};return flag"#;
 #[test]
 fn h_filtered_recovery_does_not_supply_the_base_population() {
     let source = r#"
-local ns=tq.namespace('subset');ns.Item=tq.dimension();local Item=ns.Item
+local ns=tq.namespace('subset');ns.Item=tq.dimension{key=tq.Number};local Item=ns.Item
 tq.set_default_namespace(ns);tq.use(ns)
-Item:declare('id',tq.Number,{inverse=true});Item:declare('amount',tq.Number)
+Item.identifier=Item.id.key[1];Item:declare('amount',tq.Number)
 local Positive=Item:filter(Item.amount:gt(0))
 local physical=Positive:materialized_as{database='main',table='positive_items'}
-physical.id=physical.id;physical.amount=physical.amount
+physical.id=physical.id.key[1];physical.amount=physical.amount
 tq.namespace('dwh').POSITIVE=physical
 Positive:require_storage{from={tq.namespace('dwh').POSITIVE}}
 return Item:with_namespace(ns)"#;
@@ -2703,13 +2729,13 @@ return Item:with_namespace(ns)"#;
         String::from_utf8_lossy(&query.stderr)
     );
     let sql = String::from_utf8(query.stdout).unwrap();
-    let fixture = json!({"tables":[{"database":"main","name":"positive_items","fields":[{"name":"id","kind":"number"},{"name":"amount","kind":"number"}],"rows":[{"id":1,"amount":5}]}],"queries":[{"name":"exact filtered recovery","sql":sql,"parameters":[],"expected":[{"id":1,"amount":5}]}]});
+    let fixture = json!({"tables":[{"database":"main","name":"positive_items","fields":[{"name":"id","kind":"number"},{"name":"amount","kind":"number"}],"rows":[{"id":1,"amount":5}]}],"queries":[{"name":"exact filtered recovery","sql":sql,"parameters":[],"expected":[{"identifier":1,"amount":5}]}]});
     assert_eq!(sql_execution::check(&fixture, false), 1);
 }
 
 #[test]
 fn model_code_cannot_read_inferred_types_or_semantic_proofs() {
-    let source = "local ns=tq.namespace('core');ns.Row=tq.dimension();local Row=ns.Row:with_namespace(ns);Row:declare('amount',tq.Number);Row.result=Row.amount+1;";
+    let source = "local ns=tq.namespace('core');ns.Row=tq.dimension{key=tq.Integer};local Row=ns.Row:with_namespace(ns);Row:declare('amount',tq.Number);Row.result=Row.amount+1;";
     let typed = format!("{source} local measured=tq.type_of(Row.result);return Row");
     let model = Model::new(&[("demo/model.lua", &typed)]);
     let rejected = model.rebuild();
@@ -2766,8 +2792,8 @@ fn a_provably_empty_receiver_has_no_applicable_metric() {
 
 local ns=tq.use('empty_receiver')
 tq.set_default_namespace(ns)
-ns.User=tq.dimension()
-ns.Deal=tq.dimension()
+ns.User=tq.dimension{key=tq.Integer}
+ns.Deal=tq.dimension{key=tq.Integer}
 local User,Deal=ns.User,ns.Deal
 User.x=1
 Deal.x=2
@@ -2818,7 +2844,7 @@ fn namespace_method_names_also_address_objects() {
     let source = r#"
 
 local ns=tq.namespace('method_names')
-ns.Row=tq.dimension()
+ns.Row=tq.dimension{key=tq.Integer}
 ns.Row:with_namespace(ns):declare('amount',tq.Number)
 local out=tq.namespace('aliased_objects')
 out:include(ns:only{'amount'}:hide{}:rename{amount='imported'}:prefix('p_'):suffix('_s'))
@@ -2844,9 +2870,9 @@ fn h_aggregate_storage_retains_the_summary_but_requires_original_metrics_to_rest
 local schema = tq.namespace('storage_contract')
 tq.use(schema)
 tq.set_default_namespace(schema)
-schema.Item = tq.dimension()
+schema.Item = tq.dimension{key=tq.Number}
 local Item = schema.Item:with_namespace(schema)
-Item:declare('id', tq.Number, {inverse=true})
+Item.identifier=Item.id.key[1]
 Item:declare('amount', tq.Number)
 local sum = Item.amount:sum()
 local summary_rows = sum:defined()
@@ -2941,7 +2967,7 @@ fn saved_relation_union_and_metric_relation_sql_are_stable_across_independent_bu
     let compile = |model: &Model, report: &Value, namespace: &str, name: &str| {
         select(model, report, namespace, name, false)
     };
-    let view_source = "tq.use('sql.sample.schema', {only={'id'}})\nreturn true";
+    let view_source = "tq.use('sql.sample.schema', {only={'identifier'}})\nreturn true";
     let (first, first_report) = build(view_source);
     let (second, second_report) = build(view_source);
     for (namespace, name) in [
@@ -2994,7 +3020,7 @@ fn saved_relation_union_and_metric_relation_sql_are_stable_across_independent_bu
                 .as_array()
                 .unwrap()
                 .iter()
-                .find(|column| column["name"] == "id")
+                .find(|column| column["name"] == "identifier")
                 .unwrap();
             assert_eq!(id["type"]["name"], "String", "{id}");
             for (model, report) in [(&first, &first_report), (&second, &second_report)] {
@@ -3003,7 +3029,7 @@ fn saved_relation_union_and_metric_relation_sql_are_stable_across_independent_bu
                     .as_array()
                     .unwrap()
                     .iter()
-                    .find(|column| column["name"] == "id")
+                    .find(|column| column["name"] == "identifier")
                     .unwrap();
                 let types: std::collections::BTreeSet<_> =
                     id["type"]["name"].as_str().unwrap().split(" | ").collect();
@@ -3011,9 +3037,9 @@ fn saved_relation_union_and_metric_relation_sql_are_stable_across_independent_bu
             }
         }
         if name == "public" {
-            assert_eq!(column_names(&a["inspection"]), ["amount", "extra", "id"]);
+            assert_eq!(column_names(&a["inspection"]), ["amount", "extra", "identifier"]);
         } else if name == "diagnostic" {
-            assert_eq!(column_names(&a["inspection"]), ["backend", "id"]);
+            assert_eq!(column_names(&a["inspection"]), ["backend", "identifier"]);
         } else if name == "nested" {
             let flag = a["inspection"]["columns"]
                 .as_array()
@@ -3081,12 +3107,12 @@ return out
 
 local schema = tq.file_namespace('input')
 tq.use(schema)
-schema.Row = tq.dimension()
+schema.Row = tq.dimension{key=tq.Number}
 local Row = schema.Row:with_namespace(schema)
-Row:declare('id', tq.Number, {inverse=true})
+Row.identifier=Row.id.key[1]
 Row:declare('price', tq.product{amount=tq.Number,currency=tq.String})
 local source = schema.Row:materialized_as{database='fixture',table='AmountOnly'}
-source.id = source.id
+source.id = source.id.key[1]
 source.amount = source.price.amount
 tq.namespace('dwh').AMOUNT_ONLY = source
 schema.Row:require_storage{from={tq.namespace('dwh').AMOUNT_ONLY}}
@@ -3109,10 +3135,10 @@ shop.VerifiedEmail=tq.dimension(shop.Email)
 shop.Alias=shop.VerifiedEmail
 shop.Contact=tq.dimension(shop.Alias)
 shop.Contact:declare('label',tq.String)
-shop.User=tq.dimension()
-shop.Bot=tq.dimension()
+shop.User=tq.dimension{key=tq.Integer}
+shop.Bot=tq.dimension{key=tq.Integer}
 shop.Actor=shop.User | shop.Bot
-shop.Order=tq.dimension()
+shop.Order=tq.dimension{key=tq.Integer}
 shop.Order:declare('buyer',shop.Actor | nil)
 shop.Order:declare('email',shop.Contact)
 shop.Order.folded=shop.Order.email:lower()
@@ -3132,8 +3158,8 @@ fn derived_dimensions_keep_their_creation_site_when_rejected_as_bases() {
     let setup = r#"
 local shop=tq.use('shop')
 tq.set_default_namespace(shop)
-shop.A=tq.dimension()
-shop.B=tq.dimension()
+shop.A=tq.dimension{key=tq.Integer}
+shop.B=tq.dimension{key=tq.Integer}
 shop.A:declare('label',tq.String | nil)
 "#;
     for derived in [
@@ -3173,7 +3199,7 @@ shop.A:declare('label',tq.String | nil)
 fn dimension_rejects_the_removed_parent_option() {
     let source = r#"
 local shop=tq.namespace('shop')
-shop.A=tq.dimension()
+shop.A=tq.dimension{key=tq.Integer}
 shop.B=tq.dimension(tq.Number,{parent=shop.A})
 return true
 "#;
@@ -3183,7 +3209,7 @@ return true
     assert_eq!(errors.len(), 1, "{}", report["errors"]);
     assert_eq!(
         errors[0]["message"],
-        "tq.dimension expects zero arguments or one base dimension"
+        "tq.dimension expects {key = type} for a root or a base dimension for a subset"
     );
 }
 
@@ -3191,13 +3217,13 @@ return true
 fn changed_alias_revalidates_base_provenance_without_replaying_the_consumer() {
     let provider = r#"
 local shop=tq.namespace('shop')
-shop.A=tq.dimension()
+shop.A=tq.dimension{key=tq.Integer}
 shop.Subject=shop.A
 return true
 "#;
     let changed = r#"
 local shop=tq.namespace('shop')
-shop.A=tq.dimension()
+shop.A=tq.dimension{key=tq.Integer}
 local derived=shop.A | shop.A
 shop.Subject=derived
 return true
@@ -3254,7 +3280,7 @@ return true
 fn restored_module_dimensions_report_the_original_derivation_location() {
     let provider = r#"
 local shop=tq.namespace('shop')
-shop.A=tq.dimension()
+shop.A=tq.dimension{key=tq.Integer}
 local derived = shop.A | shop.A
 shop.Derived=derived;return derived
 "#;
@@ -3325,11 +3351,11 @@ fn invalid_lua_declaration_keeps_the_rest_of_the_module() {
         ),
         (
             "Item:with_namespace(ns)._value = 1",
-            "cannot set _value through a qualified receiver",
+            "_value has been removed. Select id or an explicit metric in the report",
         ),
         ("local bad=Item.sum", "no metric sum"),
         ("local bad=Item:amount()", "no method amount for receiver"),
-        ("Item.x = Item._value + 1", "x._value is not available as an operand; publish the display computation as an ordinary metric"),
+        ("Item.x = Item._value + 1", "_value has been removed. Select id or an explicit metric in the report"),
         (
             "local bad=ns:only{'amount'}.Item",
             "cannot read objects through a namespace view",
@@ -3343,15 +3369,15 @@ fn invalid_lua_declaration_keeps_the_rest_of_the_module() {
             "cannot read objects through with_fields_in",
         ),
         (
-            "local bad=ns:only('id')",
+            "local bad=ns:only('identifier')",
             "only expects a list of metric names",
         ),
         (
-            "local bad=ns:hide('id')",
+            "local bad=ns:hide('identifier')",
             "hide expects a list of metric names",
         ),
         (
-            "local bad=ns:rename('id')",
+            "local bad=ns:rename('identifier')",
             "rename expects a map of metric names",
         ),
         ("local bad=ns:prefix({})", "prefix expects a string"),
@@ -3563,11 +3589,6 @@ fn lua_shape_errors_stay_at_the_declaration_and_leave_other_records_intact() {
         ("tq.use('')", 3, "namespace name must be a non-empty string"),
         ("ns.U = 5 | Item", 3, "set operation requires dimensions"),
         (
-            "ns.U = Item | Item.amount",
-            3,
-            "set operation requires dimensions",
-        ),
-        (
             "local x = 1 + Item:with_namespace(ns)",
             3,
             "binary operation requires a metric",
@@ -3713,18 +3734,19 @@ fn lua_shape_errors_stay_at_the_declaration_and_leave_other_records_intact() {
 fn set_operators_use_metric_populations_and_typed_singletons() {
     let source = r#"
 local p=tq.namespace('ops')
-p.Item=tq.dimension()
+p.Item=tq.dimension{key=tq.Integer}
 local Item=p.Item:with_namespace(p)
 tq.use(p)
-Item:declare('id',tq.Integer,{inverse=true})
+
 Item:declare('amount',tq.Number|nil)
 local physical=tq.catalog{schema=p.Item,rows={{ID=1,AMOUNT=0},{ID=2}}}
-physical.ID=physical.id
+physical.ID=physical.id.key[1]
 physical.AMOUNT=physical.amount
 tq.namespace('dwh').ITEMS=physical
 p.Item:require_storage{from={tq.namespace('dwh').ITEMS}}
 local totals=tq.Unit:with_namespace(p)
 totals.intersect=(Item.amount & Item):count()
+totals.union=(Item.amount | Item):count()
 totals.product=(Item.amount * Item):count()
 totals.reversed=(Item * Item.amount):count()
 return tq.Unit"#;
@@ -3740,7 +3762,7 @@ return tq.Unit"#;
     assert_eq!(
         sql_execution::check(
             &json!({"tables":[],"queries":[{"name":"set operands use defined facts","sql":sql,"parameters":[],
-            "expected":[{"intersect":1,"product":2,"reversed":2}]}]}),
+            "expected":[{"intersect":1,"union":2,"product":2,"reversed":2}]}]}),
             false
         ),
         1
@@ -3828,7 +3850,7 @@ return true"#
 
 #[test]
 fn project_file_under_lua_typeql_has_its_own_file_scope() {
-    let provider = "local ns=tq.namespace('catalog');ns.Item=tq.dimension();ns.Item:with_namespace(ns):declare('amount',tq.Number);return true";
+    let provider = "local ns=tq.namespace('catalog');ns.Item=tq.dimension{key=tq.Integer};ns.Item:with_namespace(ns):declare('amount',tq.Number);return true";
     let consumer = r#"
 local ns=tq.use('catalog')
 local out=tq.file_namespace('derived')

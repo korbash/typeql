@@ -1,6 +1,7 @@
 //! Rebuild a reference on base rows only. A table under test must not
 //! participate in enumeration, key decoding, or a late translation miss.
 use super::*;
+use crate::sql::data_tests::derived::Assertion;
 use crate::sql::relation::{flat, Query};
 use crate::sql::{
     planner::{self, Untrusted},
@@ -37,7 +38,22 @@ pub(super) fn restrict(eligible: &mut Vec<(String, Recovery)>, inputs: &BTreeSet
 
 type Input = (Vec<(String, Query)>, Query, Vec<ResultColumn>);
 
+#[derive(Clone, Copy)]
+enum Projection<'a> {
+    Display(&'a [(String, Option<CellId>)]),
+    Contract(&'a Assertion),
+}
+
 impl QueryRecoveries {
+    pub(in crate::sql) fn contract(
+        store: &Store, root: &CellId, assertion: &Assertion, inputs: Arc<BTreeSet<String>>,
+    ) -> Core<(Vec<(String, Query)>, Query)> {
+        let (stages, query, _) = Self::plan_reference(
+            store, &LocalCells::default(), root, Projection::Contract(assertion), inputs, None
+        )?;
+        Ok((stages, query))
+    }
+
     /// Also applies to implementation reads reached directly, without
     /// selecting another group (for example during inverse decoding).
     pub(in crate::sql) fn permits_reference(&self, binding: &str) -> bool {
@@ -57,7 +73,7 @@ impl QueryRecoveries {
         pin: &Untrusted,
     ) -> Core<Input> {
         let inputs = Arc::new(BTreeSet::from([pin.binding.clone()]));
-        let result = Self::plan_reference(store, temporary, root, columns, inputs, Some(pin))?;
+        let result = Self::plan_reference(store, temporary, root, Projection::Display(columns), inputs, Some(pin))?;
         // Inline reads are checked by binding before lowering. Still verify
         // all SQL scans: even a deferred physical lookup is prohibited there.
         if !pin.verify(&result.0, &result.1)? && !matches!(pin.scan, ReadConstraint::Catalog) {
@@ -75,14 +91,14 @@ impl QueryRecoveries {
         columns: &[(String, Option<CellId>)],
         inputs: Arc<BTreeSet<String>>,
     ) -> Core<Input> {
-        Self::plan_reference(store, temporary, root, columns, inputs, None)
+        Self::plan_reference(store, temporary, root, Projection::Display(columns), inputs, None)
     }
 
     fn plan_reference(
         store: &Store,
         temporary: &LocalCells,
         root: &CellId,
-        columns: &[(String, Option<CellId>)],
+        columns: Projection<'_>,
         inputs: Arc<BTreeSet<String>>,
         pin: Option<&Untrusted>,
     ) -> Core<Input> {
@@ -90,15 +106,21 @@ impl QueryRecoveries {
         context.recoveries.get_mut().reference_inputs = Some(inputs);
         loop {
             let result = attempt(&context, temporary, root, columns, pin);
-            if matches!(
-                result,
-                Err(Failure::NoStorage { .. } | Failure::Unsupported(..))
-            ) && context.recoveries.get_mut().retry(false)
-            {
-                crate::interrupt::planning_charge(1)?;
-                continue;
+            if let Err(error @ (Failure::NoStorage { .. } | Failure::Unsupported(..))) = &result {
+                let query = context.recoveries.get_mut();
+                let place = query.place(error);
+                if query.retry(false, place.as_deref()) {
+                    crate::interrupt::planning_charge(1)?;
+                    continue;
+                }
             }
-            return result.map_err(Failure::into_error);
+            let query = context.recoveries.get_mut();
+            return result.map_err(|error| match error {
+                error @ (Failure::NoStorage { .. } | Failure::Unsupported(..)) => {
+                    query.exhausted(error).into_error()
+                }
+                error => error.into_error(),
+            });
         }
     }
 }
@@ -107,18 +129,23 @@ fn attempt(
     context: &Attempt<'_>,
     temporary: &LocalCells,
     root: &CellId,
-    columns: &[(String, Option<CellId>)],
+    columns: Projection<'_>,
     pin: Option<&Untrusted>,
 ) -> Result<Input> {
     // Do not push reader restrictions through an independently checked
     // window. Read its entire population and keep its order and frame.
     // These are scalar projections with no display bindings.
-    let formulas = crate::dimension_display::DisplayFormulas::default();
     let conditions = Default::default();
     let decisions = Default::default();
-    let mut plan = planner::planner(context, temporary, &formulas, &conditions, &decisions, None)?;
+    let mut plan = planner::planner(context, temporary, &conditions, &decisions, None)?;
     plan.untrusted = pin;
-    let (mut output, result_columns) = plan.display(root, columns, &[], None, None)?;
+    let (mut output, result_columns) = match columns {
+        Projection::Display(columns) => plan.display(root, columns, &[], None)?,
+        Projection::Contract(Assertion::Inverse(metric)) => (plan.inverse_contract(root, metric)?, vec![]),
+        Projection::Contract(Assertion::Reference { field, target }) =>
+            (plan.history_reference_contract(root, field, target)?, vec![]),
+        Projection::Contract(Assertion::Partition(parts)) => (plan.partition_contract(root, parts)?, vec![]),
+    };
     if let Some(pin) = pin {
         if matches!(pin.scan, ReadConstraint::Catalog) && !plan.reads.reads_catalog(&pin.binding) {
             return Err(crate::CoreError::UnavailableReference(

@@ -4,13 +4,13 @@ tq.use(n)
 
 local function item(equal)
     local p = tq.namespace("store")
-    n.Item = tq.dimension()
+    n.Item = tq.dimension{key = tq.Integer}
     local i = n.Item:with_namespace(n)
-    i:declare("id", tq.Integer, {inverse = true})
+
     i:declare("flag", tq.Integer)
     i:declare("score", tq.Integer)
     local t = n.Item:materialized_as{database = "fixture", table = "OBS"}
-    t.ID = i.id
+    t.ID = i.id.key[1]
     t.FLAG = i.flag
     t.SCORE = i.score
     -- The promise about flag holds only after the filter.
@@ -28,18 +28,18 @@ factory.item = item
 function factory.lookup(equal)
     local i = item(equal)
     local p = tq.namespace("store")
-    n.Query = tq.dimension()
+    n.Query = tq.dimension{key = tq.Integer}
     local q = n.Query:with_namespace(n)
-    q:declare("id", tq.Integer, {inverse = true})
+
     local b = n.Query:materialized_as{database = "fixture", table = "OBS"}
-    b.ID = q.id
+    b.ID = q.id.key[1]
     b.FLAG = tq.unused
     b.SCORE = tq.unused
     p.IDS = b
     q:require_storage{from = {p.IDS}}
-    local found = i.id:inverse(q.id)
+    local found = i.id.key[1]:inverse(q.id.key[1])
     local out = n.Query:with_namespace(tq.namespace("out"))
-    out.id = q.id
+    out.identifier = q.id.key[1]
     out.score = found:with_namespace(n).score
     return out
 end

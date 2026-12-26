@@ -8,6 +8,6 @@ local User, user, Bot, bot, Svc, svc, Deal, deal, ref = W.User, W.user, W.Bot, W
 local O = tq.file_namespace("output")
 local k = Deal:case{{deal.isu:is(true), tq.tuple{a = deal.amt, b = deal.tag}}, default = tq.tuple{a = deal.tag, b = deal.amt}}
 local out = Deal:with_namespace(O)
-out.id = deal.id
+out.identifier = deal.id.key[1]
 out.a = k.a
 return out

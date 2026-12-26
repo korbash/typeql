@@ -12,8 +12,8 @@ local O = tq.file_namespace("output")
 s.V = Deal:filter(deal.isu)
 local vv = s.V:with_namespace(s)
 local out = s.V:with_namespace(O)
-out.id = vv.id
-out.n = user.id:inverse(vv.aid):with_namespace(s).name
-out.b = bot.id:inverse(vv.aid):with_namespace(s).name
-out.t = tq.tuple(user.id:inverse(vv.aid), bot.id:inverse(vv.aid))
+out.identifier = vv.id.key[1]
+out.n = user.id.key[1]:inverse(vv.aid):with_namespace(s).name
+out.b = bot.id.key[1]:inverse(vv.aid):with_namespace(s).name
+out.t = tq.tuple(user.id.key[1]:inverse(vv.aid), bot.id.key[1]:inverse(vv.aid))
 return out

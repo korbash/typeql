@@ -16,7 +16,7 @@ d.r1 = d.at:row_number{partition_by = d.g, order_by = d.at}
 d.r2 = d.at:row_number{partition_by = d.h, order_by = d.at}
 O.Rows = Deal:filter(d.g:eq(1):and_(d.h:eq(2)))
 local out = O.Rows:with_namespace(O)
-out.id = d.id
+out.identifier = d.id.key[1]
 out.r1 = d.r1
 out.r2 = d.r2
 return out

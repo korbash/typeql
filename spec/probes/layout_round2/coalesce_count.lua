@@ -16,9 +16,9 @@ local Sale, d = base("Sale", tq.Integer, {k = tq.Integer | nil, t = tq.Integer |
   {ID = 6, K = 1, T = 2, U = 1, AMT = 60},
   {ID = 7, K = 2, T = 9, U = 9, AMT = 70},
   {ID = 8, AMT = 80}})
-local party = Sale:case{{d.k:eq(1), a.id:inverse(d.t)}, {d.k:eq(2), b.id:inverse(d.t)}, {d.k:eq(3), c.id:inverse(d.t)}}
+local party = Sale:case{{d.k:eq(1), a.id.key[1]:inverse(d.t)}, {d.k:eq(2), b.id.key[1]:inverse(d.t)}, {d.k:eq(3), c.id.key[1]:inverse(d.t)}}
 local o = Sale:with_namespace(O)
-o.id = d.id
-local p2 = a.id:inverse(d.u):coalesce(b.id:inverse(d.t))
+o.identifier = d.id.key[1]
+local p2 = a.id.key[1]:inverse(d.u):coalesce(b.id.key[1]:inverse(d.t))
 o.n = Sale:count{by = p2}:at(p2)
 return o

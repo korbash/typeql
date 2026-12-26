@@ -43,7 +43,7 @@ n[8] = n[5]:or_(n[7])
 n[9] = P:case{{n[8], q2}}:max{by = p.g}:at(p.g)
 n[10] = n[6]:gt(1)
 n[11] = p.x:eq(n[6])
-n[12] = n[6]:lag{partition_by = p.g, order_by = p.id}
+n[12] = n[6]:lag{partition_by = p.g, order_by = p.id.key[1]}
 n[13] = n[10]:choose(n[12], n[6])
 n[14] = n[8]:not_()
 n[15] = n[9]:eq(J2)

@@ -1,10 +1,10 @@
 
 local s = tq.namespace("s")
 local m = tq.namespace("mc")
-m.Ghost = tq.dimension()
+m.Ghost = tq.dimension{key = tq.Integer}
 local g = m.Ghost:with_namespace(m)
-g:declare("id", tq.Integer, {inverse = true})
+
 local v = s.Deal:with_namespace(tq.file_namespace("oc"))
-v.id = s.Deal:with_namespace(s).id
-v.g = g.id:inverse(s.Deal:with_namespace(s).aid)
+v.identifier = s.Deal:with_namespace(s).id.key[1]
+v.g = g.id.key[1]:inverse(s.Deal:with_namespace(s).aid)
 return v

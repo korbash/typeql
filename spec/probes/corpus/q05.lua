@@ -9,6 +9,6 @@ local O = tq.file_namespace("output")
 local p = tq.Integer:parameter("lim", "amount limit")
 O.Big = Deal:filter(deal.amt:gt(p))
 local out = O.Big:with_namespace(O)
-out.id = deal.id
-out.t = tq.tuple(deal.id, p)
+out.identifier = deal.id.key[1]
+out.t = tq.tuple(deal.id.key[1], p)
 return out

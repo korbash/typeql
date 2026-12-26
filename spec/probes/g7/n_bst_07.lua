@@ -60,12 +60,12 @@ n[25] = n[24]:choose(n[3], n[21])
 n[26] = n[17]:to_month()
 n[27] = P:case{{n[24], n[2]}, default = p.y}
 n[28] = n[9]:and_(n[23])
-n[29] = n[27]:lag{partition_by = p.g, order_by = p.id}
+n[29] = n[27]:lag{partition_by = p.g, order_by = p.id.key[1]}
 n[30] = (n[20] - 3)
 n[31] = (p.x * 2)
 n[32] = n[6]:coalesce(n[26], D0)
 n[33] = n[32]:eq(J3)
-n[34] = n[20]:lag{order_by = p.id}
+n[34] = n[20]:lag{order_by = p.id.key[1]}
 n[35] = n[32]:coalesce(n[21], D0)
 n[36] = n[28]:or_(n[28])
 n[37] = (n[34] + n[34])

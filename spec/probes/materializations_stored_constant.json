@@ -7,12 +7,12 @@
     "columns": [
       {"name": "a", "nullable": true, "type": "Integer"},
       {"name": "b", "nullable": true, "type": "Integer"},
-      {"name": "id", "nullable": false, "type": "Integer"}
+      {"name": "identifier", "nullable": false, "type": "Integer"}
     ],
     "rows": [
-      {"a": null, "b": 3, "id": 1},
-      {"a": 2, "b": 4, "id": 2},
-      {"a": 3, "b": null, "id": 3}
+      {"a": null, "b": 3, "identifier": 1},
+      {"a": 2, "b": 4, "identifier": 2},
+      {"a": 3, "b": null, "identifier": 3}
     ],
     "metrics": {
       "joins": 2,

@@ -1,7 +1,7 @@
 //! A history projection is one selected metric, even when its alternatives
 //! have different types. Restrict its possible tags before joining the
 //! alternatives. No combinations of unrelated field conditions are needed.
-use super::{conditional_fields::Known, *};
+use super::{super::premises::Known, *};
 use crate::history::{self, Domain, Kind};
 use crate::semantic_plan::subject::cells;
 
@@ -42,6 +42,52 @@ impl Evaluator {
         }
         self.history_type_under(&domain, name, known, fetch)
             .map(Some)
+    }
+
+    /// A state belongs to exactly one branch, and a projection has on it the
+    /// value of that branch's field (§4.4). A receiver proven to lie in some
+    /// of the branches reads only their alternatives: its membership is a
+    /// premise on the version tag (§3.2, rules 2 and 7).
+    pub(in crate::semantic_plan::evaluation) fn history_receiver_bound(
+        &mut self,
+        selected: CellId,
+        receiver: &Type,
+        fetch: &mut Fetch<'_>,
+    ) -> Result<Option<Type>> {
+        let Some((domain, path)) = history::projection(selected, fetch)? else {
+            return Ok(None);
+        };
+        if !matches!(domain.kind, Kind::History | Kind::Filtered) || path.len() != 1 {
+            return Ok(None);
+        }
+        let null = self.builtins.require("Null")?.clone();
+        let integer = self.builtins.require("Integer")?.clone();
+        let mut tags = Vec::new();
+        for (label, branch) in &domain.variants {
+            let states = super::super::declarations::set_type(&fetch.cell(branch)?.result)?;
+            if receiver.disjoint(&states)? {
+                continue;
+            }
+            tags.push(match label {
+                Some(version) => integer.literal(&(*version).into())?,
+                None => null.clone(),
+            });
+        }
+        if tags.is_empty() || tags.len() == domain.variants.len() {
+            return Ok(None);
+        }
+        let tag = Type::join_parts(tags)?;
+        let version = *domain.fields.get("version").ok_or("history requires version")?;
+        self.history_bound(
+            selected,
+            |term| {
+                Ok(match term {
+                    Term::Leaf(id) if *id == version => (Some(tag.clone()), None),
+                    _ => Known::default(),
+                })
+            },
+            fetch,
+        )
     }
 
     fn history_type_under(
@@ -100,14 +146,13 @@ impl Evaluator {
         let mut result = self.history_alternatives(
             name,
             &domain.branches,
-            matches!(domain.kind, Kind::History | Kind::Filtered),
+            domain.contract.is_none() && matches!(domain.kind, Kind::History | Kind::Filtered),
             tag,
             projected,
             fetch,
         )?;
-        // A comparison with this very projection is also a premise.
-        // Narrowing by the possible tags alone would, for instance,
-        // reintroduce Null on H:filter(H.amount:gt(0)).amount.
+        // A comparison with this very projection is also a premise (§3.2,
+        // rule 3: a true comparison excludes NULL from its operand).
         let mut field = domain
             .fields
             .get(name)
@@ -121,9 +166,6 @@ impl Evaluator {
         }
         if let Some(bound) = field.0 {
             result = result.restrict(&bound)?;
-        }
-        if field.1.is_some() {
-            result = result.without_null(self.builtins.require("Null")?)?;
         }
         Ok(result)
     }

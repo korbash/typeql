@@ -10,5 +10,5 @@ local T, t = W2.T, W2.t
 local O = tq.file_namespace("output")
 
 local I = deal.tag:image{"tag"}
-I.m = tq.tuple(deal.amt, deal.id):max{by = deal.tag}
+I.m = tq.tuple(deal.amt, deal.id.key[1]):max{by = deal.tag}
 return I

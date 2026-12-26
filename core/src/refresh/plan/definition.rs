@@ -250,7 +250,16 @@ impl Tables {
                     continue;
                 }
                 names.insert(name.clone(), physical.clone());
-                if !stored.subtype(required)? {
+                // Equal logical tuples need not read the same JSON paths.
+                // A differing physical layout requires the original row check.
+                let remapped = required.has_product_type()
+                    && table.documents.get(name).and_then(|f| f.keys())
+                        != writer
+                            .representation
+                            .document_storage(store, physical)?
+                            .as_ref()
+                            .and_then(|f| f.keys());
+                if remapped || !stored.subtype(required)? {
                     narrower.insert(name.clone());
                 }
             }
@@ -441,7 +450,7 @@ pub(super) fn key_parts(key: &row_key::RowKey) -> impl serde::Serialize + '_ {
 }
 
 fn row_inverse(store: &Store, rep: &Representation) -> Result<Vec<CellId>> {
-    rep.row_inverse.iter().map(|c| c.cell(store)).collect()
+    rep.row_conditions().iter().map(|c| c.cell(store)).collect()
 }
 
 fn input_fingerprint(store: &Store, rep: &Representation) -> Result<String> {
@@ -494,19 +503,11 @@ impl Table {
         dialect: &str,
         tables: &Tables,
     ) -> Result<(Target, Result<()>)> {
-        use crate::sql::refresh_write::Dialect;
-
         let (mut target, layout) = self.proposal(store)?;
         if layout.is_err() {
             return Ok((target, layout));
         }
         let definition = &mut target.definition;
-        if definition.mode == Mode::Ingest
-            && dialect == Dialect::Sqlite.as_str()
-            && definition.slots.iter().any(Slot::has_numeric_classes)
-        {
-            definition.refresh_semantics = Some(RefreshSemantics::V2);
-        }
         let readers = tables.reader_contracts(store, self)?;
         if !readers.is_empty() {
             // A previous publication certifies only the predicates checked
@@ -603,7 +604,7 @@ impl Table {
             &rep.name,
             rep.domain.cell(store)?,
             rep.optional,
-            key.rule.name(),
+            key.population_rule(),
             key_parts(&key),
             &key.premises,
             inverse,
@@ -683,6 +684,10 @@ impl Table {
             let (result, nullable) = bindings::physical_result(cell, &mut store.fetch())?;
             let ty = PhysicalType::logical(&result)?;
             let column = Column {
+                document: match &self.representation.storage {
+                    bindings::Storage::Table(table) => table.json.get(&name).cloned(),
+                    _ => None,
+                },
                 physical: Some(name.clone()),
                 name,
                 kind: result.storage_kind()?,
@@ -716,11 +721,10 @@ impl Table {
         } else {
             None
         };
-        let (mode, input, on_schema_change, every, contract) = match &rep.fill {
+        let (mode, input, every, contract) = match &rep.fill {
             Fill::Changes(changes) => (
                 Mode::Ingest,
                 Some(changes.input.clone()),
-                changes.on_schema_change,
                 None,
                 digest(
                     history
@@ -734,7 +738,6 @@ impl Table {
                     RefreshMode::Incremental => Mode::Incremental,
                 },
                 None,
-                Default::default(),
                 refresh.every,
                 digest(&"derived")?,
             ),
@@ -757,12 +760,16 @@ impl Table {
             None => (source::for_cell(&root, &mut fetch)?.id().to_string(), None),
         };
         let row_key = store.row_key(&self.binding)?.ok_or("missing row key")?;
+        // Cardinality belongs to the set of facts. A key chosen by the author
+        // does not change it.
         let single_row = if row_key::unit_domain(&dtype)? {
             Some(if row_key::requires_unit(store, &root)? {
                 SingleRow::Required
             } else {
                 SingleRow::Optional
             })
+        } else if row_key.rule == row_key::RowKeyRule::SingleRow || store.singleton_root(&dtype)? {
+            Some(SingleRow::Optional)
         } else {
             None
         };
@@ -775,6 +782,14 @@ impl Table {
         let mut equations = bindings::columns(store, &rep.selection.cell(store)?)?
             .into_iter()
             .collect::<BTreeMap<_, _>>();
+        if mode == Mode::Ingest {
+            // Read-only key aliases were validated with the history.
+            for equation in rep.equations(store)? {
+                if equation.column.as_ref().is_some_and(|name| name != &equation.label) {
+                    equations.remove(&equation.label);
+                }
+            }
+        }
         let mut columns = Vec::new();
         let mut expressions = Vec::new();
         let mut slots = Vec::new();
@@ -835,6 +850,12 @@ impl Table {
             } else {
                 logical.to_string()
             };
+            // Changing an object key changes the physical value even when
+            // the logical tuple and all of its leaves are unchanged.
+            let formula = match &physical.column.document {
+                Some(format) => digest(&("document keys v1", formula, format))?,
+                None => formula,
+            };
             expressions.push((name.clone(), cell, physical.ty));
             slots.push(physical.slot(formula));
             columns.push(physical.column);
@@ -849,7 +870,11 @@ impl Table {
         };
         let definition = Definition {
             target: rep.name.clone(),
-            refresh_semantics: Some(RefreshSemantics::V2),
+            refresh_semantics: Some(if mode == Mode::Ingest {
+                RefreshSemantics::V2
+            } else {
+                RefreshSemantics::V3
+            }),
             view: rep.fill.view(),
             history,
             address: self.address.clone(),
@@ -862,7 +887,6 @@ impl Table {
             slots,
             contract,
             input,
-            on_schema_change,
             mode,
             every,
             max_lag: rep.max_lag,

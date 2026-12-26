@@ -18,15 +18,15 @@ tq.namespace("probe_pbx").build = function(rows, urows)
     {ID = tq.value(tq.Day, "2026-01-01"), NAME = "jan1"},
     {ID = tq.value(tq.Day, "2026-01-02"), NAME = "jan2"},
     {ID = tq.value(tq.Day, "2026-01-03"), NAME = "jan3"}})
-  p.buyer = u.id:inverse(p.k)
-  p.seller = u.id:inverse(p.k2)
-  u.boss = u.id:inverse(u.bk)
-  local function cn(day) return cal.id:inverse(day):with_namespace(s).name end
-  local function uo(key) return u.id:inverse(key):with_namespace(s) end
+  p.buyer = u.id.key[1]:inverse(p.k)
+  p.seller = u.id.key[1]:inverse(p.k2)
+  u.boss = u.id.key[1]:inverse(u.bk)
+  local function cn(day) return cal.id.key[1]:inverse(day):with_namespace(s).name end
+  local function uo(key) return u.id.key[1]:inverse(key):with_namespace(s) end
   local O = tq.file_namespace("output")
   local out = P:with_namespace(O)
-  out.id = p.id
-  local function view(set, name) name = name or "Sel"; s[name] = set; local o = s[name]:with_namespace(O); o.id = p.id; return o end
+  out.identifier = p.id.key[1]
+  local function view(set, name) name = name or "Sel"; s[name] = set; return s[name]:with_namespace(O) end
   return {s = s, P = P, p = p, U = U, u = u, Cal = Cal, cal = cal, cn = cn, uo = uo, out = out, O = O, view = view,
     day = function(t) return tq.value(tq.Day, t) end}
 end

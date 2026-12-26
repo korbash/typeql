@@ -17,6 +17,6 @@ local E, e = base("E", tq.Integer, {at = tq.Time | nil, d = tq.Day | nil}, {
   {ID = 4}})
 
 local out = E:with_namespace(O)
-out.id = e.id
-out.v = tq.value(tq.Day, "2026-07-04"):to_year():to_number() + e.id
+out.identifier = e.id.key[1]
+out.v = tq.value(tq.Day, "2026-07-04"):to_year():to_number() + e.id.key[1]
 return out

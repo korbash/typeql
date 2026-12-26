@@ -52,7 +52,7 @@ export function inspectionSource(document: Inspection, view: ViewOptions['formul
                     <h3>{{ group.title }} <span>{{ visibleRelations(entries).length }}@if (visibleRelations(entries).length < entries.length) { / {{ entries.length }}}</span></h3>
                     <p>{{ group.description }}</p>
                     @if (group.key === 'broader' || group.key === 'narrower') { <label class="related-toggle"><input type="checkbox" [checked]="allRelations" (change)="allRelations = !allRelations"> Все уровни</label> }
-                    @for (model of visibleRelations(entries); track model.path) {
+                    @for (model of visibleRelations(entries); track model.path ?? model.reference ?? model) {
                       <div class="related-model">
                         <type-reference [link]="model" [objectUrl]="objectUrl()" [inspect]="inspectOnly()" (navigate)="navigate.emit($event)" />
                         @for (access of model.access; track $index) {

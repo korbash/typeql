@@ -9,9 +9,9 @@ local Person, person = base("Person", tq.Integer, {name=tq.String}, {
 local _, deal = base("Deal", tq.Integer, {buyer=tq.Integer, seller=tq.Integer}, {
   {ID=1, BUYER=1, SELLER=2}, {ID=2, BUYER=2, SELLER=3},
 })
-local buyers = person.id:inverse(deal.buyer):image()
-local sellers = person.id:inverse(deal.seller):image()
-fields.People = tq.one_of{buyers, sellers}
+local buyers = person.id.key[1]:inverse(deal.buyer):image()
+local sellers = person.id.key[1]:inverse(deal.seller):image()
+fields.People = buyers | sellers
 local result = fields.People:with_namespace(tq.file_namespace("output"))
 result.name = person.name
 return result

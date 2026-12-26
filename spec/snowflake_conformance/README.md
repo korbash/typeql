@@ -73,8 +73,8 @@ year stays `null`.
 
 Case 52 checks compact JSON display of named, positional and nested tuples,
 including null components, quote/backslash escaping, Unit, Bool, dates,
-mixed scalar branches, reference roles with and without `_value`, and facts
-whose identity is a tuple.
+mixed scalar branches, references with full system IDs, an explicit label,
+and facts with composite keys.
 The same scalar printer is exercised by the SQLite conformance adapter.
 
 Cases [90](models/90_lateral_alias_chain.lua) and
