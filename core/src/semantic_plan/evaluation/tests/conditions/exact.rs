@@ -3,7 +3,7 @@ use super::*;
 
 /// Literals are even, so each odd number stands for a whole open interval
 /// between neighbours and the facts exhaust every distinguishable case.
-fn dense_world() -> World {
+pub(super) fn dense_world() -> World {
     let mut world = World::default();
     let flags = [Fact::Null, Fact::Bool(false), Fact::Bool(true)];
     let mut key = 0;
@@ -21,13 +21,9 @@ fn dense_world() -> World {
     world
 }
 
-/// One test of one subject: the rules of §3.2 decide each of them fully.
-/// Outside the fragment are a rejected conjunction, which says nothing by
-/// rule 4, a rejected ordering of a nullable number, which gives no
-/// complementary range by rule 3, and a rejected `not_` of a nullable flag:
-/// rule 4 reads `not_` only from a true or a false outcome.
+/// An elementary predicate. Comparisons of an optional field split
+/// the complementary interval from a missing operand.
 fn test(model: &mut Model, random: &mut Random) -> (CellId, Metric) {
-    let nullable = !model.result(model.fields[3]).disjoint(&model.types["Null"]).unwrap();
     let flag = random.below(3) as usize;
     let field = (model.fields[flag], Metric::Field(NAMES[flag]));
     let amount = model.fields[3];
@@ -50,7 +46,7 @@ fn test(model: &mut Model, random: &mut Random) -> (CellId, Metric) {
                 (Method::Eq, Compare::Eq), (Method::Ne, Compare::Ne),
                 (Method::Gt, Compare::Gt), (Method::Gte, Compare::Gte),
                 (Method::Lt, Compare::Lt), (Method::Lte, Compare::Lte),
-            ][random.below(if nullable { 2 } else { 6 }) as usize];
+            ][random.below(6) as usize];
             (
                 model.compared(method, bound),
                 Metric::Compare(compare, n(), Box::new(Metric::Constant(Fact::Int(bound)))),
@@ -248,11 +244,10 @@ fn a_split_interval_is_covered_in_every_form_and_order() {
     assert!(wide.is_empty(), "{}", wide.join("\n"));
 }
 
-/// Eight nested cases are typed under all the outer conditions (§3.2). The
-/// ninth keeps its stored, wider type.
+/// A former depth cutoff used to lose this fact at the ninth level.
 #[test]
-fn eight_nested_cases_are_narrowed_and_the_ninth_keeps_its_stored_type() {
-    for depth in [7_usize, 8, 9] {
+fn nested_cases_keep_the_outer_test_at_every_depth() {
+    for depth in [7_usize, 8, 9, 12] {
         let mut model = Model::new(false, false);
         let flags = (0..=depth).map(|level| {
             let (item, dtype) = (super::super::setup().1, model.types["Bool"].clone());
@@ -268,7 +263,6 @@ fn eight_nested_cases_are_narrowed_and_the_ninth_keeps_its_stored_type() {
         }
         let outer = model.case(&[(flags[0], current)], three);
         let narrowed = model.is_exactly(outer, &[Some(1), Some(3)]);
-        let stored = model.is_exactly(outer, &[Some(1), Some(2), Some(3)]);
-        assert_eq!((narrowed, stored), (depth <= 8, depth > 8), "{depth}: {:?}", model.result(outer));
+        assert!(narrowed, "{depth}: {:?}", model.result(outer));
     }
 }

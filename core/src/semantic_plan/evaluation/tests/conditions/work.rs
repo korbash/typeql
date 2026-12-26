@@ -113,25 +113,32 @@ fn a_chain_of_independent_conditions_types_each_expression_once() {
 /// Chains whose levels depend on each other: `contexts` bounds the contexts
 /// a level is solved in, its own type included. A test decides the levels
 /// below that repeat it, so nothing passes through them further down.
-fn dependent_chain(name: &str, contexts: usize, condition: impl Fn(&mut Model, usize) -> CellId) {
+fn dependent_chain(name: &str, per_level: &[usize], condition: impl Fn(&mut Model, usize) -> CellId) {
     let mut before: Option<(usize, usize, usize)> = None;
+    let period = per_level.len();
+    let contexts = |level: usize| per_level[level % period];
     for depth in [8, 64, 80, 256] {
+        // Compare whole periods so a nullable flag is always replaced
+        // by a nullable flag and a required one by another required one.
+        let depth = depth + (8 + period - depth % period) % period;
         let mut chain = Chain::new(depth, &condition, increment);
         let [saved, reopened] = chain.report(name);
         chain.assert_numbers(depth);
         let (pairs, keys) = (chain.solved(&chain.built), chain.built.keys.len());
-        assert!(pairs <= contexts * depth, "{pairs} pairs of a level and a context");
-        // A longer chain adds the same work for every level.
+        let allowed: usize = (0..depth).map(contexts).sum();
+        assert!(pairs <= allowed, "{pairs} pairs of a level and a context");
+        // A longer chain adds the same work for every complete period.
         if let Some((shorter, old_pairs, old_keys)) = before {
-            let levels = depth - shorter;
-            assert_eq!((pairs - old_pairs) % levels, 0, "{name} {depth}: {pairs} after {old_pairs}");
-            assert_eq!((keys - old_keys) % levels, 0, "{name} {depth}: {keys} after {old_keys}");
-            assert!(keys - old_keys <= 2 * contexts * levels, "{name} {depth}: {keys} after {old_keys}");
+            let periods = (depth - shorter) / period;
+            let added: usize = (shorter..depth).map(contexts).sum();
+            assert_eq!((pairs - old_pairs) % periods, 0, "{name} {depth}: {pairs} after {old_pairs}");
+            assert_eq!((keys - old_keys) % periods, 0, "{name} {depth}: {keys} after {old_keys}");
+            assert!(keys - old_keys <= 2 * added, "{name} {depth}: {keys} after {old_keys}");
         }
         before = Some((depth, pairs, keys));
         // The top alone does not go down the chain, reopened or not.
         for work in [saved, reopened] {
-            assert!(work.keys.len() <= 2 * contexts, "{name} {depth}: {} keys", work.keys.len());
+            assert!(work.keys.len() <= 2 * contexts(depth - 1), "{name} {depth}: {} keys", work.keys.len());
         }
     }
 }
@@ -139,19 +146,22 @@ fn dependent_chain(name: &str, contexts: usize, condition: impl Fn(&mut Model, u
 /// The same flag at every level: the lower levels are typed again under it.
 #[test]
 fn a_chain_of_one_repeated_condition_grows_with_its_depth() {
-    dependent_chain("repeated", 3, |model, _| model.fields[2]);
+    dependent_chain("repeated", &[3], |model, _| model.fields[2]);
 }
 
 /// Three flags in turn: a level meets each of them again below it.
 #[test]
 fn a_chain_of_three_conditions_in_turn_grows_with_its_depth() {
-    dependent_chain("in turn", 3, |model, level| model.fields[level % 3]);
+    // p and q have four contexts: the original, true, false and null.
+    // The previous continuation conflated false and null. Required r
+    // still has just the original and its two Boolean outcomes.
+    dependent_chain("in turn", &[4, 4, 3], |model, level| model.fields[level % 3]);
 }
 
 /// Nested ranges of one number: every level depends on all the levels above.
 #[test]
 fn a_chain_of_dependent_ranges_grows_with_its_depth() {
-    dependent_chain("ranges", 3, |model, level| model.compared(Method::Gt, level as i64));
+    dependent_chain("ranges", &[3], |model, level| model.compared(Method::Gt, level as i64));
 }
 
 /// The longest chain the formula depth admits ends in its diagnostic, and
@@ -244,7 +254,7 @@ fn wide_cases_that_decide_nothing_below_cost_the_same_at_every_level() {
         let step = calls[2] - calls[1];
         assert!((2..=NESTED_CASES).all(|level| calls[level] - calls[level - 1] == step), "{calls:?}");
         assert!(calls[NESTED_CASES] <= 4 * calls[1], "{calls:?}");
-        assert!(calls[NESTED_CASES + 1] <= calls[0], "{calls:?}");
+        assert_eq!(calls[NESTED_CASES + 1] - calls[NESTED_CASES], step, "{calls:?}");
     }
 }
 
@@ -261,25 +271,20 @@ fn wide_cases_that_narrow_the_bottom_multiply_by_their_branches() {
     }
 }
 
-/// The field a level tests is read at the bottom only. One level above the
-/// bound, no case that may be opened reads it, so its test changes nothing
-/// below and nothing is typed again. That is no failure: the result is the
-/// one of the inference without shortcuts, and a test of a field that is
-/// read within the bound is followed down as before.
+/// The field a level tests is read at the bottom only. Its restriction
+/// still reaches that read past the historical depth cutoff.
 #[test]
-fn a_test_of_a_field_read_only_beyond_the_nesting_bound_opens_no_case() {
+fn a_test_of_a_field_read_below_the_former_bound_still_reaches_it() {
     let depth = NESTED_CASES + 2;
     let mut wide = Wide::new("presence", 1, depth, false, present);
     let calls = wide.calls();
-    assert_eq!((calls[depth - 1], wide.levels[depth - 1].1.keys.len()), (1, 0), "{calls:?}");
+    assert!(calls[depth - 1] > calls[depth - 2], "{calls:?}");
     let below = wide.levels[depth - 2].0;
-    // `a1` is tested by the lowest case that may still be opened here, `a0`
-    // by the case below that one.
-    for (field, reached) in [(1, true), (0, false)] {
+    for field in [0, 1] {
         let when = present(&mut wide.model, wide.fields[field]);
         let (top, work) = measured(|| wide.model.case(&[(when, below)], below));
         eprintln!("a{field} tested again above {} levels: calls {}", depth - 1, work.calls);
-        assert_eq!(work.calls > 1, reached, "a{field}");
+        assert!(work.calls > 1, "a{field}");
         assert_eq!(result_type(&wide.model.cells[&top].1), wide.model.result(below));
     }
 }
@@ -313,7 +318,7 @@ fn equal_branch_values_are_not_the_type_of_that_value() {
     let not = model.call(Method::Not, vec![], &[p]);
     let either = model.call(Method::Or, vec![Syntax::Input(1)], &[p, not]);
     let value = model.case(&[(either, one)], null);
-    assert!(model.is_exactly(value, &[Some(1), None]), "{}", model.shown(value));
+    assert!(model.is_exactly(value, &[Some(1)]), "{}", model.shown(value));
     let same = model.case(&[(p, value)], value);
     assert!(model.is_exactly(same, &[Some(1)]), "{}", model.shown(same));
 
@@ -388,20 +393,26 @@ fn reference_chain(count: usize, depth: usize, literal_default: bool) -> Vec<usi
         calls.push(work.calls);
     }
     println!("{count} references, literal default {literal_default}: calls {calls:?}");
-    // No level opens more nested cases than the bound.
-    assert_eq!(calls[NESTED_CASES], calls[depth - 1], "{calls:?}");
+    // A total result stays independent of the tests at earlier levels.
+    if !literal_default {
+        assert_eq!(calls[NESTED_CASES], calls[depth - 1], "{calls:?}");
+    }
     calls
 }
 
-/// A fact about a reference concerns only the levels that read it. With as
-/// many references as nested cases may be opened, the last one opened tests
-/// the first reference again, and the levels between them read others.
+/// All references depend on one number. The first n tests divide that
+/// number into n + 1 intervals. Repeating those tests cannot multiply
+/// independent choices again, even beyond the former nesting cutoff.
 #[test]
-fn facts_about_one_reference_do_not_multiply_the_contexts_of_cases_on_others() {
-    let calls = reference_chain(NESTED_CASES, 2 * NESTED_CASES, true);
-    let step = calls[2] - calls[1];
-    assert!((2..NESTED_CASES).all(|level| calls[level] - calls[level - 1] == step), "{calls:?}");
-    assert!(calls[NESTED_CASES] <= 3 * calls[NESTED_CASES - 1], "{calls:?}");
+fn references_sharing_one_number_follow_its_intervals() {
+    let count = NESTED_CASES;
+    let calls = reference_chain(count, 2 * count, true);
+    for (level, &actual) in calls.iter().enumerate() {
+        let intervals = (level + 1).min(count) + 1;
+        assert!(actual <= calls[0] * intervals * (level + 1), "{calls:?}");
+    }
+    assert!(calls[count] > calls[count - 1], "{calls:?}");
+    assert!(calls[2 * count - 1] <= 3 * calls[count - 1], "{calls:?}");
 }
 
 /// Every arm is a number, so no decision about a reference changes the type
