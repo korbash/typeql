@@ -149,6 +149,75 @@ fn conflicting_claims_survive_reopen_and_withdrawing_either_restores_the_other()
 }
 
 #[test]
+fn family_objects_and_states_share_one_registration_verdict() -> Result<()> {
+    let family = NameKey::Project(ProjectName::Family("shop.X".into()));
+    let objects = NameKey::Project(ProjectName::FamilyObjects("shop.X".into()));
+    let families = NameKey::Project(ProjectName::Families);
+    for (order, removed) in [
+        (["a", "z"], "a"), (["a", "z"], "z"),
+        (["z", "a"], "a"), (["z", "a"], "z"),
+    ] {
+        let db = Store::memory()?;
+        let mut expected = BTreeMap::new();
+        for module in order {
+            let metadata = NameMetadata::new(
+                NameOwner::from_module(module),
+                NameProvenance::LocalValidation(DeclarationLocation {
+                    path: format!("{module}.lua"),
+                    line: 2,
+                }),
+            );
+            let base = if module == "a" { 1 } else { 3 };
+            for (key, value) in [(&family, base), (&objects, base + 1)] {
+                let cell = literal(&db, value);
+                expected.insert((module, key), cell);
+                db.cell_put_name(key, &Name { cell, source: None, metadata: metadata.clone() })?;
+            }
+        }
+        let diagnostics = db.cell_diagnostic_names(None)?;
+        assert_eq!(diagnostics.len(), 1);
+        for key in [&family, &objects] {
+            assert_eq!(db.cell_get_name(key)?.unwrap().metadata.owner(), "a");
+            assert!(db.published_name(key)?.is_none());
+            assert_eq!(db.cell_selector_bindings(key)?[0].cell, diagnostics[0].1.cell);
+        }
+        assert_eq!(db.cell_selector_bindings(&families)?[0].cell, diagnostics[0].1.cell);
+        db.commit()?;
+        db.begin()?;
+        let mut changed = BTreeSet::new();
+        for key in [&family, &objects] {
+            let address = if removed == "a" {
+                key.clone()
+            } else {
+                NameKey::Project(ProjectName::Parked {
+                    module: removed.into(),
+                    key: Box::new(key.clone()),
+                })
+            };
+            db.cell_delete_name(&address)?;
+            changed.extend(address.subscriptions());
+            changed.insert(address);
+        }
+        db.cell_substitute(
+            BTreeMap::new(),
+            &changed,
+            |_, _| panic!("the remaining family already has a descriptor"),
+            |_, _| panic!("promotion requires no evaluation"),
+        )?;
+        let survivor = if removed == "a" { "z" } else { "a" };
+        for key in [&family, &objects] {
+            let selected = db.published_name(key)?.unwrap();
+            assert_eq!(selected.metadata.owner(), survivor);
+            assert_eq!(selected.cell, expected[&(survivor, key)]);
+        }
+        assert_eq!(db.cell_selector_bindings(&families)?[0].cell, expected[&(survivor, &family)]);
+        assert!(db.cell_diagnostic_names(None)?.is_empty());
+        db.abort()?;
+    }
+    Ok(())
+}
+
+#[test]
 fn a_family_verdict_reselects_a_metric_alias_even_when_its_exact_row_is_unchanged() -> Result<()> {
     use crate::error::{SemanticError, SemanticErrorKind};
     use crate::semantic_plan::{evaluation::Evaluator, values::{Completed, StaticType, Value}};

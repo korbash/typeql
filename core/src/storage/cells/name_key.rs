@@ -119,6 +119,11 @@ pub enum ProjectName {
     },
     /// Range subscription to declarations on one exact branch domain.
     BranchFields(CellId),
+    /// Family declarations are independent of public object aliases.
+    Family(String),
+    FamilyObjects(String),
+    /// Subscription to possible sources of direct references, even if empty.
+    Families,
     /// The one local key declaration, shared by every alias and namespace.
     BaseKey(CellId),
 }
@@ -236,7 +241,13 @@ impl NameKey {
     /// Private key declarations share the duplicate and memo rules of a
     /// public declaration, without becoming namespace or navigation entries.
     pub(crate) fn single_publication(&self) -> bool {
-        self.public_export() || matches!(self, Self::Project(ProjectName::BaseKey(_)))
+        self.registered_publication() || matches!(self, Self::Project(ProjectName::BaseKey(_)))
+    }
+
+    pub(super) fn registered_publication(&self) -> bool {
+        self.public_export() || matches!(
+            self, Self::Project(ProjectName::Family(_) | ProjectName::FamilyObjects(_))
+        )
     }
 
     pub(crate) fn builtin(&self) -> bool {
@@ -266,7 +277,7 @@ impl NameKey {
         // A parked claim changes availability even if the primary row and
         // its type stay the same. Include exact and range subscriptions.
         let exact = match self {
-            Self::Project(ProjectName::Parked { key, .. }) if key.public_export() => Some(&**key),
+            Self::Project(ProjectName::Parked { key, .. }) if key.registered_publication() => Some(&**key),
             _ => None,
         };
         let key = exact.unwrap_or(self);
@@ -308,6 +319,13 @@ impl NameKey {
             Self::Project(ProjectName::ArrivalCandidate { root, .. }) => {
                 (Some(Self::Project(ProjectName::ArrivalOwner(*root))), None)
             }
+            Self::Project(ProjectName::Family(name)) => (
+                Some(Self::Project(ProjectName::Families)),
+                Some(Self::Project(ProjectName::FamilyObjects(name.clone()))),
+            ),
+            Self::Project(ProjectName::FamilyObjects(_)) => (
+                Some(Self::Project(ProjectName::Families)), None,
+            ),
             _ => (None, None),
         };
         let fields = key
@@ -320,9 +338,14 @@ impl NameKey {
     pub(super) fn competing_claims(&self) -> Vec<u8> {
         let mut prefix = vec![12];
         if let Some((namespace, name)) = self.member() {
+            prefix.push(0);
             push_segment(&mut prefix, namespace.as_str());
             prefix.push(u8::from(self.domain().is_some()));
             push_segment(&mut prefix, name);
+        } else if let Self::Project(ProjectName::Family(label) | ProjectName::FamilyObjects(label)) = self {
+            // Both descriptors consume the registration verdict of H.
+            prefix.push(1);
+            push_segment(&mut prefix, label);
         }
         prefix
     }
@@ -359,6 +382,7 @@ impl NameKey {
     }
 
     pub(in crate::storage) const BINDING_PREFIX: &'static [u8] = &[8];
+    pub(super) const FAMILY_PREFIX: &'static [u8] = &[11];
 
     pub(super) fn writer_prefix(address: &str) -> Vec<u8> {
         let mut key = vec![9];
@@ -404,6 +428,7 @@ impl NameKey {
             }
             Self::Project(ProjectName::Recovery { source, .. }) => Self::recovery_prefix(source),
             Self::Project(ProjectName::Binding(_)) => Self::BINDING_PREFIX.to_vec(),
+            Self::Project(ProjectName::Family(_)) => Self::FAMILY_PREFIX.to_vec(),
             Self::Project(ProjectName::WriterCandidate { address, .. }) => Self::writer_prefix(address),
             Self::Project(ProjectName::ArrivalCandidate { root, .. }) => Self::arrival_prefix(root),
             Self::FileScope(_) => vec![0],
@@ -484,6 +509,9 @@ impl std::fmt::Display for NameKey {
                 ProjectName::MemberRead { path, .. } => write!(f, "member read in {path}"),
                 ProjectName::Composition(cell) => write!(f, "composition {cell}"),
                 ProjectName::BranchFields(_) => write!(f, "history branch properties"),
+                ProjectName::Family(name) => write!(f, "family {name}"),
+                ProjectName::FamilyObjects(name) => write!(f, "objects of {name}"),
+                ProjectName::Families => write!(f, "history families"),
                 ProjectName::BaseKey(_) => write!(f, "local key for the same root"),
                 ProjectName::Parked { module, key } => {
                     write!(f, "{key} published by module {module}")

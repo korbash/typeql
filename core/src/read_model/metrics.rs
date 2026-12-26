@@ -296,7 +296,9 @@ pub(crate) fn selection_binding(
         return Ok(binding_descriptor(store, key, cell, name, &metadata, path));
     }
     Ok(BindingView {
-        cell: store.definition_id(*cell).to_string(),
+        // A local prepared field has no saved address to recover the
+        // original spelling from when rendering its body for hover.
+        cell: cell.to_string(),
         namespace: String::new(),
         domain: None,
         exported_name: name.into(),

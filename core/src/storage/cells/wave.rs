@@ -811,6 +811,7 @@ impl Store {
                     let prepared = if matches!(
                         formula.operation,
                         operation::Operation::History
+                            | operation::Operation::FamilyHistory(_)
                             | operation::Operation::OneOf
                             | operation::Operation::CheckFieldDestination { explicit: Some(_) }
                             | operation::Operation::Current

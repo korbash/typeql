@@ -1036,7 +1036,9 @@ impl Store {
     fn cell_park_publication(&self, key: &NameKey, value: &Name, holder: &Name) -> Result<()> {
         // The local key belongs to its root: the duplicate object of that
         // root is reported once, the key waits without a second diagnostic.
-        let reported = !matches!(key, NameKey::Project(ProjectName::BaseKey(_)));
+        let reported = !matches!(
+            key, NameKey::Project(ProjectName::BaseKey(_) | ProjectName::FamilyObjects(_))
+        );
         self.cell_park(key, value, reported.then_some(holder), false)
     }
 
@@ -2097,7 +2099,7 @@ impl Store {
     // formulas are identical. A shared namespace or system role waits without
     // a duplicate diagnostic and therefore does not block the publication.
     fn registration_error(&self, key: &NameKey, holder: &Name) -> Result<Option<CellId>> {
-        if !key.public_export() {
+        if !key.registered_publication() {
             return Ok(None);
         }
         for (claim, _) in self.raw_names(&key.competing_claims(), None, None) {
@@ -2135,7 +2137,7 @@ impl Store {
         if matches!(key, NameKey::Project(ProjectName::Parked { .. })) {
             return Ok(false);
         }
-        Ok(!key.public_export() || (self.cell_error(&holder.cell)?.is_none()
+        Ok(!key.registered_publication() || (self.cell_error(&holder.cell)?.is_none()
             && self.registration_error(key, holder)?.is_none()))
     }
 
@@ -2175,6 +2177,9 @@ impl Store {
         key: &NameKey,
     ) -> Result<Vec<crate::semantic_plan::evaluation::NameBinding>> {
         let rows = match key {
+            NameKey::Project(ProjectName::Families) => {
+                self.raw_names(NameKey::FAMILY_PREFIX, None, None)
+            }
             NameKey::MetricFamily { namespace, name } => {
                 self.raw_names(&NameKey::metric_prefix(namespace, name), None, None)
             }

@@ -861,6 +861,8 @@ fn history_filter_joins_only_possible_tags_and_keeps_declared_null() -> Result<(
             ),
         ]),
         variants: BTreeMap::new(),
+        contract: None,
+        own_history: None,
         state_key: None,
     };
     let mut read = |schema: &Domain, name| {

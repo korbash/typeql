@@ -17,6 +17,11 @@ use crate::{
 };
 use std::collections::{BTreeMap, BTreeSet};
 
+mod contract;
+pub(crate) mod predicate;
+pub(crate) use contract::{family_name, Contract, Field, FieldSource};
+pub(crate) use contract::{family_label, link_target, state_root};
+
 type Result<T> = std::result::Result<T, crate::CoreError>;
 type Fields = BTreeMap<String, CellId>;
 
@@ -68,6 +73,10 @@ pub(crate) struct Domain {
     /// Only declared source properties, never arbitrary visible formulas.
     pub branches: BTreeMap<i64, Fields>,
     pub variants: BTreeMap<Option<i64>, CellId>,
+    /// Ordered family decoder. Legacy histories use their input table's order.
+    pub contract: Option<Contract>,
+    /// Only a Known expression points back to its own states.
+    pub(crate) own_history: Option<CellId>,
     pub state_key: Option<CellId>,
     pub(crate) declaration: CellId,
 }
@@ -77,6 +86,12 @@ const HISTORY_NAMESPACE: &str = "@sdk";
 // The SDK namespace cannot be used for user publications. Length-prefixing
 // keeps file namespaces, punctuation and similar spellings unambiguous.
 pub(crate) fn role(family: &NominalDeclKey, role: &str) -> NominalDeclKey {
+    if role == "key" && family_label(family).is_some() {
+        return NominalDeclKey {
+            namespace: HISTORY_NAMESPACE.into(),
+            name: family.name.replacen("State:", "Object:", 1),
+        };
+    }
     NominalDeclKey {
         namespace: HISTORY_NAMESPACE.into(),
         name: format!(
@@ -90,6 +105,12 @@ pub(crate) fn role(family: &NominalDeclKey, role: &str) -> NominalDeclKey {
 
 /// Recover the family only from the reserved nominal key carrier.
 pub(crate) fn key_family(root: &NominalDeclKey) -> Option<NominalDeclKey> {
+    if root.namespace == HISTORY_NAMESPACE && root.name.starts_with("Object:") {
+        return Some(NominalDeclKey {
+            namespace: HISTORY_NAMESPACE.into(),
+            name: root.name.replacen("Object:", "State:", 1),
+        });
+    }
     family_of(root, "history:key:")
 }
 
@@ -164,7 +185,7 @@ pub(crate) fn state_key(history: CellId) -> Result<CellFormula> {
 /// payload declarations, nor duplicate the product layout in SQL.
 pub(crate) fn state_key_type(cell: CellId, fetch: &mut dyn ReadCells) -> Result<Option<Type>> {
     let owner = unwrapped(cell, fetch)?;
-    if !matches!(fetch.cell(&owner)?.formula.operation, Operation::History) {
+    if !matches!(fetch.cell(&owner)?.formula.operation, Operation::History | Operation::FamilyHistory(_)) {
         return Ok(None);
     }
     let key = fetch.cell(&state_key(owner)?.id()?)?;
@@ -184,7 +205,7 @@ pub(crate) fn is_known_key(metric: &CellId, fetch: &mut dyn ReadCells) -> Result
     let owner = unwrapped(input(&field.formula)?, fetch)?;
     Ok(matches!(
         fetch.cell(&owner)?.formula.operation,
-        Operation::KnownKeys
+        Operation::KnownKeys | Operation::ObjectType
     ))
 }
 
@@ -222,7 +243,7 @@ pub(crate) fn is_state_key(formula: &CellFormula, fetch: &mut dyn ReadCells) -> 
     let history = input(&cell.formula)?;
     Ok(matches!(
         fetch.cell(&history)?.formula.operation,
-        Operation::History | Operation::HistoryBranch(_)
+        Operation::History | Operation::FamilyHistory(_) | Operation::HistoryBranch(_)
     ) && state_key(history)? == *formula)
 }
 
@@ -358,6 +379,7 @@ impl Domain {
             || self.kind == Kind::History
                 && other.kind == Kind::History
                 && self.declaration == other.declaration
+                && self.contract == other.contract
                 && self.variants == other.variants
     }
 
@@ -366,6 +388,13 @@ impl Domain {
         // overlapping subsets of one carrier. The carrier, and therefore
         // fact identity, is independent of every branch label.
         let carrier = Type::Base(BaseIdentity::Declared(role(&self.family, "key")));
+        if let Some(contract) = &self.contract {
+            return if contract.allows_waiting() {
+                Type::subset(role(&self.family, "own"), carrier)
+            } else {
+                carrier
+            };
+        }
         let mut parts: Vec<_> = self
             .variants
             .keys()
@@ -418,6 +447,9 @@ impl Domain {
         if name == "key" {
             formula.inputs.extend(self.state_key.map(CellInput::Cell));
         }
+        if self.kind == Kind::Known && matches!(name, "latest" | "version") {
+            formula.inputs.extend(self.own_history.map(CellInput::Cell));
+        }
         formula
     }
 
@@ -428,7 +460,7 @@ impl Domain {
         self.state_key = None;
         if kind == Kind::Current {
             // The last state of a current object is live.
-            self.branches.retain(|label, _| *label != ERROR);
+            self.branches.retain(|label, _| *label > 0);
         }
         let mut names: BTreeSet<&str> = match kind {
             Kind::History | Kind::Branch(_) => {
@@ -436,10 +468,14 @@ impl Domain {
                 STATE_FIELDS.into_iter().collect()
             }
             Kind::Identity => ["id"].into_iter().collect(),
+            Kind::Known if self.contract.is_some() => ["id", "latest", "version"].into_iter().collect(),
             Kind::Known => ["id", "latest"].into_iter().collect(),
             Kind::Current => ["id", "version"].into_iter().collect(),
             _ => return Ok(()),
         };
+        if let (Kind::History, Some(contract)) = (kind, &self.contract) {
+            names.extend(contract.fields.iter().map(|field| field.name.as_str()));
+        }
         if !matches!(kind, Kind::Identity | Kind::Known) {
             names.extend(
                 self.branches
@@ -456,6 +492,22 @@ impl Domain {
 
     pub(crate) fn from_family(declaration: CellId, fetch: &mut dyn ReadCells) -> Result<Self> {
         let node = fetch.cell(&declaration)?;
+        if let Operation::Family { name, key, revision } = &node.formula.operation {
+            return Ok(Self {
+                cell: declaration,
+                family: state_root(name, declaration),
+                kind: Kind::History,
+                id: key.clone(),
+                revision: revision.clone(),
+                fields: BTreeMap::new(),
+                branches: BTreeMap::new(),
+                variants: BTreeMap::new(),
+                contract: None,
+                own_history: None,
+                state_key: None,
+                declaration,
+            });
+        }
         let Operation::HistoryFamily(family) = &node.formula.operation else {
             return Err("expected a declared history family".into());
         };
@@ -478,6 +530,8 @@ impl Domain {
             fields: BTreeMap::new(),
             branches: BTreeMap::new(),
             variants: BTreeMap::new(),
+            contract: None,
+            own_history: None,
             state_key: None,
             declaration,
         })
@@ -796,7 +850,7 @@ pub(crate) fn family_keys(
         let cell = fetch.cell(&next)?;
         if matches!(
             cell.formula.operation,
-            Operation::KnownKeys | Operation::Current | Operation::Image
+            Operation::KnownKeys | Operation::ObjectType | Operation::Current | Operation::Image
         ) {
             if let (Some(d), StaticType::Set(set)) = (domain(next, fetch)?, &cell.result.r#type) {
                 if let Some((_, part, owner)) = wanted.get_mut(&d.family) {
@@ -955,6 +1009,43 @@ pub(crate) fn source_history(cell: CellId, fetch: &mut dyn ReadCells) -> Result<
     }
 }
 
+/// Known has one distinguished input (the family's own History) followed
+/// by the distinct direct witness sources in canonical CellId order. Census
+/// changes are watched even when there are no external references yet.
+pub(crate) fn known(
+    states: CellId,
+    names: &mut impl crate::semantic_plan::evaluation::ReadNames,
+    fetch: &mut dyn ReadCells,
+) -> Result<CellFormula> {
+    use crate::storage::{CellNameKey, ProjectName};
+    let history = unwrapped(states, fetch)?;
+    let own = fetch.cell(&history)?;
+    if !matches!(own.formula.operation, Operation::FamilyHistory(_)) {
+        return Ok(recipe(Operation::KnownKeys, [states]));
+    }
+    let header = input(&own.formula)?;
+    let all = CellNameKey::Project(ProjectName::Families);
+    let mut witnesses = BTreeSet::new();
+    for binding in names.bindings(&all)? {
+        crate::interrupt::charge(1)?;
+        let candidate = unwrapped(binding.cell, fetch)?;
+        let node = fetch.cell(&candidate)?;
+        let Operation::FamilyHistory(contract) = &node.formula.operation else { continue };
+        if input(&node.formula)? == header {
+            continue;
+        }
+        if contract.fields.iter().any(|field| {
+            !field.versions.is_empty() && field.target.is_some_and(|slot|
+                node.formula.inputs.get(slot) == Some(&CellInput::Cell(header)))
+        }) {
+            witnesses.insert(candidate);
+        }
+    }
+    let mut known = recipe(Operation::KnownKeys, std::iter::once(history).chain(witnesses));
+    known.inputs.push(CellInput::Name(all));
+    Ok(known)
+}
+
 /// Keep the receiver even if its provider has not executed. The ordinary
 /// substitution wave fills in the structural fields once the name resolves.
 pub(crate) fn current(receiver: CellId, fetch: &mut dyn ReadCells) -> Result<CellFormula> {
@@ -974,6 +1065,17 @@ pub(crate) fn domain(cell: CellId, fetch: &mut dyn ReadCells) -> Result<Option<D
     let node = fetch.cell(&cell)?;
     let formula = &node.formula;
     let domain = match formula.operation {
+        Operation::FamilyHistory(ref contract) => {
+            let mut d = Domain::from_family(input(formula)?, fetch)?;
+            d.install_contract(contract, &cells(formula), |formula| formula.id())?;
+            d.set_fields(cell, Kind::History)?;
+            d
+        }
+        Operation::ObjectType => {
+            let mut d = Domain::from_family(input(formula)?, fetch)?;
+            d.set_fields(cell, Kind::Known)?;
+            d
+        }
         Operation::History => Domain::from_history(cell, formula, fetch)?,
         Operation::HistoryBranch(label) => {
             let mut d = Domain::from_family(input(formula)?, fetch)?;
@@ -1006,6 +1108,7 @@ pub(crate) fn domain(cell: CellId, fetch: &mut dyn ReadCells) -> Result<Option<D
             let Some(mut d) = domain(input(formula)?, fetch)? else {
                 return Ok(None);
             };
+            d.own_history = d.contract.is_some().then_some(d.cell);
             d.set_fields(cell, Kind::Known)?;
             d
         }

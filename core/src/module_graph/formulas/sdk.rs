@@ -14,9 +14,19 @@ impl Graph {
             operation,
         } = syntax;
         let name = operation.name();
+        let family = matches!(operation, SdkOperator::Family { .. });
         match self.sdk_operation(&site, &scope, operation, name) {
             Err(error) if !error.invalidates_command() => {
-                self.constructor_error(&site, name, error.to_string())
+                self.constructor_error(&site, name, error.to_string())?;
+                if family {
+                    // A bad declaration still owns both addresses. Reads on
+                    // objects must report the original error, not a missing handle.
+                    self.values.insert(
+                        format!("{}:objects", site.reference),
+                        self.values[&site.reference].clone(),
+                    );
+                }
+                Ok(())
             }
             result => result,
         }
@@ -31,6 +41,10 @@ impl Graph {
     ) -> Result<()> {
         use SdkOperator::*;
         match operation {
+            Family {
+                options,
+                argument_count,
+            } => self.family(site, options, argument_count),
             HistoryFamily {
                 namespace,
                 object,

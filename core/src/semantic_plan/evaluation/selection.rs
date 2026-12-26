@@ -1071,9 +1071,33 @@ impl Evaluator {
         }
         let branches = Self::declared_branches(receiver, &mut fetch)?;
         if !access.qualified {
-            let fields = cell_operation::local_fields(receiver_formula, |id| {
+            let mut fields = cell_operation::local_fields(receiver_formula, |id| {
                 fetch.read(id).map(|(formula, _)| formula)
             })?;
+            // A direct link carries the nominal target, not a prepared
+            // descriptor. Follow the family publication for nested reads
+            // (buyer.version, buyer.latest.amount) without inserting any
+            // target history or object population into the source decoder.
+            if matches!(value.r#type, StaticType::Metric(_)) && fields.is_empty() {
+                use crate::storage::ProjectName;
+                for root in roots.as_deref().unwrap_or_default() {
+                    let Some(project) = (if let Some(family) = crate::history::key_family(root) {
+                        crate::history::family_label(&family)
+                            .map(|name| ProjectName::FamilyObjects(name.into()))
+                    } else {
+                        crate::history::family_label(root).map(|name| ProjectName::Family(name.into()))
+                    }) else { continue };
+                    let key = CellNameKey::Project(project);
+                    checked.insert(key.clone());
+                    for binding in name.bindings(&key)? {
+                        let (descriptor, _) = fetch.read(&binding.cell)?;
+                        let local = cell_operation::local_fields(descriptor, |id| {
+                            fetch.read(id).map(|(formula, _)| formula)
+                        })?;
+                        fields.extend(local.into_iter().filter(|field| !cells.contains(&field.cell)));
+                    }
+                }
+            }
             for cell_operation::LocalField { name, cell, .. } in fields
                 .into_iter()
                 .filter(|field| wanted.is_none_or(|wanted| field.name == wanted))

@@ -231,7 +231,8 @@ impl Evaluator {
         match &formula.operation {
             Defined | Witness => self.support(formula, &mut fetch),
             Image => self.image(formula, &mut fetch),
-            HistoryFamily(_) | HistoryBranch(_) | History | HistoryBatch | HistoryProjection(_)
+            Family { .. } | FamilyHistory(_) | ObjectType
+            | HistoryFamily(_) | HistoryBranch(_) | History | HistoryBatch | HistoryProjection(_)
             | Current | KnownKeys | KnownReference => self.history(formula, &mut fetch),
             PreparedProjection(path) => self.prepare_projection(formula, path, &mut fetch),
             PreparedFields(_) => self.prepared_fields(formula, &mut fetch),
