@@ -177,6 +177,74 @@ fn fixture(actors: Value, events: Value) -> Value {
 }
 
 #[test]
+fn family_latest_and_version_share_the_maximum_before_filtering_the_status() {
+    let source = r#"
+local n,db=tq.namespace("ledger"),tq.namespace("wh")
+tq.use(n)
+tq.set_default_namespace(n)
+local Actor=tq.family{name="ledger.Actor",key=tq.String,revision=tq.Integer,versions={-1,2,1,-2,0}}
+local H=Actor.states
+H:declare("deleted",tq.True,{when=H.version:eq(-1)})
+H:declare("title",tq.String,{when=H.version:gt(0)})
+H:declare("country",tq.String,{when=H.version:eq(2)})
+n.Actors=H
+local actors=H:materialized_as{database="fixture",table="ACTORS"}
+actors.id=H.key.id.key[1]
+actors.revision=H.revision
+actors.V=H.version
+actors.DELETED=H.deleted
+actors.TITLE=H.title
+actors.COUNTRY=H.country
+db.Actors=actors
+local Receipt=tq.family{name="ledger.Receipt",key=tq.Integer,revision=tq.Integer}
+local R=Receipt.states
+R:declare("who",Actor.objects|nil)
+n.Receipts=R
+local events=R:materialized_as{database="fixture",table="RECEIPTS"}
+events.id=R.key.id.key[1]
+events.revision=R.revision
+events.V=R.version
+events.WHO=R.who.id.key[1]
+db.Receipts=events
+n.Person=Actor.objects
+"#;
+    let query = sql(source, r#"
+local n=tq.namespace("ledger")
+local person=n.Person:with_namespace(n)
+local report=n.Person:with_namespace(tq.file_namespace("result"))
+report.who=person.id.key[1]
+report.status=person.version
+report.state=person.latest:with_namespace(n).revision
+report.country=person.latest:with_namespace(n).country
+return report
+"#);
+    let mut actors = Vec::new();
+    for (row, version, revision, country) in [
+        (Value::Null, 0, None, None),
+        (json!({"id":"42","revision":2,"V":2,"TITLE":"new","COUNTRY":"DE"}), 2, Some(2), Some("DE")),
+        (json!({"id":"42","revision":5,"V":1,"TITLE":"old format"}), 1, Some(5), None),
+        (json!({"id":"42","revision":6,"V":2,"TITLE":"new again","COUNTRY":"FR"}), 2, Some(6), Some("FR")),
+        (json!({"id":"42","revision":9,"V":-1,"DELETED":true}), -1, Some(9), None),
+        (json!({"id":"42","revision":7,"V":2,"TITLE":"late","COUNTRY":"ES"}), -1, Some(9), None),
+        (json!({"id":"42","revision":10,"V":-2}), -2, Some(10), None),
+    ] {
+        if !row.is_null() {
+            actors.push(row);
+        }
+        let tables = json!([
+            table("ACTORS", &[("id","string"),("revision","integer"),("V","integer"),
+                ("DELETED","boolean"),("TITLE","string"),("COUNTRY","string")], json!(actors)),
+            table("RECEIPTS", &[("id","integer"),("revision","integer"),("V","integer"),
+                ("WHO","string")], receipts())
+        ]);
+        run(&query, &tables, json!([
+            {"who":"42","status":version,"state":revision,"country":country},
+            {"who":"0042","status":0,"state":null,"country":null}
+        ]));
+    }
+}
+
+#[test]
 fn same_key_before_arrival_and_after_deletion_error_repair_and_late_delivery() {
     let typed = ID.replace("return out", "out.tag=who.id.type\nreturn out");
     let [refs, known, identity, waiting] = plans(MODEL, [REFS, KEYS, &typed, WAITING]);

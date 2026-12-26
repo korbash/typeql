@@ -78,6 +78,7 @@ impl Planner<'_> {
     /// The stored function already includes the guards on every later
     /// step. The intermediate fact may itself be absent, even when a
     /// recipe for the stored function can return a non-null constant.
+    /// choose_continuation excludes nullable cuts that can observe null.
     pub(super) fn apply_continuation(
         &mut self,
         path: super::recoveries::Continuation,
@@ -115,6 +116,10 @@ impl Planner<'_> {
         }
         match &value.value {
             Plan::Set { .. } => self.apply_on_set(function, &cell, rows),
+            Plan::Literal { .. } => {
+                let argument = self.cell(receiver, rows)?;
+                self.apply_on_fact(function, &argument, rows)
+            }
             Plan::Metric(_) => {
                 let reading = self.input_rows(*receiver, rows)?;
                 let fact = self.cell(receiver, reading)?;
@@ -125,7 +130,7 @@ impl Planner<'_> {
                 }
                 self.apply_on_fact(function, &fact, rows)
             }
-            _ => defect("application on a value that is neither a set nor a metric"),
+            _ => defect("application on a value that is neither a set, a metric nor a literal"),
         }
     }
 
@@ -143,7 +148,7 @@ impl Planner<'_> {
         let key = source.address();
         let current = self.rows(rows).clone();
         if let Some(Binding::Product { fact }) = current.binding(key) {
-            if source.nominal_domain().is_some() {
+            if source.nominal_domain().is_some() && !fact.always_null() {
                 return self.apply_on_fact(function, fact, rows);
             }
         }
@@ -328,6 +333,40 @@ impl Planner<'_> {
         fact: &Value,
         rows: RowsId,
     ) -> Result<Value> {
+        // The application expression carries the exact domain guard.
+        // Within it, evaluate the body on the null fact itself; a test
+        // of that argument need not be strict.
+        if fact.sql.nullable() {
+            let null = crate::semantic_plan::Type::builtin(
+                crate::semantic_plan::identity::BuiltinKind::Null,
+            );
+            if let StaticType::Metric(metric) = &self.fetch().cell(function)?.result.r#type {
+                if !metric.domain.disjoint(&null)? {
+                    let population = crate::semantic_plan::source::for_cell(function, self.fetch())?;
+                    let held = self.bind_fact(rows, population.address(), Value::null())?;
+                    let absent = self.cell(function, held)?;
+                    if fact.always_null() {
+                        return Ok(absent);
+                    }
+                    let present = if metric.domain.subtype(&null)? {
+                        Value::null()
+                    } else {
+                        self.apply_present(function, fact, rows)?
+                    };
+                    let missing = super::layout::missing(fact, false);
+                    let absent = super::guard::guarded(absent, &missing);
+                    let present = super::guard::guarded(present, &super::layout::missing(fact, true));
+                    return Ok(self.choice(vec![(missing, absent)], present));
+                }
+            }
+        }
+        self.apply_present(function, fact, rows)
+    }
+
+    fn apply_present(&mut self, function: &CellId, fact: &Value, rows: RowsId) -> Result<Value> {
+        if fact.always_null() {
+            return Ok(Value::null());
+        }
         let cell = self.fetch().cell(function)?;
         let Plan::Metric(plan) = &cell.result.value else {
             return defect("application of a non-metric");
@@ -466,8 +505,18 @@ impl Planner<'_> {
                 }
             }
         }
-        // Unit (a rolled cube role) is no fact of a declared base.
-        if fact.always_null() || fact.is_unit() {
+        // A rolled Unit is no fact of a declared base, but a check on
+        // Unit itself still has its ordinary Boolean result.
+        if fact.is_unit() {
+            if let StaticType::Metric(metric) = &cell.result.r#type {
+                let unit = crate::semantic_plan::Type::builtin(
+                    crate::semantic_plan::identity::BuiltinKind::Unit,
+                );
+                if !metric.domain.disjoint(&unit)? {
+                    let held = self.bind_fact(rows, population, Value::unit())?;
+                    return self.cell(function, held);
+                }
+            }
             return Ok(Value::null());
         }
         // A population without storage of its own (a value type, a union of

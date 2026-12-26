@@ -86,6 +86,136 @@ fn check_output(source: &str, joins: Option<usize>, expected: Value) {
 }
 
 #[test]
+fn a_published_check_observes_its_null_argument_and_retains_the_fact() {
+    let source = r#"
+local A=tq.Empty|nil
+local checks=A:with_namespace(tq.file_namespace("checks"))
+local missing=A:is()
+checks.missing=missing
+local report=tq.Unit:with_namespace(tq.file_namespace("answer"))
+report.direct=missing:at(nil)
+report.by_name=checks.missing:at(nil)
+report.observations=checks.missing:defined():count()
+report.negative=A:is_not():at(nil)
+report.empty=A:filter(A:is_not()):count()
+return report
+"#;
+    check_output(
+        source,
+        None,
+        json!([{"direct":true,"by_name":true,"observations":1,"negative":false,"empty":null}]),
+    );
+}
+
+#[test]
+fn dynamic_membership_uses_rows_even_when_their_only_key_is_null() {
+    let source = QUERY.replace("BOOK_DOMAIN", "n.Books").replace(
+        "return out",
+        r#"
+local A=tq.Empty|nil
+local p=A:is()
+local report=n.Line:with_namespace(tq.file_namespace("answer"))
+report.position=line.id.key[1]
+report.in_defined=line.number:is(p:defined())
+report.in_empty=line.number:is(A:filter(A:is_not()))
+report.applied=p:at(line.number)
+return report
+"#,
+    );
+    check_output(
+        &source,
+        None,
+        json!([
+            {"position":1,"in_defined":false,"in_empty":false,"applied":null},
+            {"position":2,"in_defined":false,"in_empty":false,"applied":null},
+            {"position":3,"in_defined":false,"in_empty":false,"applied":null},
+            {"position":4,"in_defined":false,"in_empty":false,"applied":null},
+            {"position":5,"in_defined":false,"in_empty":false,"applied":null},
+            {"position":6,"in_defined":true,"in_empty":false,"applied":true}
+        ]),
+    );
+}
+
+#[test]
+fn applying_checks_to_the_unit_literal_keeps_their_boolean_result() {
+    let source = r#"
+local report=tq.Unit:with_namespace(tq.file_namespace())
+report.missing=tq.Unit:is():at(tq.unit)
+report.present=tq.Unit:is_not():at(tq.unit)
+return report
+"#;
+    check_output(source, None, json!([{"missing":false, "present":true}]));
+}
+
+#[test]
+fn preimage_of_null_keeps_absent_references_missing_profiles_and_null_fields() {
+    let source = QUERY.replace("BOOK_DOMAIN", "n.Books").replace(
+        "return out",
+        r#"
+local selected=n.Line:filter(item.label:is())
+local report=selected:with_namespace(tq.file_namespace("missing"))
+report.position=line.id.key[1]
+report.has_key=line.number:is_not()
+report.has_profile=line.item:is_not()
+return report
+"#,
+    );
+    check_output(
+        &source,
+        None,
+        json!([
+            {"position":3,"has_key":true,"has_profile":true},
+            {"position":5,"has_key":true,"has_profile":false},
+            {"position":6,"has_key":false,"has_profile":false}
+        ]),
+    );
+}
+
+#[test]
+fn a_shadowing_arm_still_excludes_its_rows_when_it_misses_the_target() {
+    let source = QUERY.replace("BOOK_DOMAIN", "n.Books").replace(
+        "return out",
+        r#"
+local pos=line.id.key[1]
+local selected=n.Line:case{{item.label:eq("red"),"excluded"},
+                           {pos:gte(1),"included"},
+                           {pos:gte(5),"unreachable"},default="other"}
+local report=n.Line:filter(selected:is("included")):with_namespace(tq.file_namespace("selected"))
+report.position=pos
+return report
+"#,
+    );
+    // Missing titles give SQL NULL for the first condition, so fall through.
+    check_output(
+        &source,
+        None,
+        json!([{"position":3},{"position":4},{"position":5},{"position":6}]),
+    );
+}
+
+#[test]
+fn preimage_of_a_sum_is_evaluated_after_grouping_each_key_once() {
+    let source = QUERY.replace("BOOK_DOMAIN", "n.Books").replace(
+        "return out",
+        r#"
+local groups=line.number:image{"number"}
+groups.total=line.id.key[1]:sum{by=line.number}
+groups.observations=n.Line:count{by=line.number}
+local report=groups:filter(groups.total:is(3)):with_namespace(tq.file_namespace("totals"))
+report.number=groups.number
+report.observations=groups.observations
+return report
+"#,
+    );
+    // No single row contributes 3 to key 7. Both observations are required.
+    check_output(
+        &source,
+        None,
+        json!([{"number":7,"observations":2},{"number":8,"observations":1}]),
+    );
+}
+
+#[test]
 fn unrelated_union_filter_preserves_found_rows() {
     check(
         "n.Books",

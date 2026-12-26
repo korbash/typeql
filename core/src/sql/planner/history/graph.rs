@@ -26,7 +26,7 @@ pub(in crate::sql::planner) fn carries_key(
 }
 
 pub(in crate::sql::planner) fn derived(formula: &CellFormula) -> bool {
-    matches!(formula.operation, Operation::Current | Operation::History | Operation::KnownKeys)
+    matches!(formula.operation, Operation::Current | Operation::History | Operation::FamilyHistory(_) | Operation::KnownKeys)
 }
 
 /// Sets whose rows follow from their declaration once the address of a
@@ -89,8 +89,12 @@ pub(in crate::sql::planner) fn inputs(
         return Ok(Vec::new());
     };
     let cell = fetch.source_cell(&owner)?;
-    if matches!(cell.formula.operation, Operation::KnownKeys) && name == "latest" {
+    if matches!(cell.formula.operation, Operation::KnownKeys) && matches!(name.as_str(), "latest" | "version") {
         let input = crate::history::source_history(owner, fetch)?.ok_or("missing history")?;
+        if name == "version" {
+            let known = crate::history::domain(owner, fetch)?.ok_or("missing known keys")?;
+            return Ok(vec![known.fields["latest"], input.fields["version"]]);
+        }
         return Ok(vec![input.fields["key"], input.fields["revision"]]);
     }
     if let Some(current) = current(&cell.formula) {
@@ -100,7 +104,7 @@ pub(in crate::sql::planner) fn inputs(
             .into_iter()
             .collect());
     }
-    if matches!(cell.formula.operation, Operation::History) && name != "version" {
+    if matches!(cell.formula.operation, Operation::History | Operation::FamilyHistory(_)) && name != "version" {
         let role = if name == "key" { "id" } else { name };
         return Ok(variants(&cell.formula, fetch)?
             .into_iter()
@@ -152,6 +156,34 @@ pub(in crate::sql::planner) fn evidence(
     let own = crate::history::source_history(formula.id()?, fetch)?.ok_or("missing history")?;
     let root = crate::history::role(&own.family, "key");
     let mut inputs = BTreeMap::from([(own.cell, vec![own.fields["key"]])]);
+    // Family Known lists every witness history as a direct input. Read
+    // exactly those contracts from this snapshot, including references
+    // between different objects of the same family. Fields sharing a
+    // name across versions are a single guarded projection.
+    if own.contract.is_some() {
+        let header = fetch.source_cell(&own.cell)?.formula.inputs.first().cloned()
+            .ok_or("missing family header")?;
+        for input in &formula.inputs {
+            let CellInput::Cell(cell) = input else { continue };
+            crate::interrupt::planning_charge(1)?;
+            let history = fetch.source_cell(cell)?;
+            let Operation::FamilyHistory(contract) = &history.formula.operation else {
+                return Err("unexpected family evidence input".into());
+            };
+            let source = crate::history::domain(*cell, fetch)?.ok_or("missing witness history")?;
+            for field in &contract.fields {
+                if field.versions.is_empty()
+                    || !field.target.is_some_and(|slot| history.formula.inputs.get(slot) == Some(&header))
+                {
+                    continue;
+                }
+                let id = *source.fields.get(&field.name).ok_or("missing witness field")?;
+                let fields = inputs.entry(*cell).or_default();
+                if !fields.contains(&id) { fields.push(id); }
+            }
+        }
+        return Ok(Some(inputs));
+    }
     let mut visited = std::collections::BTreeSet::new();
     for (_, object) in store.saved_object_cells() {
         crate::interrupt::planning_charge(1)?;

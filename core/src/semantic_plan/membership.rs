@@ -230,6 +230,9 @@ pub(crate) fn build(check: &Check, raw: &Expr, populations: &[Population]) -> Re
                 .iter()
                 .find(|p| &p.target == target)
                 .ok_or("membership target has no logical population")?;
+            if !population.dynamic && *target == Type::builtin(super::identity::BuiltinKind::Null) {
+                return build(&Check::Null { negated: false }, raw, &[]);
+            }
             let meta = Metadata {
                 physical_type: crate::scalar::ScalarKind::logical(population.kind).ok(),
                 ..Default::default()
@@ -267,7 +270,7 @@ pub(crate) fn apply_many(
 ) -> Result<super::BinaryValue> {
     crate::metrics::require_scalar(value.shape, "is")?;
     let mut expressions = Vec::new();
-    // The result is a literal when every target decides the value's type.
+    // Keep the symbolic test even when the value type decides its truth.
     let mut decided = Some(false);
     for (target, population) in targets {
         let check = crate::membership::symbolic(
@@ -277,7 +280,11 @@ pub(crate) fn apply_many(
             population.as_ref().is_some_and(|p| p.dynamic),
         )?;
         decided = match (&check, decided) {
-            (crate::membership::Check::Constant(member), Some(any)) => Some(any || *member),
+            (Check::Constant(true), _) | (_, Some(true)) => Some(true),
+            (Check::Constant(false), any) => any,
+            (Check::Null { negated }, _) if value.value_type == *types.require("Null")? => {
+                Some(!negated)
+            }
             _ => None,
         };
         let populations = population.into_iter().collect::<Vec<_>>();

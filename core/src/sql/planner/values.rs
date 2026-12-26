@@ -403,11 +403,13 @@ impl Planner<'_> {
                 Ok(fact.as_fact(current.domain, Some(rows)))
             }
             Some(super::scope::Binding::Value { physical, group }) => {
+                let nullable = current.image_stage.is_some()
+                    && group.as_ref().is_some_and(|group| group.sql.nullable());
                 let sql = match physical {
                     // A composite value is laid out in columns; its logical
                     // column reads them back.
                     PhysicalType::Variant => current.logical("value"),
-                    physical => current.at("value", physical, false),
+                    physical => current.at("value", physical, nullable),
                 };
                 let fact = match group {
                     // The value keeps the shape of the key it was grouped by.

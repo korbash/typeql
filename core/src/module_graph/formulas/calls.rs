@@ -108,7 +108,7 @@ impl Graph {
         let mut inputs = vec![receiver];
         let mut values = Vec::new();
         for (index, argument) in arguments.iter().enumerate() {
-            if index == 0 && matches!(method, Method::Asof | Method::Inverse) {
+            if index == 0 && matches!(method, Method::At | Method::Asof | Method::Inverse) {
                 inputs.push(self.scalar_argument(argument)?);
                 values.push(Argument::Input(1));
             } else {

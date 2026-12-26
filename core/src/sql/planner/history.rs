@@ -66,7 +66,7 @@ impl Planner<'_> {
         }
         let family = crate::history::key_family(&root);
         let owner = family.as_ref().unwrap_or(&root);
-        let name = crate::storage::CellNameKey::object(owner.namespace.as_str(), &owner.name);
+        let name = crate::history::family_name(owner);
         let Some(owner) = self.store.cell_get_name(&name)? else {
             return Ok(None);
         };
@@ -145,7 +145,7 @@ impl Planner<'_> {
             return Ok(None);
         };
         let family = domain.family;
-        let name = crate::storage::CellNameKey::object(family.namespace.as_str(), &family.name);
+        let name = crate::history::family_name(&family);
         let Some(object) = self.store.cell_get_name(&name)? else {
             return Ok(None);
         };
@@ -398,8 +398,9 @@ impl Planner<'_> {
             ..
         } = current;
         let (last, group) = self.last_revisions(formula, input, key, revision)?;
-        let errors = crate::history::domain(input, self.fetch())?
-            .is_some_and(|history| history.branches.contains_key(&crate::history::ERROR));
+        let signed_version = crate::history::domain(input, self.fetch())?.is_some_and(|history| {
+            history.contract.is_some() || history.branches.contains_key(&crate::history::ERROR)
+        });
         let mut scopes = self.populations(&input)?;
         for scope in &mut scopes {
             let rows = self.before_window(scope.rows);
@@ -427,7 +428,7 @@ impl Planner<'_> {
                 .conditions
                 .push(Sql::found(&lookup, "__value_1", physical).is_null(true));
             let version = self.cell(&version, rows)?;
-            scope.conditions.push(if errors {
+            scope.conditions.push(if signed_version {
                 // Neither Deleted nor an error is a live last state.
                 Sql::binary(crate::formula::Operator::Greater, version.sql, Sql::int(0), true)
             } else {
@@ -524,6 +525,21 @@ impl Planner<'_> {
             {
                 let fact = self.fact_of(population, rows)?;
                 Ok(Some(Value::plain(fact.sql)))
+            }
+            "version" if matches!(self.fetch().source_cell(&owner)?.formula.operation, crate::storage::cell_operation::Operation::KnownKeys) => {
+                let known = crate::history::domain(owner, self.fetch())?.ok_or("missing known keys")?;
+                let Some(contract) = &known.contract else { return Ok(None) };
+                let history = crate::history::source_history(owner, self.fetch())?.ok_or("missing own history")?;
+                // Look up the state by its full key and maximum revision
+                // before observing its version. Only a genuinely absent
+                // state represents a waiting object.
+                let latest = self.cell(&known.fields["latest"], rows)?;
+                let version = self.apply_on_fact(&history.fields["version"], &latest, rows)?;
+                if !contract.allows_waiting() {
+                    return Ok(Some(version));
+                }
+                let waiting = super::layout::missing(&latest, false);
+                Ok(Some(self.choice(vec![(waiting, Value::plain(Sql::int(0)))], version)))
             }
             "version" => {
                 let cell = self.fetch().source_cell(&owner)?;
