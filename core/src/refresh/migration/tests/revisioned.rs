@@ -13,6 +13,8 @@ fn history() -> Definition {
         });
     }
     d.history = Some(HistoryContract {
+        family: false,
+        targets: Vec::new(),
         identity: "deal.id:Integer,revision:Integer".into(),
         key: vec!["id".into()],
         revision: "revision".into(),

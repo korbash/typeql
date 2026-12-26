@@ -50,6 +50,35 @@ fn every_protocol_column_is_exact_required_and_lossless() {
 }
 
 #[test]
+fn family_input_requires_a_document_and_ignores_loader_versions() {
+    let (plan, _) = history::history(0);
+    let mut d = plan.definition;
+    d.history.as_mut().unwrap().family = true;
+    for profile in [SchemaProfile::Sqlite, SchemaProfile::Snowflake] {
+        let mut columns = layout(profile);
+        columns.remove(VERSION_COLUMN);
+        assert!(d
+            .validate_input(&columns, profile)
+            .unwrap_err()
+            .contains("params"));
+        let document = d.input_document(profile).unwrap();
+        assert!(!document.nullable);
+        columns.insert(PARAMS_COLUMN.into(), document);
+        d.validate_input(&columns, profile).unwrap();
+        columns.insert(
+            VERSION_COLUMN.into(),
+            InputColumn {
+                ty: "TEXT".into(),
+                nullable: true,
+            },
+        );
+        d.validate_input(&columns, profile).unwrap();
+        columns.remove(REVISION_COLUMN);
+        assert!(d.validate_input(&columns, profile).is_err());
+    }
+}
+
+#[test]
 fn a_document_in_a_text_column_is_not_a_snowflake_input() {
     let (plan, _) = history::history(0);
     for ty in ["VARCHAR", "TEXT", "OBJECT"] {

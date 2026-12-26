@@ -92,13 +92,7 @@ pub(crate) fn input(d: &Definition) -> Result<Object> {
             },
         );
     }
-    columns.insert(
-        PARAMS_COLUMN.into(),
-        InputColumn {
-            ty: SchemaProfile::Snowflake.document_type().into(),
-            nullable: true,
-        },
-    );
+    columns.insert(PARAMS_COLUMN.into(), d.input_document(SchemaProfile::Snowflake)?);
     create("input_table", Some(&d.target), address, columns)
 }
 

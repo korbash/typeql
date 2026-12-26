@@ -20,6 +20,8 @@ fn jobs_with_key(packet: Batch, dialect: &str, key: &[Column]) -> Result<Vec<Job
         column("FEE", P::Decimal, true),
     ]);
     let layout = HistoryContract {
+        family: false,
+        targets: Vec::new(),
         identity: "family".into(),
         branch_formulas: BTreeMap::from([
             (DELETED, BTreeMap::new()),

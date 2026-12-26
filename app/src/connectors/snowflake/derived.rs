@@ -606,6 +606,8 @@ mod tests {
         pin.address.database = "raw".into();
         d.input = Some(pin.address.clone());
         d.history = Some(HistoryContract {
+            family: false,
+            targets: Vec::new(),
             identity: "item".into(),
             key: vec!["id".into()],
             revision: "revision".into(),
