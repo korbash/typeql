@@ -6,7 +6,9 @@ use std::collections::HashMap;
 
 fn depth(inputs: &[Option<Arc<Cell>>]) -> Result<u32> {
     match inputs.iter().flatten().map(|cell| cell.result.depth).max() {
-        Some(depth) => depth.checked_add(1).ok_or_else(|| storage_error("formula depth overflow")),
+        Some(depth) => depth
+            .checked_add(1)
+            .ok_or_else(|| storage_error("formula depth overflow")),
         None => Ok(0),
     }
 }
@@ -39,7 +41,12 @@ impl Store {
         let target = self.require_cell(&resolved)?;
         result.depth = target.result.depth;
         let reader = Cell::new(formula, result);
-        let _ = reader.type_hash.set(*target.type_hash.get().ok_or_else(|| missing_result(&resolved))?);
+        let _ = reader.type_hash.set(
+            *target
+                .type_hash
+                .get()
+                .ok_or_else(|| missing_result(&resolved))?,
+        );
         let _ = reader.resolved.set(resolved);
         self.save_expression(id, resolved, &reader.formula, &redirects)?;
         self.graph.borrow_mut().insert(id, reader);
@@ -49,7 +56,9 @@ impl Store {
     fn check_result(&self, id: CellId, previous: &Cell, result: &CellResult) -> Result<()> {
         let formula = &previous.formula;
         let inputs = self.input_cells(formula)?;
-        if codec::body(&previous.result, formula, &inputs)? != codec::body(result, formula, &inputs)? {
+        if codec::body(&previous.result, formula, &inputs)?
+            != codec::body(result, formula, &inputs)?
+        {
             return Err(crate::CoreError::Internal(format!(
                 "attempt to change immutable cell {id} ({:?})",
                 formula.operation
@@ -58,12 +67,20 @@ impl Store {
         Ok(())
     }
 
-    fn insert_definition(&self, id: CellId, formula: Formula, mut result: CellResult) -> Result<()> {
+    fn insert_definition(
+        &self,
+        id: CellId,
+        formula: Formula,
+        mut result: CellResult,
+    ) -> Result<()> {
         result.depth = depth(&self.input_cells(&formula)?)?;
         let cell = Cell::new(formula, result);
         let mut inputs = self.fetch();
         crate::semantic_plan::source::cell_source(&cell, &mut inputs)?;
-        if matches!(cell.result.value, crate::semantic_plan::values::Value::Metric(_)) {
+        if matches!(
+            cell.result.value,
+            crate::semantic_plan::values::Value::Metric(_)
+        ) {
             crate::invertibility::prepare(&id, &cell, &mut inputs)?;
             crate::semantic_plan::subject::prepare(&id, &cell, &mut inputs)?;
         }
@@ -82,19 +99,34 @@ impl Store {
             use crate::interrupt::{count_work, WorkKind};
             let results = tx.open_table(RESULTS).map_err(storage_error)?;
             let mut formulas = HashMap::new();
-            for entry in tx.open_table(CELLS).map_err(storage_error)?.iter().map_err(storage_error)? {
+            for entry in tx
+                .open_table(CELLS)
+                .map_err(storage_error)?
+                .iter()
+                .map_err(storage_error)?
+            {
                 let (id, formula) = entry.map_err(storage_error)?;
                 count_work(WorkKind::FormulaReads);
-                formulas.insert(CellId(*id.value()), (codec::read_formula(formula.value())?, ()));
+                formulas.insert(
+                    CellId(*id.value()),
+                    (codec::read_formula(formula.value())?, ()),
+                );
             }
             let mut graph = CellGraph::new();
             restore(&mut graph, formulas, |graph, id, formula, ()| {
-                let row = results.get(&id.0).map_err(storage_error)?.ok_or_else(|| missing_result(&id))?;
+                let row = results
+                    .get(&id.0)
+                    .map_err(storage_error)?
+                    .ok_or_else(|| missing_result(&id))?;
                 count_work(WorkKind::ResultReads);
-                let inputs = formula.inputs.iter().map(|input| match input {
-                    Input::Cell(id) => graph.get(id).cloned(),
-                    Input::Name(_) => None,
-                }).collect::<Vec<_>>();
+                let inputs = formula
+                    .inputs
+                    .iter()
+                    .map(|input| match input {
+                        Input::Cell(id) => graph.get(id).cloned(),
+                        Input::Name(_) => None,
+                    })
+                    .collect::<Vec<_>>();
                 let (hash, result) = codec::read_result(row.value(), &formula, &inputs)?;
                 if result.depth != depth(&inputs)? {
                     return Err(storage_error(format!("invalid depth of cell {id}")));
@@ -106,34 +138,50 @@ impl Store {
             })?;
 
             let mut readers = HashMap::new();
-            for entry in tx.open_table(EXPRESSIONS).map_err(storage_error)?.iter().map_err(storage_error)? {
+            for entry in tx
+                .open_table(EXPRESSIONS)
+                .map_err(storage_error)?
+                .iter()
+                .map_err(storage_error)?
+            {
                 let (id, bytes) = entry.map_err(storage_error)?;
                 let (target, formula, redirects) =
                     read_expression(bytes.value(), |id| graph.get(id).map(|cell| &cell.formula))?;
                 readers.insert(CellId(*id.value()), (formula, (target, redirects)));
             }
-            restore(&mut graph, readers, |graph, id, formula, (target, redirects)| {
-                let (resolved, definition, slots) = formula.resolved(graph)?;
-                if resolved != target {
-                    return Err(storage_error(format!("invalid selected address for reader {id}")));
-                }
-                let (hash, result) = if let Some(definition) = definition {
-                    let owner = graph.get(&target).ok_or_else(|| missing_result(&target))?;
-                    let hash = owner.type_hash.get().copied().ok_or_else(|| missing_result(&target))?;
-                    let (result, _) = codec::project(&owner.result, &definition, &slots, Some(&redirects))?;
-                    (hash, result)
-                } else {
-                    if !redirects.is_empty() {
-                        return Err(storage_error("unexpected alias slot mapping"));
+            restore(
+                &mut graph,
+                readers,
+                |graph, id, formula, (target, redirects)| {
+                    let (resolved, definition, slots) = formula.resolved(graph)?;
+                    if resolved != target {
+                        return Err(storage_error(format!(
+                            "invalid selected address for reader {id}"
+                        )));
                     }
-                    alias_result(&slots, graph)?
-                };
-                result.validate_inputs(&formula)?;
-                let cell = Cell::new(formula, result);
-                let _ = cell.resolved.set(target);
-                let _ = cell.type_hash.set(hash);
-                Ok(cell)
-            })?;
+                    let (hash, result) = if let Some(definition) = definition {
+                        let owner = graph.get(&target).ok_or_else(|| missing_result(&target))?;
+                        let hash = owner
+                            .type_hash
+                            .get()
+                            .copied()
+                            .ok_or_else(|| missing_result(&target))?;
+                        let (result, _) =
+                            codec::project(&owner.result, &definition, &slots, Some(&redirects))?;
+                        (hash, result)
+                    } else {
+                        if !redirects.is_empty() {
+                            return Err(storage_error("unexpected alias slot mapping"));
+                        }
+                        alias_result(&slots, graph)?
+                    };
+                    result.validate_inputs(&formula)?;
+                    let cell = Cell::new(formula, result);
+                    let _ = cell.resolved.set(target);
+                    let _ = cell.type_hash.set(hash);
+                    Ok(cell)
+                },
+            )?;
             Ok(graph)
         })
     }
@@ -149,7 +197,9 @@ fn restore<T>(
     let ids = pending.keys().copied().collect::<Vec<_>>();
     let mut open = Vec::new();
     for id in ids {
-        let Some((formula, extra)) = pending.remove(&id) else { continue };
+        let Some((formula, extra)) = pending.remove(&id) else {
+            continue;
+        };
         open.push((id, formula, extra, 0));
         while let Some((id, formula, _, next)) = open.last_mut() {
             if let Some(input) = formula.inputs.get(*next) {
@@ -167,7 +217,9 @@ fn restore<T>(
             }
             let (id, formula, extra, _) = open.pop().expect("open cell");
             if graph.contains_key(&id) || formula.id()? != id {
-                return Err(storage_error(format!("invalid or duplicate formula address {id}")));
+                return Err(storage_error(format!(
+                    "invalid or duplicate formula address {id}"
+                )));
             }
             let cell = decode(graph, id, formula, extra)?;
             graph.insert(id, cell);
@@ -196,7 +248,9 @@ mod tests {
             CellResult::new(
                 Value::Set {
                     plan: SetPlan::Static(dtype.clone()),
-                    source: Some(Source::Nominal { domain: dtype.clone() }),
+                    source: Some(Source::Nominal {
+                        domain: dtype.clone(),
+                    }),
                 },
                 StaticType::Set(dtype),
             )?,
@@ -207,7 +261,10 @@ mod tests {
         let key = NameKey::object("ns", name);
         store.save_cell(
             Formula {
-                operation: Operation::NamedValue { key: key.clone(), condition: None },
+                operation: Operation::NamedValue {
+                    key: key.clone(),
+                    condition: None,
+                },
                 inputs: vec![Input::Cell(target), Input::Name(key)],
             },
             CellResult::named_reference(target, &store.require_result(&target)?)?,
@@ -221,7 +278,10 @@ mod tests {
                 inputs: vec![Input::Cell(first), Input::Cell(second)],
             },
             CellResult::new(
-                Value::Composition { members: vec![], constraints: vec![first, second] },
+                Value::Composition {
+                    members: vec![],
+                    constraints: vec![first, second],
+                },
                 StaticType::Composition(vec![]),
             )?,
         )
@@ -253,17 +313,36 @@ mod tests {
             assert_eq!(constraints, [a, b]);
             read!(store, tx, {
                 for id in [reader, first, second] {
-                    assert!(tx.open_table(CELLS).map_err(storage_error)?.get(&id.0).map_err(storage_error)?.is_none());
-                    assert!(tx.open_table(RESULTS).map_err(storage_error)?.get(&id.0).map_err(storage_error)?.is_none());
+                    assert!(tx
+                        .open_table(CELLS)
+                        .map_err(storage_error)?
+                        .get(&id.0)
+                        .map_err(storage_error)?
+                        .is_none());
+                    assert!(tx
+                        .open_table(RESULTS)
+                        .map_err(storage_error)?
+                        .get(&id.0)
+                        .map_err(storage_error)?
+                        .is_none());
                 }
                 Ok(())
             })?;
         }
         let target = store.require_cell(&canonical)?;
-        assert_eq!(target.formula.inputs, [Input::Cell(root), Input::Cell(root)]);
+        assert_eq!(
+            target.formula.inputs,
+            [Input::Cell(root), Input::Cell(root)]
+        );
         let slots = store.require_cell(&ids[0].0)?;
         for invalid in [&[][..], &[0, 2], &[0, 1, 1]] {
-            assert!(codec::project(&target.result, &target.formula, &slots.formula, Some(invalid)).is_err());
+            assert!(codec::project(
+                &target.result,
+                &target.formula,
+                &slots.formula,
+                Some(invalid)
+            )
+            .is_err());
         }
         Ok(())
     }
@@ -271,7 +350,11 @@ mod tests {
     #[test]
     fn filter_domain_matches_the_definition_after_its_lexical_inputs_reopen() -> Result<()> {
         use crate::formula::{Expression, ExpressionKind, Metadata};
-        use crate::semantic_plan::{domains::Domain, values::{MetricPlan, MetricType}, Expr};
+        use crate::semantic_plan::{
+            domains::Domain,
+            values::{MetricPlan, MetricType},
+            Expr,
+        };
         let store = Store::memory()?;
         let root = definition(&store)?;
         let dtype = Type::builtin(BuiltinKind::Number);
@@ -287,7 +370,10 @@ mod tests {
                     source: source.clone(),
                     expression: Expr::Node(Box::new(Expression {
                         meta: Metadata::default(),
-                        kind: ExpressionKind::Field { plan: source, name: "eligible".into() },
+                        kind: ExpressionKind::Field {
+                            plan: source,
+                            name: "eligible".into(),
+                        },
                     })),
                     properties: crate::metric_properties::Properties { nullable: false },
                     unique: false,
@@ -322,7 +408,11 @@ mod tests {
         )?;
         let resolved = store.resolved_id(&reader)?;
         assert_ne!(reader, resolved);
-        let key = |id| Domain::dimension_cell(&id, &mut store.fetch())?.unwrap().key();
+        let key = |id| {
+            Domain::dimension_cell(&id, &mut store.fetch())?
+                .unwrap()
+                .key()
+        };
         let before = key(reader)?;
         assert_eq!(before, key(resolved)?);
         store.commit()?;
@@ -341,11 +431,17 @@ mod tests {
         let mut bytes = store.result_row(&root)?;
         bytes[0] = 4;
         store.write(|tx| {
-            tx.open_table(RESULTS).map_err(storage_error)?
-                .insert(&root.0, bytes.as_slice()).map_err(storage_error)?;
+            tx.open_table(RESULTS)
+                .map_err(storage_error)?
+                .insert(&root.0, bytes.as_slice())
+                .map_err(storage_error)?;
             Ok(())
         })?;
-        assert!(store.load_cells().unwrap_err().to_string().contains("depth"));
+        assert!(store
+            .load_cells()
+            .unwrap_err()
+            .to_string()
+            .contains("depth"));
         assert_eq!(store.require_result(&root)?.depth, 0);
         Ok(())
     }

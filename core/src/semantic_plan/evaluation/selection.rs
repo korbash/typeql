@@ -481,7 +481,7 @@ impl Evaluator {
                 break;
             };
             let (body, _) = fetch.read(body)?;
-            if !matches!(body.operation, Operation::Member(ref member) if member.path.as_ref().is_some_and(Vec::is_empty))
+            if !matches!(body.operation, Operation::Member(ref member) if member.direct_application())
                 || body.inputs.first() != Some(&CellInput::Cell((*domain).clone()))
             {
                 break;
@@ -507,6 +507,7 @@ impl Evaluator {
     /// union or a history checks the destination of its fields, and the
     /// published field is declared on that check: still the same function.
     fn unpublished(cell: CellId, fetch: &mut dyn crate::storage::ReadCells) -> Result<CellId> {
+        let cell = fetch.cell(&cell)?.resolved.get().copied().unwrap_or(cell);
         let mut formula = fetch.read(&cell)?.0;
         if !matches!(formula.operation, Operation::Formula { .. }) {
             return Ok(cell);

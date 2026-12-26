@@ -249,7 +249,7 @@ pub(crate) struct PublishedRevision {
 
 impl PublishedRevision {
     pub(crate) fn live_cell_count(&self) -> usize {
-        self.roots.cells.len()
+        self.roots.cells.values().filter(|cell| cell.resolved.get().is_none()).count()
     }
 
     #[cfg(test)]

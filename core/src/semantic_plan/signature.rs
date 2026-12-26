@@ -32,9 +32,8 @@ impl Part {
     /// The static bound of this part. An absent part is a broken reference.
     pub(crate) fn of(self, dtype: &StaticType) -> Option<&Type> {
         match (self, dtype) {
-            (Self::Elements, StaticType::Set(dtype)) | (Self::Literal, StaticType::Literal(dtype)) => {
-                Some(dtype)
-            }
+            (Self::Elements, StaticType::Set(dtype))
+            | (Self::Literal, StaticType::Literal(dtype)) => Some(dtype),
             (Self::Domain, StaticType::Metric(metric)) => Some(&metric.domain),
             (Self::Result, StaticType::Metric(metric)) => Some(&metric.result),
             _ => None,
@@ -220,7 +219,11 @@ impl Signature {
             };
             shape = Shape::Set(writer.refine(base, Condition::IsTrue(filter.predicate))?);
         }
-        Ok(Self { shape, types: writer.types, conditions: writer.conditions })
+        Ok(Self {
+            shape,
+            types: writer.types,
+            conditions: writer.conditions,
+        })
     }
 
     /// The result is a static bound and, for a direct filter, the slot of
@@ -244,8 +247,9 @@ impl Signature {
                     .cloned()
                     .ok_or_else(|| broken(format_args!("input {slot} has no {part:?}"))),
                 Ref::Local(index) => {
-                    let dtype = types.get(index as usize)
-                        .ok_or_else(|| broken(format_args!("missing or forward reference {index}")))?;
+                    let dtype = types.get(index as usize).ok_or_else(|| {
+                        broken(format_args!("missing or forward reference {index}"))
+                    })?;
                     used[index as usize] = true;
                     Ok(dtype.clone())
                 }
@@ -256,7 +260,11 @@ impl Signature {
             let dtype = match node {
                 TypeNode::Absent => Type::Absent,
                 TypeNode::Base(base) => Type::Base(base),
-                TypeNode::Subset { declaration, parent, family } => {
+                TypeNode::Subset {
+                    declaration,
+                    parent,
+                    family,
+                } => {
                     let parent = child(parent)?;
                     match family {
                         Some(family) => Type::family_member(family, declaration, parent),
@@ -269,7 +277,9 @@ impl Signature {
                 TypeNode::Set(node) => node.try_map_refs(child)?.into(),
                 TypeNode::Refine { base, test } => {
                     let base = child(base)?;
-                    let condition = self.conditions.get(test as usize)
+                    let condition = self
+                        .conditions
+                        .get(test as usize)
                         .ok_or_else(|| broken("missing local condition"))?;
                     tested[test as usize] = true;
                     match condition {
@@ -291,7 +301,9 @@ impl Signature {
             }
             types.push(dtype);
         }
-        let dtype = Self::shape(self.shape, &mut |reference| resolve(reference, &types, &mut used))?;
+        let dtype = Self::shape(self.shape, &mut |reference| {
+            resolve(reference, &types, &mut used)
+        })?;
         if used.iter().chain(&tested).any(|used| !used) {
             return Err(broken("unreachable type or condition"));
         }
@@ -313,7 +325,8 @@ impl Signature {
             Shape::Callable => StaticType::Callable,
             Shape::Scope => StaticType::Scope,
             Shape::Composition(members) => StaticType::Composition(
-                members.into_iter()
+                members
+                    .into_iter()
                     .map(|(name, member)| Ok((name, Self::shape(member, root)?)))
                     .collect::<Result<_>>()?,
             ),
@@ -337,7 +350,9 @@ mod tests {
         Signature::write(dtype, inputs.iter().map(Option::as_ref), None).unwrap()
     }
     fn read(signature: Signature, inputs: &[Option<StaticType>]) -> Result<StaticType> {
-        signature.read(|slot| inputs.get(slot as usize)?.as_ref()).map(|r| r.0)
+        signature
+            .read(|slot| inputs.get(slot as usize)?.as_ref())
+            .map(|r| r.0)
     }
 
     #[test]
@@ -354,7 +369,13 @@ mod tests {
         let inputs = [None, Some(set.clone())];
         let imported = write(&set, &inputs);
         assert!(imported.types.is_empty());
-        assert_eq!(imported.shape, Shape::Set(Ref::PartOf { slot: 1, part: Part::Elements }));
+        assert_eq!(
+            imported.shape,
+            Shape::Set(Ref::PartOf {
+                slot: 1,
+                part: Part::Elements
+            })
+        );
         assert_eq!(read(imported, &inputs)?.identity(), set.identity());
         Ok(())
     }
@@ -372,8 +393,14 @@ mod tests {
         assert_eq!(
             published.shape,
             Shape::Metric(
-                Ref::PartOf { slot: 0, part: Part::Elements },
-                Ref::PartOf { slot: 1, part: Part::Result },
+                Ref::PartOf {
+                    slot: 0,
+                    part: Part::Elements
+                },
+                Ref::PartOf {
+                    slot: 1,
+                    part: Part::Result
+                },
             )
         );
         // The second publication has its inputs in another order.
@@ -397,25 +424,43 @@ mod tests {
             domain: named("User"),
             result: Type::builtin(BuiltinKind::Bool),
         });
-        let inputs = [Some(set.clone()), Some(predicate.clone()), Some(set.clone())];
+        let inputs = [
+            Some(set.clone()),
+            Some(predicate.clone()),
+            Some(set.clone()),
+        ];
         let row = Signature::write(
             &set,
             inputs.iter().map(Option::as_ref),
-            Some(Filter { input: 2, predicate: 1 }),
+            Some(Filter {
+                input: 2,
+                predicate: 1,
+            }),
         )?;
         assert_eq!(row.conditions, [Condition::IsTrue(1)]);
-        assert_eq!(row.types, [TypeNode::Refine {
-            base: Ref::PartOf { slot: 2, part: Part::Elements },
-            test: 0,
-        }]);
-        let (bound, condition) = row.clone().read(|slot| inputs.get(slot as usize)?.as_ref())?;
+        assert_eq!(
+            row.types,
+            [TypeNode::Refine {
+                base: Ref::PartOf {
+                    slot: 2,
+                    part: Part::Elements
+                },
+                test: 0,
+            }]
+        );
+        let (bound, condition) = row
+            .clone()
+            .read(|slot| inputs.get(slot as usize)?.as_ref())?;
         assert_eq!(condition, Some(1));
         assert_eq!(bound.identity(), set.identity());
         // A consumer has no slot 1. Its import never evaluates the
         // predicate in the consumer's frame.
         let consumer = write(&set, &[Some(bound)]);
         assert!(consumer.conditions.is_empty());
-        assert_eq!(read(consumer, &[Some(set.clone())])?.identity(), set.identity());
+        assert_eq!(
+            read(consumer, &[Some(set.clone())])?.identity(),
+            set.identity()
+        );
         assert!(read(row.clone(), &[None, Some(set.clone()), Some(set)]).is_err());
         let mut bad = row.clone();
         bad.conditions.clear();
@@ -431,10 +476,16 @@ mod tests {
 
     #[test]
     fn builtin_refinements_are_local_and_topological() -> Result<()> {
-        let integer = Type::refined(Type::builtin(BuiltinKind::Number), crate::sets::Predicate::Integer);
+        let integer = Type::refined(
+            Type::builtin(BuiltinKind::Number),
+            crate::sets::Predicate::Integer,
+        );
         let set = StaticType::Set(integer);
         let row = write(&set, &[]);
-        assert_eq!(row.conditions, [Condition::Builtin(crate::sets::Predicate::Integer)]);
+        assert_eq!(
+            row.conditions,
+            [Condition::Builtin(crate::sets::Predicate::Integer)]
+        );
         assert_eq!(read(row, &[])?.identity(), set.identity());
         Ok(())
     }
@@ -442,7 +493,11 @@ mod tests {
     #[test]
     fn broken_rows_are_rejected() {
         let set = Some(StaticType::Set(named("Item")));
-        let row = |types: Vec<TypeNode>, root| Signature { shape: Shape::Set(Ref::Local(root)), types, conditions: vec![] };
+        let row = |types: Vec<TypeNode>, root| Signature {
+            shape: Shape::Set(Ref::Local(root)),
+            types,
+            conditions: vec![],
+        };
         let imported = |slot, part| Signature {
             shape: Shape::Set(Ref::PartOf { slot, part }),
             types: vec![],
@@ -455,16 +510,30 @@ mod tests {
             ("another part", imported(0, Part::Result)),
             ("no root", row(vec![TypeNode::Absent], 1)),
             ("a self reference", row(vec![union(vec![Ref::Local(0)])], 0)),
-            ("a cycle", row(vec![union(vec![Ref::Local(1)]), union(vec![Ref::Local(0)])], 1)),
-            ("an unreachable node", row(vec![TypeNode::Absent, TypeNode::Absent], 1)),
+            (
+                "a cycle",
+                row(
+                    vec![union(vec![Ref::Local(1)]), union(vec![Ref::Local(0)])],
+                    1,
+                ),
+            ),
+            (
+                "an unreachable node",
+                row(vec![TypeNode::Absent, TypeNode::Absent], 1),
+            ),
         ] {
             assert!(read(signature, &[set.clone(), None]).is_err(), "{case}");
         }
         // 2^17 leaves in 18 nodes: the size is checked before use.
         let mut types = vec![TypeNode::Absent];
         for index in 0..17 {
-            let field = |name: &str| crate::sets::Component { name: name.into(), dtype: Ref::Local(index) };
-            types.push(TypeNode::Set(SetNode::Product { fields: vec![field("1"), field("2")] }));
+            let field = |name: &str| crate::sets::Component {
+                name: name.into(),
+                dtype: Ref::Local(index),
+            };
+            types.push(TypeNode::Set(SetNode::Product {
+                fields: vec![field("1"), field("2")],
+            }));
         }
         assert!(read(row(types, 17), &[]).is_err());
     }

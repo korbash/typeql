@@ -36,39 +36,30 @@ impl Id {
     }
 }
 #[derive(Serialize, Deserialize)]
-enum StoredInput {
-    Cell(Id),
-    Name(NameKey),
-}
-#[derive(Serialize, Deserialize)]
 enum StoredUser {
     Module(String),
     Cell(Id),
     Name(NameKey, String),
+    Resolution(Id),
 }
 pub(super) fn formula(value: &Formula) -> Result<Vec<u8>> {
     let inputs = value
         .inputs
         .iter()
-        .map(|input| {
-            Ok(match input {
-                Input::Cell(cell) => StoredInput::Cell(Id(cell.0)),
-                Input::Name(value) => StoredInput::Name(value.clone()),
-            })
+        .map(|input| match input {
+            Input::Cell(cell) => Ok(Id(cell.0)),
+            Input::Name(_) => Err(storage_error("lookup key in a selected formula")),
         })
         .collect::<Result<Vec<_>>>()?;
     encode(&(&value.operation, inputs))
 }
 pub(super) fn read_formula(bytes: &[u8]) -> Result<Formula> {
-    let (operation, inputs): (operation::Operation, Vec<StoredInput>) = decode(bytes)?;
+    let (operation, inputs): (operation::Operation, Vec<Id>) = decode(bytes)?;
     Ok(Formula {
         operation,
         inputs: inputs
             .into_iter()
-            .map(|input| match input {
-                StoredInput::Cell(id) => Input::Cell(id.cell()),
-                StoredInput::Name(key) => Input::Name(key),
-            })
+            .map(|id| Input::Cell(id.cell()))
             .collect(),
     })
 }
@@ -142,7 +133,7 @@ impl From<Provenance<NameProvenance>> for NameProvenance {
     }
 }
 
-pub(super) fn candidate(value: &Name) -> Result<Vec<u8>> {
+pub(super) fn candidate(value: &Name, resolved: CellId) -> Result<Vec<u8>> {
     let NameMetadata {
         origin,
         provenance,
@@ -150,30 +141,33 @@ pub(super) fn candidate(value: &Name) -> Result<Vec<u8>> {
         blocked_metric_key,
     } = &value.metadata;
     encode(&(
-        Id(value.cell.0),
+        Id(resolved.0),
         &value.source,
         (
             origin,
             Provenance::from(provenance),
             construction,
             blocked_metric_key,
+            (value.cell != resolved).then_some(Id(value.cell.0)),
         ),
     ))
 }
-pub(super) fn read_candidate(bytes: &[u8]) -> Result<Name> {
+pub(super) fn read_candidate(bytes: &[u8]) -> Result<(Name, CellId)> {
     type Metadata = (
         NameOwner,
         Provenance<NameProvenance>,
         Option<DeclarationLocation>,
         Option<NameKey>,
+        Option<Id>,
     );
-    let (cell, source, (origin, provenance, construction, blocked_metric_key)): (
+    let (cell, source, (origin, provenance, construction, blocked_metric_key, reader)): (
         Id,
         Option<NameKey>,
         Metadata,
     ) = decode(bytes)?;
-    Ok(Name {
-        cell: cell.cell(),
+    let resolved = cell.cell();
+    let name = Name {
+        cell: reader.map_or(resolved, Id::cell),
         source,
         metadata: NameMetadata {
             origin,
@@ -181,12 +175,14 @@ pub(super) fn read_candidate(bytes: &[u8]) -> Result<Name> {
             construction,
             blocked_metric_key,
         },
-    })
+    };
+    Ok((name, resolved))
 }
 pub(super) fn user(value: &User) -> Result<Vec<u8>> {
     encode(&match value {
         User::Module(module) => StoredUser::Module(module.clone()),
         User::Cell(cell) => StoredUser::Cell(Id(cell.0)),
+        User::Resolution(reader) => StoredUser::Resolution(Id(reader.0)),
         User::Name {
             key: value,
             declared_by,
@@ -197,6 +193,7 @@ pub(super) fn read_user(bytes: &[u8]) -> Result<User> {
     Ok(match decode::<StoredUser>(bytes)? {
         StoredUser::Module(module) => User::Module(module),
         StoredUser::Cell(cell) => User::Cell(cell.cell()),
+        StoredUser::Resolution(reader) => User::Resolution(reader.cell()),
         StoredUser::Name(key, declared_by) => User::Name { key, declared_by },
     })
 }
@@ -231,15 +228,24 @@ enum StoredValue<S, V> {
 use crate::semantic_plan::{
     signature::{Filter, Signature},
     values::{SetPlan, Source, StaticType, Value},
-    Expr, Type, TypeId,
+    Expr, TypeId,
 };
 
 fn filter_slots(formula: &Formula) -> Option<Filter> {
-    let operation::Operation::Call { method: operation::Method::Filter, arguments } = &formula.operation else {
+    let operation::Operation::Call {
+        method: operation::Method::Filter,
+        arguments,
+    } = &formula.operation
+    else {
         return None;
     };
-    let [argument] = arguments.as_slice() else { return None };
-    Some(Filter { input: 0, predicate: u32::try_from(argument.input()?).ok()? })
+    let [argument] = arguments.as_slice() else {
+        return None;
+    };
+    Some(Filter {
+        input: 0,
+        predicate: u32::try_from(argument.input()?).ok()?,
+    })
 }
 
 fn filter_inputs(
@@ -271,18 +277,26 @@ pub(super) fn body(
     with_slots(formula, || {
         let mut filter = None;
         let stored = match (&value.value, &value.r#type) {
-            (Value::Set { plan: SetPlan::Static(plan), source }, StaticType::Set(dtype))
-                if plan == dtype =>
-            {
+            (
+                Value::Set {
+                    plan: SetPlan::Static(plan),
+                    source,
+                },
+                StaticType::Set(dtype),
+            ) if plan == dtype => {
                 let set = match source {
                     Some(Source::Nominal { domain }) if domain == dtype => StoredSet::Typed,
                     Some(Source::Input(id)) => StoredSet::Input(*id),
-                    Some(Source::Filter { input, predicate: Expr::Input(predicate), .. })
-                        if filter_slots(formula).is_some() =>
-                    {
+                    Some(Source::Filter {
+                        input,
+                        predicate: Expr::Input(predicate),
+                        ..
+                    }) if filter_slots(formula).is_some() => {
                         let slots = filter_slots(formula).expect("matched filter");
                         let (receiver, test) = filter_inputs(formula, inputs, slots)?;
-                        if !matches!(&**input, Source::Input(id) if *id == receiver) || *predicate != test {
+                        if !matches!(&**input, Source::Input(id) if *id == receiver)
+                            || *predicate != test
+                        {
                             return Err(storage_error("filter disagrees with its formula inputs"));
                         }
                         filter = Some(slots);
@@ -296,7 +310,9 @@ pub(super) fn body(
         };
         let signature = Signature::write(
             &value.r#type,
-            inputs.iter().map(|cell| cell.as_ref().map(|cell| &cell.result.r#type)),
+            inputs
+                .iter()
+                .map(|cell| cell.as_ref().map(|cell| &cell.result.r#type)),
             filter,
         )?;
         encode(&(signature, stored))
@@ -304,9 +320,10 @@ pub(super) fn body(
 }
 
 pub(super) fn result(cell: &Cell, inputs: &[Option<Arc<Cell>>]) -> Result<Vec<u8>> {
-    let hash = cell.type_hash.get().ok_or_else(|| {
-        crate::CoreError::Internal("a saved result has no type hash".into())
-    })?;
+    let hash = cell
+        .type_hash
+        .get()
+        .ok_or_else(|| crate::CoreError::Internal("a saved result has no type hash".into()))?;
     let body = body(&cell.result, &cell.formula, inputs)?;
     let mut row = Vec::with_capacity(RESULT_HEADER + body.len());
     row.extend_from_slice(&cell.result.depth.to_le_bytes());
@@ -320,15 +337,20 @@ pub(super) fn read_result(
     formula: &Formula,
     inputs: &[Option<Arc<Cell>>],
 ) -> Result<(TypeId, CellResult)> {
-    let (Some(depth), Some(hash), Some(body)) =
-        (bytes.first_chunk::<4>(), bytes.get(4..RESULT_HEADER), bytes.get(RESULT_HEADER..))
-    else {
+    let (Some(depth), Some(hash), Some(body)) = (
+        bytes.first_chunk::<4>(),
+        bytes.get(4..RESULT_HEADER),
+        bytes.get(RESULT_HEADER..),
+    ) else {
         return Err(crate::CoreError::Storage("truncated result row".into()));
     };
     let (signature, stored): (Signature, StoredValue<Source, Value>) =
         with_slots(formula, || decode(body))?;
     let (r#type, predicate) = signature.read(|slot| {
-        inputs.get(slot as usize)?.as_ref().map(|cell| &cell.result.r#type)
+        inputs
+            .get(slot as usize)?
+            .as_ref()
+            .map(|cell| &cell.result.r#type)
     })?;
     if matches!(stored, StoredValue::Set(StoredSet::Refine)) != predicate.is_some()
         || (matches!(r#type, StaticType::Set(_))
@@ -340,13 +362,18 @@ pub(super) fn read_result(
         StoredValue::Value(value) => value,
         StoredValue::Set(set) => {
             let StaticType::Set(dtype) = &r#type else {
-                return Err(crate::CoreError::Storage("a set result has another type".into()));
+                return Err(crate::CoreError::Storage(
+                    "a set result has another type".into(),
+                ));
             };
             let source = match set {
-                StoredSet::Typed => Some(Source::Nominal { domain: dtype.clone() }),
+                StoredSet::Typed => Some(Source::Nominal {
+                    domain: dtype.clone(),
+                }),
                 StoredSet::Input(id) => Some(Source::Input(id)),
                 StoredSet::Refine => {
-                    let slots = filter_slots(formula).ok_or_else(|| storage_error("missing filter operation"))?;
+                    let slots = filter_slots(formula)
+                        .ok_or_else(|| storage_error("missing filter operation"))?;
                     let (input, predicate) = filter_inputs(formula, inputs, slots)?;
                     Some(Source::Filter {
                         input: Box::new(Source::Input(input)),
@@ -356,11 +383,21 @@ pub(super) fn read_result(
                 }
                 StoredSet::Other(source) => source,
             };
-            Value::Set { plan: SetPlan::Static(dtype.clone()), source }
+            Value::Set {
+                plan: SetPlan::Static(dtype.clone()),
+                source,
+            }
         }
     };
     let type_hash = TypeId::from_bytes(hash.try_into().expect("checked header length"));
-    Ok((type_hash, CellResult { value, r#type, depth: u32::from_le_bytes(*depth) }))
+    Ok((
+        type_hash,
+        CellResult {
+            value,
+            r#type,
+            depth: u32::from_le_bytes(*depth),
+        },
+    ))
 }
 
 #[derive(Default)]
@@ -384,11 +421,18 @@ fn with_slots<T>(formula: &Formula, body: impl FnOnce() -> Result<T>) -> Result<
             SLOTS.set(std::mem::take(&mut self.0));
         }
     }
-    let inputs = formula.inputs.iter().map(|input| match input {
-        Input::Cell(id) => Some(*id),
-        Input::Name(_) => None,
-    }).collect();
-    let _restore = Restore(SLOTS.replace(Slots { inputs, ..Default::default() }));
+    let inputs = formula
+        .inputs
+        .iter()
+        .map(|input| match input {
+            Input::Cell(id) => Some(*id),
+            Input::Name(_) => None,
+        })
+        .collect();
+    let _restore = Restore(SLOTS.replace(Slots {
+        inputs,
+        ..Default::default()
+    }));
     body()
 }
 
@@ -416,9 +460,11 @@ pub(super) fn project(
         (destination, source)
     };
     let mut seen = std::collections::BTreeMap::new();
-    let ambiguous = definition.inputs.iter().zip(&reader.inputs).any(|(target, reader)| {
-        seen.insert(target, reader).is_some_and(|old| old != reader)
-    });
+    let ambiguous = definition
+        .inputs
+        .iter()
+        .zip(&reader.inputs)
+        .any(|(target, reader)| seen.insert(target, reader).is_some_and(|old| old != reader));
     let (bytes, redirects) = with_slots(source, || {
         SLOTS.with_borrow_mut(|slots| {
             if ambiguous {
@@ -439,7 +485,11 @@ pub(super) fn project(
         })
     })?;
     let mapped = with_slots(destination, || decode(&bytes))?;
-    let result = CellResult { value: mapped, r#type: value.r#type.clone(), depth: value.depth };
+    let result = CellResult {
+        value: mapped,
+        r#type: value.r#type.clone(),
+        depth: value.depth,
+    };
     result.validate_inputs(destination)?;
     Ok((result, redirects))
 }
@@ -447,7 +497,10 @@ pub(super) fn project(
 /// The slot of a direct input while a result body is being encoded.
 pub(in crate::storage) fn slot(id: &CellId) -> Option<u64> {
     SLOTS.with_borrow_mut(|slots| {
-        let index = slots.inputs.iter().position(|slot| slot.as_ref() == Some(id))?;
+        let index = slots
+            .inputs
+            .iter()
+            .position(|slot| slot.as_ref() == Some(id))?;
         if let Some(record) = &mut slots.capture {
             record.push(index as u32);
         }

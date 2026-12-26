@@ -122,14 +122,20 @@ impl Store {
             if self.cell_refcount(&id)? != 0 {
                 continue;
             }
-            let Some(formula) = self.formula(&id)? else {
+            let Some(cell) = self.cell(&id) else {
                 continue;
             };
             if !self.cell_users(&id)?.is_empty() {
                 return Err("cell with users has zero refcount".into());
             }
-            for input in formula.inputs.iter().collect::<BTreeSet<_>>() {
+            for input in cell.formula.inputs.iter().collect::<BTreeSet<_>>() {
                 self.cell_remove_user(input, &User::Cell(id.clone()))?;
+            }
+            if let Some(resolved) = cell.resolved.get() {
+                self.remove_expression(id, *resolved, &cell.formula)?;
+                self.graph.borrow_mut().remove(&id);
+                crate::interrupt::observe_cells(|trace| trace.touch(*resolved));
+                continue;
             }
             self.write(|tx| {
                 tx.open_table(CELLS)

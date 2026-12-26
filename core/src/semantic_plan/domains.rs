@@ -9,7 +9,7 @@ use crate::formula::ExpressionKind;
 use crate::{
     formula::Expression,
     storage::{
-        cell_operation::{Member, Method, Operation},
+        cell_operation::{Method, Operation},
         CellFormula, CellId, CellInput, GraphCell,
     },
 };
@@ -1027,25 +1027,7 @@ impl PopulationKeys<'_> {
             Domain::typed(dtype.clone()).key()?
         } else {
             // Lexical resolution inputs are preconditions, not population identity.
-            let operation = match formula.operation.clone() {
-                Operation::Member(member) => Operation::Member(Member {
-                    name: if member.projection { member.name } else { None },
-                    projection: member.projection,
-                    path: member.path,
-                    ..Default::default()
-                }),
-                Operation::PiecewiseMember(_) => Operation::PiecewiseMember(Member::default()),
-                Operation::Interface(mut interface) => {
-                    interface.name = None;
-                    interface.scope = crate::storage::cell_operation::AccessScope {
-                        key: crate::storage::CellNameKey::QualifiedScope,
-                        qualified: false,
-                    };
-                    interface.condition = None;
-                    Operation::Interface(interface)
-                }
-                operation => operation,
-            };
+            let operation = formula.operation.selected_operation(inputs.len());
             CellId::digest(&crate::canonical::key(&(operation, inputs))?)
         };
         Ok(key)
