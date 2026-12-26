@@ -122,6 +122,13 @@ pub enum ProjectName {
     /// Family declarations are independent of public object aliases.
     Family(String),
     FamilyObjects(String),
+    /// An expression used as a decoder field type can itself read names.
+    FamilyFieldType {
+        module: String,
+        family: String,
+        field: String,
+        versions: Vec<i64>,
+    },
     /// Subscription to possible sources of direct references, even if empty.
     Families,
     /// The one local key declaration, shared by every alias and namespace.
@@ -511,6 +518,7 @@ impl std::fmt::Display for NameKey {
                 ProjectName::BranchFields(_) => write!(f, "history branch properties"),
                 ProjectName::Family(name) => write!(f, "family {name}"),
                 ProjectName::FamilyObjects(name) => write!(f, "objects of {name}"),
+                ProjectName::FamilyFieldType { family, field, .. } => write!(f, "type of {family}.{field}"),
                 ProjectName::Families => write!(f, "history families"),
                 ProjectName::BaseKey(_) => write!(f, "local key for the same root"),
                 ProjectName::Parked { module, key } => {

@@ -46,6 +46,7 @@ impl Operation {
                 interface.paths.clear();
                 interface.name = None;
             }
+            Operation::FamilyHistory(contract) => contract.clear_bindings(),
             _ => {}
         }
         operation
@@ -169,8 +170,16 @@ pub(super) fn expression(
     formula: &Formula,
     redirects: &[u32],
 ) -> Result<Vec<u8>> {
-    let operation = (formula.operation.is_lookup() || formula.uses_receiver_address())
-        .then_some(&formula.operation);
+    // The positions of fields bound by a name are a part of the reader.
+    // Store them only for decoders that have such subscriptions.
+    let family_aliases = matches!(formula.operation, Operation::FamilyHistory(_))
+        && formula
+            .inputs
+            .iter()
+            .any(|slot| matches!(slot, Input::Name(_)));
+    let operation =
+        (formula.operation.is_lookup() || formula.uses_receiver_address() || family_aliases)
+            .then_some(&formula.operation);
     encode(&(resolved, operation, &formula.inputs, redirects))
 }
 
@@ -393,6 +402,72 @@ mod tests {
     }
 
     #[test]
+    fn a_family_alias_changes_only_the_reader_and_roundtrips_its_subscription() -> Result<()> {
+        use crate::history::{recipe, Contract, Field, FieldSource};
+        let mut graph = CellGraph::new();
+        let number = Type::builtin(BuiltinKind::Number);
+        let mut header = |name: &str| {
+            add(
+                &mut graph,
+                recipe(
+                    Operation::Family {
+                        name: name.into(),
+                        key: number.clone(),
+                        revision: number.clone(),
+                    },
+                    [],
+                ),
+                test_result(1.into()),
+            )
+        };
+        let own = header("shop.Deal")?;
+        let person = header("shop.Person")?;
+        let other = header("shop.Other")?;
+        let contract = Contract::new(vec![1])?;
+        let empty = recipe(Operation::FamilyHistory(Box::new(contract.clone())), [own]);
+        let build = |target, alias| {
+            contract.clone().extend(
+                &empty,
+                Field {
+                    name: "buyer".into(),
+                    source: FieldSource::Json("buyer_id".into()),
+                    dtype: number.clone(),
+                    versions: vec![1],
+                    target: None,
+                },
+                Some(target),
+                alias,
+            )
+        };
+        let key = NameKey::object("people", "Contact");
+        let direct = build(person, None)?;
+        let alias = build(person, Some((key.clone(), false)))?;
+        let different = build(other, Some((key.clone(), false)))?;
+        let (id, definition, slots) = alias.resolved(&graph)?;
+        let definition = definition.unwrap();
+        assert_ne!(direct.id()?, alias.id()?);
+        assert_eq!(id, direct.id()?);
+        assert_eq!(definition, direct);
+        assert_eq!(slots, direct);
+        assert_ne!(different.resolved(&graph)?.0, id);
+        let Operation::FamilyHistory(selected) = &definition.operation else {
+            unreachable!()
+        };
+        assert!(selected.aliases(&definition)?.is_empty());
+        let data = expression(id, &alias, &[])?;
+        let (_, reader, _) = read_expression(&data, |input| (*input == id).then_some(&definition))?;
+        assert_eq!(reader, alias);
+        let Operation::FamilyHistory(original) = &reader.operation else {
+            unreachable!()
+        };
+        assert_eq!(
+            original.aliases(&reader)?,
+            BTreeMap::from([(0, (key, false))])
+        );
+        Ok(())
+    }
+
+    #[test]
     fn discarding_one_reader_releases_only_its_subscriptions() -> Result<()> {
         let store = Store::memory()?;
         let definition = Formula {
@@ -456,7 +531,10 @@ mod tests {
             vec![User::Cell(readers[1].1)]
         );
         assert_eq!(store.cell_refcount(&target)?, 1);
-        assert_eq!(store.definition_users(&target)?, vec![publication("finance")]);
+        assert_eq!(
+            store.definition_users(&target)?,
+            vec![publication("finance")]
+        );
         assert_eq!(store.resolved_id(&readers[1].1)?, target);
         store.cell_unbind("out", "finance")?;
         store.cell_collect_garbage()?;

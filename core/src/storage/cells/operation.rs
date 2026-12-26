@@ -165,8 +165,10 @@ pub(crate) enum Operation {
         key: Type,
         revision: Type,
     },
-    /// Inputs: own family header, then distinct foreign headers by CellId.
+    /// Own header, distinct target headers by CellId, then public aliases.
     FamilyHistory(Box<crate::history::Contract>),
+    /// The decoder and its derived declarations for storage validation.
+    FamilyChecks,
     /// The type of a direct link depends only on the target family header.
     ObjectType,
     /// A subset of the family's states. None is the system Deleted branch.

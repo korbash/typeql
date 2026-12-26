@@ -29,6 +29,9 @@ pub(crate) struct Field {
 pub(crate) struct Contract {
     pub versions: Vec<i64>,
     pub fields: Vec<Field>,
+    /// One trailing Name input per entry. Each entry points at the
+    /// canonical field position and records an explicit '| nil' wrapper.
+    bindings: Vec<(usize, bool)>,
 }
 
 impl Contract {
@@ -56,6 +59,7 @@ impl Contract {
         Ok(Self {
             versions,
             fields: vec![],
+            bindings: vec![],
         })
     }
 
@@ -67,36 +71,63 @@ impl Contract {
         self.versions.iter().copied().filter(|label| *label != 0)
     }
 
-    /// Sufficient proof of shadowing, using the document (wire) types. Key
+    /// Test inclusion in the union of earlier document formats. Each
+    /// product keeps requirements on different JSON keys correlated. Key
     /// projections have already been checked on the whole key schema.
-    pub(crate) fn shadowed(&self) -> Result<Vec<(i64, i64)>> {
-        let mut earlier = Vec::new();
+    pub(crate) fn shadowed(&self) -> Result<Vec<i64>> {
+        let mut earlier: Vec<BTreeMap<&str, &Field>> = Vec::new();
         let mut warnings = Vec::new();
-        for label in self.candidates() {
-            let mut required = BTreeMap::<&str, Type>::new();
+        'version: for label in self.candidates() {
+            let mut required = BTreeMap::<&str, &Field>::new();
             for field in self.fields.iter().filter(|f| f.versions.contains(&label)) {
                 if let FieldSource::Json(name) = &field.source {
-                    let dtype = match required.get(name.as_str()) {
-                        Some(previous) => previous.intersection(&field.dtype)?,
-                        None => field.dtype.clone(),
-                    };
-                    required.insert(name, dtype);
+                    if let Some(other) = required.insert(name, field) {
+                        // Two conversions from one JSON value need not
+                        // intersect like their decoded semantic types.
+                        if field.dtype != other.dtype || field.target != other.target {
+                            continue 'version;
+                        }
+                    }
                 }
             }
-            'previous: for (prior, fields) in &earlier {
+            let document = |fields: &BTreeMap<&str, &Field>| -> Result<Type> {
+                let mut axes = required
+                    .keys()
+                    .enumerate()
+                    .map(|(index, key)| {
+                        let dtype = fields.get(key).map_or_else(Type::any, |f| f.dtype.clone());
+                        (format!("field_{index}"), dtype)
+                    })
+                    .collect::<Vec<_>>();
+                match axes.len() {
+                    0 => Ok(Type::any()),
+                    1 => Ok(axes.pop().unwrap().1),
+                    _ => Type::named_product(&axes),
+                }
+            };
+            let mut covered = Type::empty();
+            'previous: for fields in &earlier {
                 crate::interrupt::charge(1)?;
-                for (key, dtype) in fields {
+                for (key, field) in fields {
                     let Some(candidate) = required.get(key) else {
                         continue 'previous;
                     };
-                    if !candidate.subtype(dtype)? {
+                    // A composite link can be an array as well as an
+                    // object, even when its key has named roles. A regular
+                    // named tuple with the same type accepts objects only.
+                    if candidate.target.is_some()
+                        && candidate.dtype.has_product_type()
+                        && field.target.is_none()
+                    {
                         continue 'previous;
                     }
                 }
-                warnings.push((label, *prior));
-                break;
+                covered = covered.union(&document(fields)?)?;
             }
-            earlier.push((label, required));
+            if !earlier.is_empty() && document(&required)?.subtype(&covered)? {
+                warnings.push(label);
+            }
+            earlier.push(required);
         }
         Ok(warnings)
     }
@@ -120,14 +151,46 @@ impl Contract {
 }
 
 impl Contract {
+    /// Once the field types and target headers are known, alias positions
+    /// belong only to the builder, even when a reference was optional.
+    pub(crate) fn clear_bindings(&mut self) {
+        self.bindings.clear();
+    }
+
+    pub(crate) fn aliases(
+        &self,
+        formula: &CellFormula,
+    ) -> Result<BTreeMap<usize, (CellNameKey, bool)>> {
+        let names = formula.inputs.iter().filter_map(|input| match input {
+            CellInput::Name(name) => Some(name.clone()),
+            CellInput::Cell(_) => None,
+        });
+        let aliases: BTreeMap<_, _> = self
+            .bindings
+            .iter()
+            .zip(names)
+            .map(|(&(index, optional), name)| (index, (name, optional)))
+            .collect();
+        if aliases.len() != self.bindings.len() {
+            return Err("missing family field subscription".into());
+        }
+        Ok(aliases)
+    }
+
     /// A new target can sort before an existing one. Assign all slots again
     /// before sorting fields by their canonical requirements.
     pub(crate) fn extend(
         mut self,
-        inputs: &[CellId],
+        previous: &CellFormula,
         mut field: Field,
         target: Option<CellId>,
+        alias: Option<(CellNameKey, bool)>,
     ) -> Result<CellFormula> {
+        let inputs = cells(previous);
+        let mut aliases = self.aliases(previous)?;
+        if let Some(alias) = alias {
+            aliases.insert(self.fields.len(), alias);
+        }
         let own = *inputs.first().ok_or("missing family header")?;
         if self.fields.iter().any(|prior| {
             prior.name == field.name && prior.versions.iter().any(|v| field.versions.contains(v))
@@ -157,11 +220,29 @@ impl Contract {
         let mut ordered = self
             .fields
             .into_iter()
-            .map(|field| Ok((crate::canonical::key(&field)?, field)))
+            .enumerate()
+            .map(|(index, field)| {
+                Ok((
+                    crate::canonical::key(&field)?,
+                    field,
+                    aliases.remove(&index),
+                ))
+            })
             .collect::<Result<Vec<_>>>()?;
-        ordered.sort_by(|(a, x), (b, y)| (&x.name, a).cmp(&(&y.name, b)));
-        self.fields = ordered.into_iter().map(|(_, field)| field).collect();
-        Ok(recipe(Operation::FamilyHistory(Box::new(self)), headers))
+        ordered.sort_by(|(a, x, _), (b, y, _)| (&x.name, a).cmp(&(&y.name, b)));
+        self.fields = Vec::new();
+        self.bindings.clear();
+        let mut subscriptions = Vec::new();
+        for (_, field, alias) in ordered {
+            if let Some((key, optional)) = alias {
+                self.bindings.push((self.fields.len(), optional));
+                subscriptions.push(CellInput::Name(key));
+            }
+            self.fields.push(field);
+        }
+        let mut result = recipe(Operation::FamilyHistory(Box::new(self)), headers);
+        result.inputs.extend(subscriptions);
+        Ok(result)
     }
 }
 
@@ -319,7 +400,55 @@ mod tests {
                 target: None,
             });
         }
-        assert_eq!(decoder.shadowed()?, [(-2, 2)]);
+        assert_eq!(decoder.shadowed()?, [-2]);
+        Ok(())
+    }
+
+    #[test]
+    fn coverage_combines_formats_without_losing_field_correlations() -> Result<()> {
+        let boolean = Type::builtin(BuiltinKind::Bool);
+        let yes = boolean.literal(&crate::datum::Datum::Boolean(true))?;
+        let no = boolean.literal(&crate::datum::Datum::Boolean(false))?;
+        let mut decoder = Contract::new(vec![3, 2, 1])?;
+        for (label, dtype) in [(3, yes.clone()), (2, no.clone()), (1, boolean.clone())] {
+            decoder.fields.push(Field {
+                name: "flag".into(),
+                source: FieldSource::Json("flag".into()),
+                dtype,
+                versions: vec![label],
+                target: None,
+            });
+        }
+        assert_eq!(decoder.shadowed()?, [1]);
+        for (label, dtype) in [(3, yes), (2, no), (1, boolean)] {
+            decoder.fields.push(Field {
+                name: "other".into(),
+                source: FieldSource::Json("other".into()),
+                dtype,
+                versions: vec![label],
+                target: None,
+            });
+        }
+        // The two diagonal rectangles miss both mixed pairs.
+        assert!(decoder.shadowed()?.is_empty());
+        Ok(())
+    }
+
+    #[test]
+    fn named_tuple_does_not_cover_array_form_of_a_composite_link() -> Result<()> {
+        let number = Type::builtin(BuiltinKind::Number);
+        let pair = Type::named_product(&[("x".into(), number.clone()), ("y".into(), number)])?;
+        let mut decoder = Contract::new(vec![2, 1])?;
+        for (label, target) in [(2, None), (1, Some(0))] {
+            decoder.fields.push(Field {
+                name: "actor".into(),
+                source: FieldSource::Json("actor".into()),
+                dtype: pair.clone(),
+                versions: vec![label],
+                target,
+            });
+        }
+        assert!(decoder.shadowed()?.is_empty());
         Ok(())
     }
 

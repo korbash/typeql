@@ -96,6 +96,56 @@ fn disjoint_guards_select_a_json_name_or_a_direct_key_component() -> Result<()> 
 }
 
 #[test]
+fn derived_links_keep_the_target_key_after_image_and_case() -> Result<()> {
+    let mut syntax = vec![
+        header("User", true),
+        header("Deal", false),
+        field("Deal", "buyer", "@typeql:User:objects"),
+        field("Deal", "seller", "@typeql:User:objects"),
+        member("buyer", json!("@typeql:Deal"), "buyer"),
+        member("seller", json!("@typeql:Deal"), "seller"),
+        member("rev", json!("@typeql:Deal"), "revision"),
+        json!({"kind":"sdk","name":"image","ref":"@typeql:buyers","argument_count":0,"value":"@typeql:buyer"}),
+        json!({"kind":"call","ref":"@typeql:early","callee":"@typeql:rev","method":"lte","arguments":[{"value":7}]}),
+        json!({"kind":"call","ref":"@typeql:chosen","callee":"@typeql:Deal","method":"case","arguments":[{"kind":"table","entries":{
+            "n:1":{"kind":"table","entries":{"n:1":{"reference":"@typeql:early"},"n:2":{"reference":"@typeql:buyer"}}},
+            "s:default":{"reference":"@typeql:seller"}
+        }}]}),
+    ];
+    for (name, value) in [
+        ("image_id", "@typeql:buyers"),
+        ("case_id", "@typeql:chosen"),
+    ] {
+        syntax.extend(first_key_part(name, json!(value), false));
+    }
+    for row in &mut syntax {
+        if row["kind"] == "member" {
+            row["scope"] = json!({"path":"fixture.lua"});
+        }
+    }
+    let mut engine = declarations(syntax)?;
+    engine.check_references(&["@typeql:image_id".into(), "@typeql:case_id".into()])?;
+    engine.with(|| {
+        let context = crate::context::current();
+        let graph = context.module_graph.borrow();
+        let mut fetch = context.store.fetch();
+        let target =
+            history::domain(reference(&graph, &json!("@typeql:User"))?, &mut fetch)?.unwrap();
+        for address in ["@typeql:image_id", "@typeql:case_id"] {
+            let id = reference(&graph, &json!(address))?;
+            let StaticType::Metric(metric) = &fetch.cell(&id)?.result.r#type else {
+                panic!("expected target id at {address}")
+            };
+            assert_eq!(metric.result, target.id);
+        }
+        Ok::<(), crate::CoreError>(())
+    })?;
+    engine.saved_names_finish()?;
+    engine.validate_declarations()?;
+    engine.command(Transaction::Commit)
+}
+
+#[test]
 fn reciprocal_links_depend_only_on_headers_and_direct_witnesses() -> Result<()> {
     let mut engine = declarations(vec![
         header("User", true),
@@ -148,6 +198,116 @@ fn reciprocal_links_depend_only_on_headers_and_direct_witnesses() -> Result<()> 
         Ok::<(), crate::CoreError>(())
     })?;
     engine.command(Transaction::Commit)
+}
+
+#[test]
+fn another_module_can_retarget_a_family_reference_without_replaying_the_reader() -> Result<()> {
+    let mut engine = Engine::memory()?;
+    for (round, target) in ["Person", "Company", "Person"].into_iter().enumerate() {
+        engine.command(Transaction::Begin)?;
+        engine.saved_names_begin("a")?;
+        let provider = vec![
+            header("Person", true),
+            header("Company", true),
+            json!({"kind":"export","ref":"@typeql:target","namespace":"@typeql:known",
+                "name":"Contact","value":format!("@typeql:{target}:objects")}),
+        ];
+        save(&engine, "a", provider, true)?;
+        if round == 0 {
+            let mut field = field("Deal", "buyer", "integer");
+            field["returns"] = named("known", "Contact");
+            save(&engine, "z", vec![header("Deal", false), field], true)?;
+        }
+        engine.saved_names_finish()?;
+        engine.validate_declarations()?;
+        engine.with(|| {
+            let deal = published("Deal", false)?;
+            let context = crate::context::current();
+            let mut fetch = context.store.fetch();
+            let linked = history::reference(deal.fields["buyer"], &mut fetch)?
+                .ok_or("lost declared reference")?;
+            assert_eq!(linked.family, published(target, false)?.family);
+            for name in ["Person", "Company"] {
+                let object = published(name, true)?;
+                let node = fetch.cell(&object.cell)?;
+                assert_eq!(
+                    node.formula.inputs.contains(&CellInput::Cell(deal.cell)),
+                    name == target
+                );
+            }
+            Ok::<(), crate::CoreError>(())
+        })?;
+        engine.command(Transaction::Commit)?;
+    }
+    Ok(())
+}
+
+#[test]
+fn key_and_revision_read_the_new_schema_after_a_public_alias_changes() -> Result<()> {
+    let mut engine = Engine::memory()?;
+    let mut roots = vec![];
+    for (round, kind) in [
+        BuiltinKind::String,
+        BuiltinKind::Number,
+        BuiltinKind::String,
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        engine.command(Transaction::Begin)?;
+        engine.saved_names_begin("a")?;
+        save(
+            &engine,
+            "a",
+            vec![
+                json!({"kind":"export","ref":"@typeql:schema","namespace":"@typeql:known",
+                "name":"Schema","value":{"$typeql_builtin":kind}}),
+            ],
+            true,
+        )?;
+        if round == 0 {
+            let mut reader = header("Deal", false);
+            for key in ["s:key", "s:revision"] {
+                reader["options"]["entries"][key]["dimension"] = named("known", "Schema");
+            }
+            let point = json!({"kind":"sdk","name":"named_product","ref":"@typeql:point",
+            "fields":{"kind":"table","entries":{
+               "s:x":{"dimension":named("known","Schema")},"s:y":{"dimension":"integer"}
+            }}});
+            save(
+                &engine,
+                "z",
+                vec![
+                    reader,
+                    header("Other", false),
+                    point,
+                    field("Other", "point", "@typeql:point"),
+                ],
+                true,
+            )?;
+        }
+        engine.saved_names_finish()?;
+        engine.validate_declarations()?;
+        engine.with(|| {
+            let history = published("Deal", false)?;
+            assert_eq!(history.id, Type::builtin(kind.clone()));
+            assert_eq!(history.revision, history.id);
+            let other = published("Other", false)?;
+            let point = other
+                .input_field(1, "point")
+                .ok_or("missing point declaration")?;
+            let x = point
+                .dtype
+                .project_roles(&["x".into()], &Type::builtin(BuiltinKind::Null))?;
+            assert_eq!(x, Some(Type::builtin(kind)));
+            roots.push(history.family);
+            Ok::<(), crate::CoreError>(())
+        })?;
+        engine.command(Transaction::Commit)?;
+    }
+    assert_ne!(roots[0], roots[1]);
+    assert_eq!(roots[0], roots[2]);
+    Ok(())
 }
 
 #[test]
