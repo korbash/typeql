@@ -70,7 +70,7 @@ fn saved_document_keeps_the_module_path_for_diagnostic_matching() -> Result<()> 
 }
 
 #[test]
-fn incompatible_schema_discards_unregistered_cache_tables() -> Result<()> {
+fn incompatible_schema_leaves_every_table_untouched() -> Result<()> {
     use redb::ReadableTable;
     const RETIRED: TableDefinition<u64, u64> = TableDefinition::new("retired.cache");
     let store = Store::memory().unwrap();
@@ -90,18 +90,48 @@ fn incompatible_schema_discards_unregistered_cache_tables() -> Result<()> {
         raw.commit().unwrap();
     }
     store.begin().unwrap();
-    store.initialize_schema().unwrap();
+    let error = store.initialize_schema().unwrap_err().to_string();
+    assert!(error.contains("TYPEQL_STORE_FILE"), "{error}");
     read!(store, tx, {
-        assert!(matches!(
-            tx.open_table(RETIRED),
-            Err(redb::TableError::TableDoesNotExist(_))
-        ));
+        assert_eq!(tx.open_table(RETIRED).unwrap().get(1).unwrap().unwrap().value(), 2);
+        let meta = tx.open_table(META).unwrap();
+        let project: Project = decode(meta.get("project").unwrap().unwrap().value())?;
+        assert_eq!(project.schema_version, SCHEMA_VERSION - 1);
         Ok(())
     })
     .unwrap();
     assert!(store.cell_names().unwrap().is_empty());
     Ok(())
 }
+#[test]
+fn non_typeql_databases_are_never_claimed_or_cleared() {
+    use redb::ReadableTable;
+    const FOREIGN: TableDefinition<u64, u64> = TableDefinition::new("other.data");
+    for corrupt_meta in [false, true] {
+        let path = std::env::temp_dir().join(format!(
+            "typeql-foreign-{}-{corrupt_meta}.redb", std::process::id()
+        ));
+        {
+            let db = Database::create(&path).unwrap();
+            let write = db.begin_write().unwrap();
+            write.open_table(FOREIGN).unwrap().insert(7, 99).unwrap();
+            if corrupt_meta {
+                write.open_table(META).unwrap().insert("project", b"unreadable".as_slice()).unwrap();
+            }
+            write.commit().unwrap();
+        }
+        let error = Store::shared(&path).err().unwrap().to_string();
+        assert!(error.contains("new empty database"), "{error}");
+        {
+            let db = Database::open(&path).unwrap();
+            let read = db.begin_read().unwrap();
+            assert_eq!(read.open_table(FOREIGN).unwrap().get(7).unwrap().unwrap().value(), 99);
+            assert_eq!(read.open_table(META).is_ok(), corrupt_meta);
+        }
+        std::fs::remove_file(path).unwrap();
+    }
+}
+
 #[test]
 fn fresh_shared_store_survives_first_command_abort() {
     let root = std::env::temp_dir().join(format!(
@@ -573,7 +603,7 @@ fn caught_input_errors_cannot_commit_a_stale_graph() {
 }
 
 #[test]
-fn changed_code_refreshes_policy_and_an_incompatible_engine_resets_the_cache() {
+fn changed_code_refreshes_policy_and_an_incompatible_engine_needs_a_new_cache() {
     let directory = std::env::temp_dir().join(format!(
         "typeql-input-{}-{}",
         std::process::id(),
@@ -694,8 +724,9 @@ fn changed_code_refreshes_policy_and_an_incompatible_engine_resets_the_cache() {
         store.commit().unwrap();
     }
     {
-        // Reopening under this binary discards the incompatible engine cache.
-        let store = Store::open(&database).unwrap();
+        let error = Store::open(&database).err().unwrap().to_string();
+        assert!(error.contains("incompatible TypeQL database"), "{error}");
+        let store = Store::open(&directory.join("rebuilt.redb")).unwrap();
         assert!(store.formula(&id).unwrap().is_none());
         assert!(store
             .source_record(input.to_str().unwrap())

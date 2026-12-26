@@ -50,12 +50,18 @@ impl Part {
 
 type Ix = u32;
 
+/// A slot is interpreted in the formula owning this row. It is never
+/// substituted into an importing formula's local node array.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+enum Ref {
+    #[serde(rename = "l")]
+    Local(Ix),
+    #[serde(rename = "p")]
+    PartOf { slot: Ix, part: Part },
+}
+
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 enum TypeNode {
-    /// The static bound of an input part. It says nothing about which facts
-    /// of that bound the input keeps, so equal bounds may always share it.
-    #[serde(rename = "i")]
-    Input(u32, Part),
     #[serde(rename = "a")]
     Absent,
     #[serde(rename = "b")]
@@ -63,18 +69,35 @@ enum TypeNode {
     #[serde(rename = "s")]
     Subset {
         declaration: NominalDeclKey,
-        parent: Ix,
+        parent: Ref,
         family: Option<NominalDeclKey>,
     },
     #[serde(rename = "n")]
-    Set(SetNode<Ix>),
+    Set(SetNode<Ref>),
+    #[serde(rename = "r")]
+    Refine { base: Ref, test: Ix },
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+enum Condition {
+    Builtin(crate::sets::Predicate),
+    /// The condition reads a value, independently of any imported type.
+    IsTrue(Ix),
+}
+
+/// Both slots are relative to the owning set. During decoding the storage
+/// layer resolves them to that formula's input addresses before any import.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) struct Filter {
+    pub input: Ix,
+    pub predicate: Ix,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 enum Shape {
-    Set(Ix),
-    Metric(Ix, Ix),
-    Literal(Ix),
+    Set(Ref),
+    Metric(Ref, Ref),
+    Literal(Ref),
     Namespace,
     Callable,
     Scope,
@@ -86,47 +109,66 @@ enum Shape {
 pub(crate) struct Signature {
     shape: Shape,
     types: Vec<TypeNode>,
+    conditions: Vec<Condition>,
 }
 
+#[derive(Default)]
 struct Writer {
-    imports: HashMap<TypeId, (u32, Part)>,
-    known: HashMap<TypeId, Ix>,
+    imports: HashMap<TypeId, Ref>,
+    known: HashMap<TypeId, Ref>,
     types: Vec<TypeNode>,
+    conditions: Vec<Condition>,
+}
+
+fn broken(message: impl std::fmt::Display) -> crate::CoreError {
+    crate::CoreError::Storage(format!("invalid type block: {message}"))
 }
 
 impl Writer {
-    fn push(&mut self, node: TypeNode) -> Result<Ix> {
+    fn push(&mut self, node: TypeNode) -> Result<Ref> {
         let index = self.types.len();
         if index >= MAX_TYPE_NODES {
-            return Err(crate::CoreError::Internal("type block exceeds its limit".into()));
+            return Err(broken("too many nodes"));
         }
         self.types.push(node);
-        Ok(index as Ix)
+        Ok(Ref::Local(index as Ix))
     }
 
-    // The depth of a type is bounded by its tree size, and a union or
-    // product is flat. Interned nodes are visited once per block.
-    fn write(&mut self, dtype: &Type) -> Result<Ix> {
+    fn refine(&mut self, base: Ref, condition: Condition) -> Result<Ref> {
+        let test = self.conditions.len() as Ix;
+        self.conditions.push(condition);
+        self.push(TypeNode::Refine { base, test })
+    }
+
+    fn write(&mut self, dtype: &Type) -> Result<Ref> {
         let id = dtype.identity();
-        if let Some(index) = self.known.get(&id) {
-            return Ok(*index);
+        if let Some(reference) = self.imports.get(&id).or_else(|| self.known.get(&id)) {
+            return Ok(*reference);
         }
-        let node = match (self.imports.get(&id), dtype) {
-            (Some((slot, part)), _) => TypeNode::Input(*slot, *part),
-            (None, Type::Absent) => TypeNode::Absent,
-            (None, Type::Base(base)) => TypeNode::Base(base.clone()),
-            (None, Type::OpaqueSubset(subset)) => TypeNode::Subset {
-                declaration: subset.declaration.clone(),
-                parent: self.write(&subset.parent)?,
-                family: subset.family.clone(),
-            },
-            (None, Type::Set(set)) => {
-                TypeNode::Set(set.as_ref().clone().try_map_refs(|child| self.write(&child))?)
+        let reference = match dtype {
+            Type::Absent => self.push(TypeNode::Absent)?,
+            Type::Base(base) => self.push(TypeNode::Base(base.clone()))?,
+            Type::OpaqueSubset(subset) => {
+                let parent = self.write(&subset.parent)?;
+                self.push(TypeNode::Subset {
+                    declaration: subset.declaration.clone(),
+                    parent,
+                    family: subset.family.clone(),
+                })?
             }
+            Type::Set(set) => match set.as_ref() {
+                SetNode::Refinement { parent, predicate } => {
+                    let parent = self.write(parent)?;
+                    self.refine(parent, Condition::Builtin(*predicate))?
+                }
+                node => {
+                    let node = node.clone().try_map_refs(|child| self.write(&child))?;
+                    self.push(TypeNode::Set(node))?
+                }
+            },
         };
-        let index = self.push(node)?;
-        self.known.insert(id, index);
-        Ok(index)
+        self.known.insert(id, reference);
+        Ok(reference)
     }
 
     fn shape(&mut self, dtype: &StaticType) -> Result<Shape> {
@@ -150,54 +192,68 @@ impl Writer {
     }
 }
 
-fn broken(message: impl std::fmt::Display) -> crate::CoreError {
-    crate::CoreError::Storage(format!("invalid type block: {message}"))
-}
-
 impl Signature {
-    /// `inputs` gives the static type of a cell slot and nothing for a name.
-    /// The first matching slot is used, so the bytes depend only on the row.
+    /// A matching bound can share an input part. For a direct selection,
+    /// refer to its actual input even when another input has the same bound.
     pub(crate) fn write<'a>(
         dtype: &StaticType,
         inputs: impl Iterator<Item = Option<&'a StaticType>>,
+        filter: Option<Filter>,
     ) -> Result<Self> {
-        let mut imports = HashMap::new();
+        let mut writer = Writer::default();
         for (slot, input) in inputs.enumerate() {
             let Some(input) = input else { continue };
+            let slot = Ix::try_from(slot).map_err(|_| broken("too many input slots"))?;
             for (part, dtype) in Part::all(input) {
-                // A single base is as short as the reference to it.
-                if !matches!(dtype, Type::Absent | Type::Base(BaseIdentity::Builtin(_))) {
-                    imports.entry(dtype.identity()).or_insert((slot as u32, part));
+                let reference = Ref::PartOf { slot, part };
+                if filter.is_some_and(|f| f.input == slot) && part == Part::Elements {
+                    writer.imports.insert(dtype.identity(), reference);
+                } else if !matches!(dtype, Type::Absent | Type::Base(BaseIdentity::Builtin(_))) {
+                    writer.imports.entry(dtype.identity()).or_insert(reference);
                 }
             }
         }
-        let mut writer = Writer { imports, known: HashMap::new(), types: Vec::new() };
-        let shape = writer.shape(dtype)?;
-        Ok(Self { shape, types: writer.types })
+        let mut shape = writer.shape(dtype)?;
+        if let Some(filter) = filter {
+            let Shape::Set(base) = shape else {
+                return Err(broken("filter result is not a set"));
+            };
+            shape = Shape::Set(writer.refine(base, Condition::IsTrue(filter.predicate))?);
+        }
+        Ok(Self { shape, types: writer.types, conditions: writer.conditions })
     }
 
+    /// The result is a static bound and, for a direct filter, the slot of
+    /// its own predicate. Imported parts are already bound in the input cell:
+    /// their exact sources stay attached to that cell.
     pub(crate) fn read<'a>(
         self,
-        input: impl Fn(u32) -> Option<&'a StaticType>,
-    ) -> Result<StaticType> {
-        if self.types.len() > MAX_TYPE_NODES {
+        input: impl Fn(Ix) -> Option<&'a StaticType>,
+    ) -> Result<(StaticType, Option<Ix>)> {
+        if self.types.len() > MAX_TYPE_NODES || self.conditions.len() > self.types.len() {
             return Err(broken("too many nodes"));
         }
         let mut used = vec![false; self.types.len()];
-        let mut types: Vec<Type> = Vec::with_capacity(self.types.len());
-        for node in self.types {
-            let mut child = |index: Ix| -> Result<Type> {
-                let dtype = types
-                    .get(index as usize)
-                    .ok_or_else(|| broken(format_args!("node {index} does not precede its parent")))?;
-                used[index as usize] = true;
-                Ok(dtype.clone())
-            };
-            let dtype = match node {
-                TypeNode::Input(slot, part) => input(slot)
+        let mut tested = vec![false; self.conditions.len()];
+        let mut types = Vec::with_capacity(self.types.len());
+        let mut predicate = None;
+        let resolve = |reference: Ref, types: &[Type], used: &mut [bool]| -> Result<Type> {
+            match reference {
+                Ref::PartOf { slot, part } => input(slot)
                     .and_then(|dtype| part.of(dtype))
-                    .ok_or_else(|| broken(format_args!("input {slot} has no {part:?}")))?
-                    .clone(),
+                    .cloned()
+                    .ok_or_else(|| broken(format_args!("input {slot} has no {part:?}"))),
+                Ref::Local(index) => {
+                    let dtype = types.get(index as usize)
+                        .ok_or_else(|| broken(format_args!("missing or forward reference {index}")))?;
+                    used[index as usize] = true;
+                    Ok(dtype.clone())
+                }
+            }
+        };
+        for node in self.types {
+            let mut child = |reference| resolve(reference, &types, &mut used);
+            let dtype = match node {
                 TypeNode::Absent => Type::Absent,
                 TypeNode::Base(base) => Type::Base(base),
                 TypeNode::Subset { declaration, parent, family } => {
@@ -207,28 +263,45 @@ impl Signature {
                         None => Type::subset(declaration, parent),
                     }
                 }
+                TypeNode::Set(SetNode::Refinement { .. }) => {
+                    return Err(broken("inline refinement condition"));
+                }
                 TypeNode::Set(node) => node.try_map_refs(child)?.into(),
+                TypeNode::Refine { base, test } => {
+                    let base = child(base)?;
+                    let condition = self.conditions.get(test as usize)
+                        .ok_or_else(|| broken("missing local condition"))?;
+                    tested[test as usize] = true;
+                    match condition {
+                        Condition::Builtin(test) => Type::refined(base, *test),
+                        Condition::IsTrue(slot) => {
+                            if !matches!(self.shape, Shape::Set(Ref::Local(root)) if root as usize == types.len())
+                                || !matches!(input(*slot), Some(StaticType::Metric(_)))
+                            {
+                                return Err(broken("a filter must read a metric at the set root"));
+                            }
+                            predicate = Some(*slot);
+                            base
+                        }
+                    }
+                }
             };
             if dtype.tree_size() > MAX_TYPE_NODES {
                 return Err(broken("expanded type is too large"));
             }
             types.push(dtype);
         }
-        let dtype = Self::shape(self.shape, &types, &mut used)?;
-        if let Some(index) = used.iter().position(|used| !used) {
-            return Err(broken(format_args!("node {index} is unreachable")));
+        let dtype = Self::shape(self.shape, &mut |reference| resolve(reference, &types, &mut used))?;
+        if used.iter().chain(&tested).any(|used| !used) {
+            return Err(broken("unreachable type or condition"));
         }
-        Ok(dtype)
+        if dtype.tree_size() > MAX_TYPE_NODES {
+            return Err(broken("expanded signature is too large"));
+        }
+        Ok((dtype, predicate))
     }
 
-    fn shape(shape: Shape, types: &[Type], used: &mut [bool]) -> Result<StaticType> {
-        let mut root = |index: Ix| -> Result<Type> {
-            let dtype = types
-                .get(index as usize)
-                .ok_or_else(|| broken(format_args!("missing root {index}")))?;
-            used[index as usize] = true;
-            Ok(dtype.clone())
-        };
+    fn shape(shape: Shape, root: &mut impl FnMut(Ref) -> Result<Type>) -> Result<StaticType> {
         Ok(match shape {
             Shape::Set(elements) => StaticType::Set(root(elements)?),
             Shape::Metric(domain, result) => StaticType::Metric(MetricType {
@@ -240,9 +313,8 @@ impl Signature {
             Shape::Callable => StaticType::Callable,
             Shape::Scope => StaticType::Scope,
             Shape::Composition(members) => StaticType::Composition(
-                members
-                    .into_iter()
-                    .map(|(name, member)| Ok((name, Self::shape(member, types, used)?)))
+                members.into_iter()
+                    .map(|(name, member)| Ok((name, Self::shape(member, root)?)))
                     .collect::<Result<_>>()?,
             ),
             Shape::Error => StaticType::Error,
@@ -262,10 +334,10 @@ mod tests {
         }))
     }
     fn write(dtype: &StaticType, inputs: &[Option<StaticType>]) -> Signature {
-        Signature::write(dtype, inputs.iter().map(Option::as_ref)).unwrap()
+        Signature::write(dtype, inputs.iter().map(Option::as_ref), None).unwrap()
     }
     fn read(signature: Signature, inputs: &[Option<StaticType>]) -> Result<StaticType> {
-        signature.read(|slot| inputs.get(slot as usize)?.as_ref())
+        signature.read(|slot| inputs.get(slot as usize)?.as_ref()).map(|r| r.0)
     }
 
     #[test]
@@ -281,7 +353,8 @@ mod tests {
 
         let inputs = [None, Some(set.clone())];
         let imported = write(&set, &inputs);
-        assert_eq!(imported.types, [TypeNode::Input(1, Part::Elements)]);
+        assert!(imported.types.is_empty());
+        assert_eq!(imported.shape, Shape::Set(Ref::PartOf { slot: 1, part: Part::Elements }));
         assert_eq!(read(imported, &inputs)?.identity(), set.identity());
         Ok(())
     }
@@ -297,8 +370,11 @@ mod tests {
         let first = [Some(deal.clone()), Some(partner.clone())];
         let published = write(&partner, &first);
         assert_eq!(
-            published.types,
-            [TypeNode::Input(0, Part::Elements), TypeNode::Input(1, Part::Result)]
+            published.shape,
+            Shape::Metric(
+                Ref::PartOf { slot: 0, part: Part::Elements },
+                Ref::PartOf { slot: 1, part: Part::Result },
+            )
         );
         // The second publication has its inputs in another order.
         let second = [Some(partner.clone()), Some(deal)];
@@ -315,17 +391,71 @@ mod tests {
     }
 
     #[test]
+    fn a_filter_reads_its_own_condition_and_imports_the_selected_input() -> Result<()> {
+        let set = StaticType::Set(named("User"));
+        let predicate = StaticType::Metric(MetricType {
+            domain: named("User"),
+            result: Type::builtin(BuiltinKind::Bool),
+        });
+        let inputs = [Some(set.clone()), Some(predicate.clone()), Some(set.clone())];
+        let row = Signature::write(
+            &set,
+            inputs.iter().map(Option::as_ref),
+            Some(Filter { input: 2, predicate: 1 }),
+        )?;
+        assert_eq!(row.conditions, [Condition::IsTrue(1)]);
+        assert_eq!(row.types, [TypeNode::Refine {
+            base: Ref::PartOf { slot: 2, part: Part::Elements },
+            test: 0,
+        }]);
+        let (bound, condition) = row.clone().read(|slot| inputs.get(slot as usize)?.as_ref())?;
+        assert_eq!(condition, Some(1));
+        assert_eq!(bound.identity(), set.identity());
+        // A consumer has no slot 1. Its import never evaluates the
+        // predicate in the consumer's frame.
+        let consumer = write(&set, &[Some(bound)]);
+        assert!(consumer.conditions.is_empty());
+        assert_eq!(read(consumer, &[Some(set.clone())])?.identity(), set.identity());
+        assert!(read(row.clone(), &[None, Some(set.clone()), Some(set)]).is_err());
+        let mut bad = row.clone();
+        bad.conditions.clear();
+        assert!(read(bad, &inputs).is_err());
+        let mut bad = row.clone();
+        bad.conditions.push(Condition::IsTrue(1));
+        assert!(read(bad, &inputs).is_err());
+        let mut bad = row;
+        bad.conditions[0] = Condition::IsTrue(99);
+        assert!(read(bad, &inputs).is_err());
+        Ok(())
+    }
+
+    #[test]
+    fn builtin_refinements_are_local_and_topological() -> Result<()> {
+        let integer = Type::refined(Type::builtin(BuiltinKind::Number), crate::sets::Predicate::Integer);
+        let set = StaticType::Set(integer);
+        let row = write(&set, &[]);
+        assert_eq!(row.conditions, [Condition::Builtin(crate::sets::Predicate::Integer)]);
+        assert_eq!(read(row, &[])?.identity(), set.identity());
+        Ok(())
+    }
+
+    #[test]
     fn broken_rows_are_rejected() {
         let set = Some(StaticType::Set(named("Item")));
-        let row = |types: Vec<TypeNode>, root| Signature { shape: Shape::Set(root), types };
+        let row = |types: Vec<TypeNode>, root| Signature { shape: Shape::Set(Ref::Local(root)), types, conditions: vec![] };
+        let imported = |slot, part| Signature {
+            shape: Shape::Set(Ref::PartOf { slot, part }),
+            types: vec![],
+            conditions: vec![],
+        };
         let union = |parts| TypeNode::Set(SetNode::Union { parts });
         for (case, signature) in [
-            ("no such slot", row(vec![TypeNode::Input(5, Part::Elements)], 0)),
-            ("a name slot", row(vec![TypeNode::Input(1, Part::Elements)], 0)),
-            ("another part", row(vec![TypeNode::Input(0, Part::Result)], 0)),
+            ("no such slot", imported(5, Part::Elements)),
+            ("a name slot", imported(1, Part::Elements)),
+            ("another part", imported(0, Part::Result)),
             ("no root", row(vec![TypeNode::Absent], 1)),
-            ("a self reference", row(vec![union(vec![0])], 0)),
-            ("a cycle", row(vec![union(vec![1]), union(vec![0])], 1)),
+            ("a self reference", row(vec![union(vec![Ref::Local(0)])], 0)),
+            ("a cycle", row(vec![union(vec![Ref::Local(1)]), union(vec![Ref::Local(0)])], 1)),
             ("an unreachable node", row(vec![TypeNode::Absent, TypeNode::Absent], 1)),
         ] {
             assert!(read(signature, &[set.clone(), None]).is_err(), "{case}");
@@ -333,7 +463,7 @@ mod tests {
         // 2^17 leaves in 18 nodes: the size is checked before use.
         let mut types = vec![TypeNode::Absent];
         for index in 0..17 {
-            let field = |name: &str| crate::sets::Component { name: name.into(), dtype: index };
+            let field = |name: &str| crate::sets::Component { name: name.into(), dtype: Ref::Local(index) };
             types.push(TypeNode::Set(SetNode::Product { fields: vec![field("1"), field("2")] }));
         }
         assert!(read(row(types, 17), &[]).is_err());

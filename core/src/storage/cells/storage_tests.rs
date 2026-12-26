@@ -574,7 +574,7 @@ fn namespace_and_metric_ranges_separate_prefixes_domains_and_unicode() {
 }
 
 #[test]
-fn schema_or_engine_mismatch_drops_old_key_types_without_decoding_rows() {
+fn schema_or_engine_mismatch_preserves_old_key_types_without_decoding_rows() {
     for mismatch in ["named-79", "older", "newer", "semantics", "codec", "engine"] {
         let path = path();
         {
@@ -621,6 +621,16 @@ fn schema_or_engine_mismatch_drops_old_key_types_without_decoding_rows() {
                 .unwrap();
             tx.commit().unwrap();
         }
+        let error = Store::open(&path).err().unwrap().to_string();
+        assert!(error.contains("new empty database"), "{error}");
+        {
+            use redb::ReadableTable;
+            let db = Database::open(&path).unwrap();
+            let tx = db.begin_read().unwrap();
+            let table = tx.open_table(TableDefinition::<&str, &[u8]>::new("cells.formulas")).unwrap();
+            assert_eq!(table.get("hex-key").unwrap().unwrap().value(), b"unreadable-row");
+        }
+        std::fs::remove_file(&path).unwrap();
         let db = Store::open(&path).unwrap();
         assert!(db.cell_names().unwrap().is_empty());
         let cell = literal(&db, 1);
@@ -1311,5 +1321,71 @@ fn defined_and_null_filters_recover_disjointness_after_graph_reload() -> Result<
     // subject and polarity of the stored expression.
     db.load_cells()?;
     assert!(disjoint()?);
+    Ok(())
+}
+
+#[test]
+fn filter_slots_are_checked_and_keep_their_owner_through_imports() -> Result<()> {
+    use crate::semantic_plan::{
+        identity::{BaseIdentity, BuiltinKind, NominalDeclKey},
+        values::{MetricType, SetPlan, Source, StaticType, Value},
+        Expr, Type,
+    };
+    let dtype = Type::Base(BaseIdentity::Declared(NominalDeclKey {
+        namespace: "shop".into(),
+        name: "Users".into(),
+    }));
+    let set = |source| CellResult::new(
+        Value::Set { plan: SetPlan::Static(dtype.clone()), source: Some(source) },
+        StaticType::Set(dtype.clone()),
+    );
+    let leaf = || Formula { operation: operation::Operation::Unit, inputs: vec![] };
+    let input = Cell::new(leaf(), set(Source::Nominal { domain: dtype.clone() })?);
+    let metric = Cell::new(leaf(), CellResult::new(
+        Value::Literal { expression: Expr::Input(CellId::fixture("unused")) },
+        StaticType::Metric(MetricType { domain: dtype.clone(), result: Type::builtin(BuiltinKind::Bool) }),
+    )?);
+    let rows = CellId::fixture("rows");
+    let test = CellId::fixture("test");
+    let filter = |index| Formula {
+        operation: operation::Operation::Call {
+            method: operation::Method::Filter,
+            arguments: vec![operation::Argument::Input(index)],
+        },
+        inputs: vec![Input::Cell(rows), Input::Cell(test)],
+    };
+    let result = |target| set(Source::Filter {
+        input: Box::new(Source::Input(target)),
+        predicate: Expr::Input(test),
+        proof: None,
+    });
+    let checked = Cell::new(filter(1), result(rows)?);
+    let _ = checked.type_hash.set(checked.result.type_id());
+    let inputs = [Some(input.clone()), Some(metric.clone())];
+    let row = codec::result(&checked, &inputs)?;
+    assert!(codec::body(&result(test)?, &filter(1), &inputs).is_err());
+    assert!(codec::read_result(&row, &filter(0), &inputs).is_err());
+    assert!(codec::read_result(&row, &filter(1), &[Some(metric.clone()), Some(metric)]).is_err());
+    let (hash, restored) = codec::read_result(&row, &filter(1), &inputs)?;
+    let owner = Cell::new(filter(1), restored);
+    let _ = owner.type_hash.set(hash);
+    let selected = owner.formula.id()?;
+    let reference = Cell::new(
+        Formula {
+            operation: operation::Operation::PreparedFields(vec![]),
+            inputs: vec![Input::Cell(selected)],
+        },
+        set(Source::Input(selected))?,
+    );
+    let _ = reference.type_hash.set(hash);
+    let imports = [Some(owner.clone())];
+    let row = codec::result(&reference, &imports)?;
+    let (_, imported) = codec::read_result(&row, &reference.formula, &imports)?;
+    assert!(matches!(imported.value, Value::Set { source: Some(Source::Input(id)), .. } if id == selected));
+    let Value::Set { source: Some(Source::Filter { input, predicate: Expr::Input(id), .. }), .. } = &owner.result.value else {
+        panic!("lost filter in its owning result")
+    };
+    assert_eq!(*id, test);
+    assert!(matches!(&**input, Source::Input(id) if *id == rows));
     Ok(())
 }
