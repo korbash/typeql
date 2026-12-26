@@ -25,14 +25,17 @@ impl ReadCells for Failing<'_> {
     }
 }
 
-/// Where `high` is a thing, `nested` reads a metric of persons only.
-fn ill_typed_below() -> (Model, CellFormula) {
+/// Where `high` is a thing, `nested` reads a metric of persons only
+/// if its first arm is reachable.
+fn nested_case(correlated: bool) -> (Model, CellFormula) {
     let mut model = Model::new(false, false);
     let References { bases, fields: [person, thing], numbers: [tier, size] } = references(&mut model);
-    let [high, low] = [4, 2].map(|bound| {
-        let below = model.compared(Method::Lte, bound);
-        model.case(&[(below, person)], thing)
-    });
+    let high_test = model.compared(Method::Lte, 4);
+    let high = model.case(&[(high_test, person)], thing);
+    // The independent flag permits n=5 and r=true. The correlated
+    // condition n<=2 implies n<=4, excluding this arm in the outer default.
+    let low_test = if correlated { model.compared(Method::Lte, 2) } else { model.fields[2] };
+    let low = model.case(&[(low_test, person)], thing);
     let [high_person, low_person, high_thing] = [(high, bases[0]), (low, bases[0]), (high, bases[1])]
         .map(|(value, base)| model.call(Method::Is, vec![Syntax::Input(1)], &[value, base]));
     let read = model.save(CellFormula::application(high, tier));
@@ -62,11 +65,23 @@ fn key(value: &Completed) -> Vec<u8> {
 }
 
 #[test]
+fn an_unreachable_person_read_does_not_make_the_nested_case_ill_typed() {
+    let (model, formula) = nested_case(true);
+    let mut evaluator = Evaluator::new(&model.types).unwrap();
+    let (complete, work) = measured(|| unlimited(&model, &mut evaluator, &formula));
+    assert!(model.types["Number"].subtype(result_type(&complete)).unwrap());
+    assert!(result_type(&complete).subtype(&model.types["Number"]).unwrap(), "{complete:?}");
+    assert!(work.undecided.is_empty(), "{:?}", work.undecided);
+}
+
+#[test]
 fn only_an_ill_typed_nested_case_keeps_its_type() {
-    let (model, formula) = ill_typed_below();
+    let (model, formula) = nested_case(false);
     let evaluator = || Evaluator::new(&model.types).unwrap();
     let (complete, work) = measured(|| unlimited(&model, &mut evaluator(), &formula));
-    assert!(model.types["Number"].subtype(result_type(&complete)).unwrap());
+    let expected = model.types["Number"].union(&model.types["Null"]).unwrap();
+    assert!(expected.subtype(result_type(&complete)).unwrap(), "{complete:?}");
+    assert!(result_type(&complete).subtype(&expected).unwrap(), "{complete:?}");
     assert!(!work.undecided.is_empty(), "no nested case is ill-typed");
     assert!(work.undecided.iter().all(|error| error.contains("not applicable")), "{:?}", work.undecided);
 
@@ -110,7 +125,7 @@ fn only_an_ill_typed_nested_case_keeps_its_type() {
 
 #[test]
 fn cancelled_inference_of_an_ill_typed_nested_case_gives_no_type() {
-    let (model, formula) = ill_typed_below();
+    let (model, formula) = nested_case(false);
     let evaluator = || Evaluator::new(&model.types).unwrap();
     let complete = key(&unlimited(&model, &mut evaluator(), &formula));
     let unused = crate::CoreError::Internal("no read fails".into());

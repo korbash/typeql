@@ -214,6 +214,10 @@ enum StoredSet<E> {
     /// Facts of an input dimension on which an input condition is true.
     #[serde(rename = "f")]
     Refine,
+    /// A partial predicate still refines by its own slot. Its guard cannot
+    /// be reconstructed from the result's static bound.
+    #[serde(rename = "g")]
+    Guarded(Expr),
     #[serde(rename = "o")]
     Other(Option<E>),
 }
@@ -289,18 +293,22 @@ pub(super) fn body(
                     Some(Source::Input(id)) => StoredSet::Input(*id),
                     Some(Source::Filter {
                         input,
-                        predicate: Expr::Input(predicate),
-                        ..
+                        predicate,
+                        proof: None,
                     }) if filter_slots(formula).is_some() => {
                         let slots = filter_slots(formula).expect("matched filter");
                         let (receiver, test) = filter_inputs(formula, inputs, slots)?;
-                        if !matches!(&**input, Source::Input(id) if *id == receiver)
-                            || *predicate != test
-                        {
+                        if !matches!(&**input, Source::Input(id) if *id == receiver) {
                             return Err(storage_error("filter disagrees with its formula inputs"));
                         }
                         filter = Some(slots);
-                        StoredSet::Refine
+                        match predicate {
+                            Expr::Input(id) if *id == test => StoredSet::Refine,
+                            expr if guarded_filter(expr, receiver, test) => {
+                                StoredSet::Guarded(expr.clone())
+                            }
+                            _ => return Err(storage_error("filter predicate disagrees with its input")),
+                        }
                     }
                     _ => StoredSet::Other(source.as_ref()),
                 };
@@ -352,7 +360,7 @@ pub(super) fn read_result(
             .as_ref()
             .map(|cell| &cell.result.r#type)
     })?;
-    if matches!(stored, StoredValue::Set(StoredSet::Refine)) != predicate.is_some()
+    if matches!(stored, StoredValue::Set(StoredSet::Refine | StoredSet::Guarded(_))) != predicate.is_some()
         || (matches!(r#type, StaticType::Set(_))
             && filter_slots(formula).map(|filter| filter.predicate) != predicate)
     {
@@ -371,13 +379,18 @@ pub(super) fn read_result(
                     domain: dtype.clone(),
                 }),
                 StoredSet::Input(id) => Some(Source::Input(id)),
-                StoredSet::Refine => {
+                StoredSet::Refine | StoredSet::Guarded(_) => {
                     let slots = filter_slots(formula)
                         .ok_or_else(|| storage_error("missing filter operation"))?;
-                    let (input, predicate) = filter_inputs(formula, inputs, slots)?;
+                    let (input, test) = filter_inputs(formula, inputs, slots)?;
+                    let predicate = match set {
+                        StoredSet::Guarded(expr) if guarded_filter(&expr, input, test) => expr,
+                        StoredSet::Guarded(_) => return Err(storage_error("invalid filter guard")),
+                        _ => Expr::Input(test),
+                    };
                     Some(Source::Filter {
                         input: Box::new(Source::Input(input)),
-                        predicate: Expr::Input(predicate),
+                        predicate,
                         proof: None,
                     })
                 }
@@ -398,6 +411,25 @@ pub(super) fn read_result(
             depth: u32::from_le_bytes(*depth),
         },
     ))
+}
+
+/// The application kernel wraps a partial predicate in one or more
+/// single-arm CASE guards. An empty application is simply NULL.
+fn guarded_filter(mut expr: &Expr, input: CellId, test: CellId) -> bool {
+    use crate::formula::ExpressionKind;
+    while let Expr::Node(node) = expr {
+        match &node.kind {
+            ExpressionKind::Null {} => return true,
+            ExpressionKind::Case { branches, default }
+                if branches.len() == 1
+                    && matches!(default, Expr::Node(n) if matches!(n.kind, ExpressionKind::Null {})) =>
+            {
+                expr = &branches[0].then_value;
+            }
+            _ => return false,
+        }
+    }
+    matches!(expr, Expr::Apply { receiver, function } if *receiver == input && *function == test)
 }
 
 #[derive(Default)]

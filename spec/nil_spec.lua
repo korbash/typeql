@@ -13,7 +13,8 @@ end
 describe('Lua nil semantics',function()
   it('keeps the null fact when a check is published and applied',function()
     local A=tq.Empty|nil
-    local out=A:with_namespace(ns)
+    ns.OnlyNull=A
+    local out=ns.OnlyNull:with_namespace(ns)
     local p=A:is()
     out.is_missing=p
     for _,check in ipairs{p,out.is_missing,p:at(nil),out.is_missing:at(nil)} do

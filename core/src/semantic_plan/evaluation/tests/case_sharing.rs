@@ -187,9 +187,10 @@ fn nested_case_over_a_shared_previous_value_reads_a_bounded_number_of_inputs_per
 
 /// Each level tests its own field and the innermost value reads all of them,
 /// so no two paths have equal assumptions and the sets multiply with the
-/// depth. The bound on nested cases must stop that growth on a longer chain.
+/// depth. Exhaustion stops inference with a diagnostic. In particular
+/// it cannot make a deeper case silently retain its previous wide type.
 #[test]
-fn nested_cases_on_independent_conditions_stop_multiplying_at_the_bound() {
+fn independent_conditions_stop_with_an_explicit_inference_limit() {
     use crate::interrupt::{WorkCounters, WorkKind};
     let (types, item) = temporal_types();
     let mut cells = Cells::new();
@@ -208,8 +209,7 @@ fn nested_cases_on_independent_conditions_stop_multiplying_at_the_bound() {
         let sum = add(&x, field);
         x = put(&mut cells, sum);
     }
-    // Three sets per re-typed level: the outer one and one per branch.
-    let limit = 2 * 3_u64.pow(NESTED_CASES as u32);
+    const LIMIT: usize = 4096;
     let mut visited = Vec::new();
     for field in &fields {
         let present = put(&mut cells, CellFormula {
@@ -223,15 +223,26 @@ fn nested_cases_on_independent_conditions_stop_multiplying_at_the_bound() {
         let work = WorkCounters::default();
         let value = {
             let _scope = work.enter();
-            counted(&mut Evaluator::new(&types).unwrap(), &formula, &cells).0.unwrap()
+            let mut query = Evaluator::new(&types).unwrap();
+            query.limit_inference_for_test(LIMIT);
+            counted(&mut query, &formula, &cells).0
         };
-        // Reads of saved inputs do not show this work: count the conditions
-        // assumed. Fail on the first level past the bound.
         visited.push(work.count(WorkKind::MatchingTests));
-        assert!(visited.iter().all(|count| *count <= limit), "conditions assumed per level: {visited:?}");
-        x = insert(&mut cells, formula, value);
+        assert!(visited.iter().all(|count| *count <= LIMIT as u64), "conditions assumed per level: {visited:?}");
+        match value {
+            Ok(value) => {
+                assert!(matches!(value.r#type, StaticType::Metric(_)));
+                x = insert(&mut cells, formula, value);
+            }
+            Err(crate::CoreError::Limit(message)) => {
+                assert!(visited.len() > 2, "{visited:?}");
+                assert_eq!(message, format!("inference exceeds {LIMIT} steps"));
+                return;
+            }
+            Err(error) => panic!("unexpected failure on {visited:?}: {error}"),
+        }
     }
-    eprintln!("independent nested conditions, assumed per level: {visited:?}");
+    panic!("limit was not reported, conditions assumed per level: {visited:?}");
 }
 
 /// Review 8, item 4.2: cancelling a request interrupts semantic work in Rust.

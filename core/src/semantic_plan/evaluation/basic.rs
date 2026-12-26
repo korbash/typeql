@@ -154,20 +154,24 @@ impl Evaluator {
                 let [argument] = arguments else {
                     return Err("filter requires one predicate".into());
                 };
-                let (key, predicate, domain) = if let Some(index) = argument.input() {
+                let (key, domain, source) = if let Some(index) = argument.input() {
                     let predicate = inputs.get(index).ok_or_else(broken("filter lost its predicate"))?;
                     if matches!(predicate.value.r#type, StaticType::Set(_)) {
                         return Err("filter expects a Bool metric; use D:is(S) to test membership in a dimension".into());
                     }
                     let (_, dtype) = metric(predicate)?;
-                    (
-                        dtype.result.clone(),
-                        Expr::Input(predicate.cell.clone()),
-                        self.filtered_domain(first, predicate, domain, &mut *fetch)?,
-                    )
+                    let (domain, source) = self.filter_preimage(first, predicate, domain, &mut *fetch)?;
+                    (dtype.result.clone(), domain, source)
                 } else {
                     let literal = self.basic_literal(argument, None)?.value;
-                    (literal.value_type, literal.expression, domain.clone())
+                    let truth = self.builtins.require("Bool")?.literal(&true.into())?;
+                    let domain = if literal.value_type.disjoint(&truth)? { Type::empty() } else { domain.clone() };
+                    let source = Source::Filter {
+                        proof: None,
+                        input: Box::new(Source::Input(first.cell)),
+                        predicate: literal.expression,
+                    };
+                    (literal.value_type, domain, source)
                 };
                 let boolean = self.builtins.require("Bool")?;
                 let null = self.builtins.require("Null")?;
@@ -178,11 +182,7 @@ impl Evaluator {
                 return Completed::new(
                     Value::Set {
                         plan: super::super::values::SetPlan::Static(domain.clone()),
-                        source: Some(Source::Filter {
-                            proof: None,
-                            input: Box::new(Source::Input(first.cell.clone())),
-                            predicate,
-                        }),
+                        source: Some(source),
                     },
                     StaticType::Set(domain),
                 );

@@ -89,7 +89,9 @@ fn check_output(source: &str, joins: Option<usize>, expected: Value) {
 fn a_published_check_observes_its_null_argument_and_retains_the_fact() {
     let source = r#"
 local A=tq.Empty|nil
-local checks=A:with_namespace(tq.file_namespace("checks"))
+local n=tq.namespace("domains")
+n.OnlyNull=A
+local checks=n.OnlyNull:with_namespace(tq.file_namespace("checks"))
 local missing=A:is()
 checks.missing=missing
 local report=tq.Unit:with_namespace(tq.file_namespace("answer"))
@@ -152,8 +154,8 @@ fn preimage_of_null_keeps_absent_references_missing_profiles_and_null_fields() {
     let source = QUERY.replace("BOOK_DOMAIN", "n.Books").replace(
         "return out",
         r#"
-local selected=n.Line:filter(item.label:is())
-local report=selected:with_namespace(tq.file_namespace("missing"))
+n.Missing=n.Line:filter(item.label:is())
+local report=n.Missing:with_namespace(tq.file_namespace("missing"))
 report.position=line.id.key[1]
 report.has_key=line.number:is_not()
 report.has_profile=line.item:is_not()
@@ -180,7 +182,8 @@ local pos=line.id.key[1]
 local selected=n.Line:case{{item.label:eq("red"),"excluded"},
                            {pos:gte(1),"included"},
                            {pos:gte(5),"unreachable"},default="other"}
-local report=n.Line:filter(selected:is("included")):with_namespace(tq.file_namespace("selected"))
+n.Selected=n.Line:filter(selected:is("included"))
+local report=n.Selected:with_namespace(tq.file_namespace("selected"))
 report.position=pos
 return report
 "#,
@@ -201,7 +204,8 @@ fn preimage_of_a_sum_is_evaluated_after_grouping_each_key_once() {
 local groups=line.number:image{"number"}
 groups.total=line.id.key[1]:sum{by=line.number}
 groups.observations=n.Line:count{by=line.number}
-local report=groups:filter(groups.total:is(3)):with_namespace(tq.file_namespace("totals"))
+n.Totals=groups:filter(groups.total:is(3))
+local report=n.Totals:with_namespace(tq.file_namespace("totals"))
 report.number=groups.number
 report.observations=groups.observations
 return report

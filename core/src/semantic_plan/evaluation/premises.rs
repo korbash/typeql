@@ -378,8 +378,8 @@ impl Evaluator {
         let mut pending = Vec::new();
         while let Some((parent, predicate)) = source.filter() {
             crate::interrupt::check()?;
-            if let Expr::Input(id) = predicate {
-                pending.push(*id);
+            if let Some(id) = super::case::true_predicate(predicate, fetch)? {
+                pending.push(id);
             }
             source = parent;
         }
@@ -397,11 +397,11 @@ impl Evaluator {
             Apply(CellId),
             Save(Arc<crate::storage::GraphCell>),
         }
-        fn parent(mut source: &Source, pending: &mut Vec<Step>) -> Result<Option<CellId>> {
+        fn parent(mut source: &Source, pending: &mut Vec<Step>, fetch: &mut Fetch<'_>) -> Result<Option<CellId>> {
             while let Source::Filter { input, predicate, .. } = source {
                 crate::interrupt::check()?;
-                if let Expr::Input(id) = predicate {
-                    pending.push(Step::Apply(*id));
+                if let Some(id) = super::case::true_predicate(predicate, fetch)? {
+                    pending.push(Step::Apply(id));
                 }
                 source = input;
             }
@@ -411,7 +411,7 @@ impl Evaluator {
             })
         }
         let mut pending = Vec::new();
-        let mut current = parent(source, &mut pending)?;
+        let mut current = parent(source, &mut pending, fetch)?;
         let mut facts = Arc::<FilterAssumptions>::default();
         while let Some(set) = current {
             crate::interrupt::check()?;
@@ -427,7 +427,7 @@ impl Evaluator {
                 }
             }
             current = match &vertex.result.value {
-                Value::Set { source: Some(source), .. } => parent(source, &mut pending)?,
+                Value::Set { source: Some(source), .. } => parent(source, &mut pending, fetch)?,
                 _ => None,
             };
         }

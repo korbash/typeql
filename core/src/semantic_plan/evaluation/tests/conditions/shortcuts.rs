@@ -143,6 +143,28 @@ impl Mixed {
 }
 
 #[test]
+fn a_short_diagnostic_walk_keeps_the_inputs_of_nested_preimages() {
+    for exhaustive in [false, true] {
+        let mut mixed = Mixed::new(exhaustive);
+        let [person, thing] = [mixed.references[0], mixed.references[1]];
+        let code = mixed.codes[0];
+        let missing = mixed.linked.test(Method::Is, code, Datum::Null);
+        let first = mixed.linked.model.case(&[(missing, person)], thing);
+        let other = mixed.linked.model.call(
+            Method::IsNot, vec![Syntax::Input(1)], &[first, mixed.bases[0]],
+        );
+        let second = mixed.linked.model.case(&[(other, person)], thing);
+        let size = mixed.linked.model.save(CellFormula::application(second, mixed.numbers[1]));
+        let equal = mixed.linked.test(Method::Eq, code, Datum::String("a".into()));
+        let one = mixed.linked.model.number(Some(1));
+        let formula = super::case(&mixed.linked.paid, &[(equal, one)], &size);
+        let id = mixed.linked.model.save(formula);
+        assert!(matches!(&mixed.linked.model.cells[&id].1.value,
+            Value::Error(error) if error.message.contains("not applicable")));
+    }
+}
+
+#[test]
 fn shortcuts_change_no_type_plan_or_diagnostic() {
     const MODELS: u64 = 300;
     let (mut contexts, mut refused, mut undecided) = ([0, 0], BTreeMap::new(), 0);

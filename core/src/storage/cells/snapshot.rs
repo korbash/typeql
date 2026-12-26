@@ -13,6 +13,79 @@ fn depth(inputs: &[Option<Arc<Cell>>]) -> Result<u32> {
     }
 }
 
+/// Row key parts point through the selection and optional row to the
+/// individual column metrics. Rebind these slots in the same pass as
+/// direct inputs, including when two readers name one stored metric.
+/// The extended slot lists are private to projection, never formula IDs.
+fn project(
+    graph: &CellGraph,
+    result: &CellResult,
+    from: &Formula,
+    to: &Formula,
+    replay: Option<&[u32]>,
+) -> Result<(CellResult, Vec<u32>)> {
+    use crate::semantic_plan::values::Value;
+    let Value::Table(proof) = &result.value else {
+        return codec::project(result, from, to, replay);
+    };
+    let columns = |formula: &Formula| -> Result<_> {
+        let mut slots = formula.clone();
+        for index in [0, 2] {
+            let Some(Input::Cell(id)) = formula.inputs.get(index) else {
+                continue;
+            };
+            let cell = graph.get(id).ok_or_else(|| missing_result(id))?;
+            match &cell.result.value {
+                Value::Composition { members, .. } => {
+                    slots.inputs.extend(members.iter().map(|(_, id)| Input::Cell(*id)));
+                }
+                // A writer or its name forwards its first input's proof.
+                Value::Table(proof) if index == 0 => {
+                    slots.inputs.extend(proof.parts.iter().map(|part| Input::Cell(part.1)));
+                    slots.inputs.extend(proof.fixed.iter().map(|role| Input::Cell(role.metric)));
+                    slots.inputs.extend(proof.premises.iter().copied().map(Input::Cell));
+                    break;
+                }
+                _ => {}
+            }
+        }
+        Ok(slots)
+    };
+    let mut source = columns(from)?;
+    let mut destination = columns(to)?;
+    // A chain of inverses or a role fixed by a filter can cite metrics
+    // below the columns. Select their slots from the same reader graph in
+    // both directions. Its traversal order, not hash order, breaks ties.
+    if !proof.premises.is_empty() || !proof.fixed.is_empty() {
+        let (reader, definition) = if replay.is_some() {
+            (&mut destination, &mut source)
+        } else {
+            (&mut source, &mut destination)
+        };
+        let mut wanted = std::collections::BTreeSet::new();
+        for id in proof.premises.iter().chain(proof.fixed.iter().map(|role| &role.metric)) {
+            let cell = graph.get(id).ok_or_else(|| missing_result(id))?;
+            wanted.insert(*cell.resolved.get().unwrap_or(id));
+        }
+        let mut pending = crate::semantic_plan::subject::cells(reader);
+        let mut seen = std::collections::BTreeSet::new();
+        while let Some(id) = pending.pop() {
+            if !seen.insert(id) {
+                continue;
+            }
+            crate::interrupt::charge(1)?;
+            let cell = graph.get(&id).ok_or_else(|| missing_result(&id))?;
+            let resolved = *cell.resolved.get().unwrap_or(&id);
+            if wanted.contains(&resolved) {
+                reader.inputs.push(Input::Cell(id));
+                definition.inputs.push(Input::Cell(resolved));
+            }
+            pending.extend(crate::semantic_plan::subject::cells(&cell.formula));
+        }
+    }
+    codec::project(result, &source, &destination, replay)
+}
+
 impl Store {
     pub(crate) fn save_cell(&self, formula: Formula, mut result: CellResult) -> Result<CellId> {
         let id = formula.id()?;
@@ -30,7 +103,8 @@ impl Store {
 
         let mut redirects = vec![];
         if let Some(definition) = definition {
-            let (value, positions) = codec::project(&result, &slots, &definition, None)?;
+            let (value, positions) =
+                project(&self.graph.borrow(), &result, &slots, &definition, None)?;
             redirects = positions;
             if let Some(previous) = self.cell(&resolved) {
                 self.check_result(resolved, &previous, &value)?;
@@ -167,7 +241,7 @@ impl Store {
                             .copied()
                             .ok_or_else(|| missing_result(&target))?;
                         let (result, _) =
-                            codec::project(&owner.result, &definition, &slots, Some(&redirects))?;
+                            project(graph, &owner.result, &definition, &slots, Some(&redirects))?;
                         (hash, result)
                     } else {
                         if !redirects.is_empty() {
@@ -343,6 +417,50 @@ mod tests {
                 Some(invalid)
             )
             .is_err());
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn nested_key_premises_reopen_on_their_original_reader_paths() -> Result<()> {
+        use crate::table_key::{KeyProof, RowKeyRule};
+        let store = Store::memory()?;
+        let root = definition(&store)?;
+        let first = alias(&store, "buyer", root)?;
+        let second = alias(&store, "seller", root)?;
+        let table = |left, right| {
+            let selection = pair(&store, left, right)?;
+            store.save_cell(
+                Formula {
+                    operation: Operation::Composition(vec![]),
+                    inputs: vec![Input::Cell(selection)],
+                },
+                CellResult::new(
+                    Value::Table(Box::new(KeyProof {
+                        rule: RowKeyRule::InjectiveMetric,
+                        null_excludes_row: true,
+                        parts: vec![],
+                        fixed: vec![],
+                        premises: vec![right, left],
+                    })),
+                    StaticType::Composition(vec![]),
+                )?,
+            )
+        };
+        let ids = [
+            (table(first, second)?, [second, first]),
+            (table(second, first)?, [first, second]),
+        ];
+        let target = table(root, root)?;
+        store.commit()?;
+        store.begin()?;
+        store.load_cells()?;
+        for (reader, expected) in ids {
+            assert_eq!(store.resolved_id(&reader)?, target);
+            let Value::Table(proof) = store.require_result(&reader)?.value else {
+                panic!("expected table evidence")
+            };
+            assert_eq!(proof.premises, expected);
         }
         Ok(())
     }

@@ -321,6 +321,46 @@ fn assert_steps(entry: &str, steps: &[Step]) {
     );
 }
 
+#[test]
+fn nested_key_proof_follows_an_alias_edit_across_reopen() {
+    let source = r#"
+local n = tq.namespace("items")
+tq.use(n)
+tq.set_default_namespace(n)
+n.Item = tq.dimension{key=tq.Integer}
+local Item = n.Item
+Item:declare("n", tq.Integer)
+Item.code = Item.n + 0
+Item.code:guarantee{inverse=true}
+n.Alias = n.Item
+local R = n.Item
+local t = R:materialized_as{database="dwh", table="ITEMS"}
+t.K = (R.code + 1) + 2
+n.Rows = t
+return n.Item
+"#;
+    let rewired = source.replace("local R = n.Item", "local R = n.Alias");
+    assert_steps("project", &[
+        (&[("project.lua", Some(source))], &[]),
+        (&[("project.lua", Some(&rewired))], &[]),
+    ]);
+}
+
+#[test]
+fn partial_filter_keeps_its_guard_after_reopening_the_store() {
+    let source = r#"
+local n = tq.namespace("shop")
+tq.use(n)
+tq.set_default_namespace(n)
+n.Item = tq.dimension{key=tq.Integer}
+local Item = n.Item
+Item:declare("enabled", tq.Bool | nil)
+n.Active = (Item | nil):filter(Item.enabled)
+return n.Active
+"#;
+    assert_steps("project", &[(&[("project.lua", Some(source))], &[])]);
+}
+
 /// The diagnostics of `typeql check`, which also prepares every returned
 /// view, as sorted `file:line message`.
 fn checked(root: &Path, store: &str) -> Vec<String> {

@@ -1587,6 +1587,27 @@ fn filter_slots_are_checked_and_keep_their_owner_through_imports() -> Result<()>
     let _ = checked.type_hash.set(checked.result.type_id());
     let inputs = [Some(input.clone()), Some(metric.clone())];
     let row = codec::result(&checked, &inputs)?;
+    // A partial application needs both the slot and the executable CASE.
+    let guarded = |function| {
+        use crate::formula::{Branch, Expression, ExpressionKind, Metadata};
+        let node = |kind| Expr::Node(Box::new(Expression { meta: Metadata::default(), kind }));
+        let predicate = node(ExpressionKind::Case {
+            branches: vec![Branch {
+                when: node(ExpressionKind::NullCheck { value: Expr::Input(rows) }),
+                then_value: Expr::Apply { function, receiver: rows },
+            }],
+            default: node(ExpressionKind::Null {}),
+        });
+        set(Source::Filter { input: Box::new(Source::Input(rows)), predicate, proof: None })
+    };
+    let partial = Cell::new(filter(1), guarded(test)?);
+    let _ = partial.type_hash.set(partial.result.type_id());
+    let bytes = codec::result(&partial, &inputs)?;
+    let (_, reopened) = codec::read_result(&bytes, &filter(1), &inputs)?;
+    assert_eq!(codec::body(&partial.result, &filter(1), &inputs)?,
+               codec::body(&reopened, &filter(1), &inputs)?);
+    assert!(codec::read_result(&bytes, &filter(0), &inputs).is_err());
+    assert!(codec::body(&guarded(rows)?, &filter(1), &inputs).is_err());
     assert!(codec::body(&result(test)?, &filter(1), &inputs).is_err());
     assert!(codec::read_result(&row, &filter(0), &inputs).is_err());
     assert!(codec::read_result(&row, &filter(1), &[Some(metric.clone()), Some(metric)]).is_err());

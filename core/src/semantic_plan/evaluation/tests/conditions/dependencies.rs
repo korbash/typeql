@@ -227,6 +227,20 @@ fn linked_world() -> World {
     world
 }
 
+#[test]
+fn a_filtered_read_never_reuses_another_branches_overridden_operand() {
+    for exhaustive in [false, true] {
+        let mut linked = Linked::new(exhaustive);
+        let n = linked.model.fields[3];
+        let paid_n = linked.numbers[4].0;
+        let absent = linked.test(Method::Is, n, Datum::Null);
+        let result = linked.model.case(&[(absent, paid_n)], paid_n);
+        let expected = linked.model.types["Number"].union(&linked.model.types["Null"]).unwrap();
+        let actual = linked.model.result(result);
+        assert!(expected.subtype(actual).unwrap() && actual.subtype(&expected).unwrap());
+    }
+}
+
 /// The same random model with projected and with whole contexts: every cell
 /// has the same completed value, plan and diagnostics included, and no value
 /// of any fact lies outside its type.

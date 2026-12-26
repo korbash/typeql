@@ -12,7 +12,7 @@ impl Graph {
                 return Err(crate::module_graph::REMOVED_VALUE.into());
             }
             let receiver = self.syntax_cell(record.receiver)?;
-            if record.scope.namespace.is_none() && record.scope.views.is_none() {
+            if record.scope.namespace.is_none() {
                 if let Some(selected) = Self::local_batch_role(receiver, &record.name)? {
                     self.values
                         .insert(record.site.reference.clone(), AddressValue::Cell(selected));
@@ -129,12 +129,18 @@ impl Graph {
         else {
             return Ok(None);
         };
-        let cell = GraphProjection.cell(&receiver)?;
-        if !matches!(&cell.formula.operation, Operation::HistoryProjection(field) if field == "batch") {
+        let Some((states, owner, member)) =
+            history::structural_input(receiver, &mut GraphProjection)?
+        else {
+            return Ok(None);
+        };
+        if member != "batch"
+            || matches!(GraphProjection.cell(&states)?.formula.operation, Operation::NamedValue { .. })
+        {
             return Ok(None);
         }
-        let Some((domain, _)) = history::projection(receiver, &mut GraphProjection)?
-            .filter(|(domain, _)| domain.contract.is_some())
+        let Some(domain) = history::domain(owner, &mut GraphProjection)?
+            .filter(|domain| domain.contract.is_some())
         else {
             return Ok(None);
         };

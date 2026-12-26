@@ -4,6 +4,7 @@ use crate::{
     formula::{Expression, ExpressionKind},
     metric_properties::Properties,
     semantic_plan::{
+        domains::Decision,
         evaluation::{declaration_inputs, set_type, TypeEvidence},
         source,
         values::{Completed, MetricPlan, MetricType, SetPlan, Source, StaticType, Value},
@@ -419,7 +420,7 @@ fn checked_representation(
                 )
             }
         };
-        if !computed.subtype(result)? {
+        if evidence.fits(&computed, result)? != Decision::Proved {
             return Err(match &expression_formula.operation {
                 Operation::RowColumn(name) => format!(
                     "колонка {name} имеет тип {}{}, а формула имеет тип {}: значение колонки в тип формулы не укладывается; запишите t[выражение] = формула",
@@ -438,7 +439,7 @@ fn checked_representation(
         // writer. The primary projection still checks both directions.
         let secondary = matches!(fill, crate::refresh::Fill::Changes(_))
             && matches!(&expression_formula.operation, Operation::RowColumn(name) if name != label);
-        if !fill.unmanaged() && !secondary && !result.subtype(&computed)? {
+        if !fill.unmanaged() && !secondary && evidence.fits(result, &computed)? != Decision::Proved {
             return Err(format!(
                 "cannot write {label}: formula type {} does not fit physical column type {}",
                 result.presentation()?,

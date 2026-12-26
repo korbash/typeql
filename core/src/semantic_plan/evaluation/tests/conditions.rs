@@ -10,6 +10,7 @@ use reference::{Compare, Metric, Set, Value as Fact, World};
 mod reference;
 mod dependencies;
 mod exact;
+mod joint;
 mod failures;
 mod shortcuts;
 mod work;
@@ -198,7 +199,9 @@ fn condition(model: &mut Model, random: &mut Random) -> (CellId, Metric) {
             ][random.below(6) as usize];
             (
                 model.call(method, vec![Syntax::Scalar(bound.into())], &[model.fields[3]]),
-                Metric::Compare(compare, boxed(Metric::Field("n")), boxed(Metric::Constant(Fact::Int(bound)))),
+                // The independent oracle uses half-units for the input only.
+                // Thus odd points cover the gaps between consecutive Number literals.
+                Metric::Compare(compare, boxed(Metric::Field("n")), boxed(Metric::Constant(Fact::Int(2 * bound)))),
             )
         }
         _ => {
@@ -263,7 +266,7 @@ fn world() -> World {
 /// assumptions a value does not depend on never changes the answer.
 #[test]
 fn inferred_types_contain_every_value_and_do_not_depend_on_the_context_kept() {
-    let world = world();
+    let world = exact::dense_world();
     let (mut exact, mut saved, mut contexts) = (0, 0, [0, 0]);
     const CASES: u64 = 400;
     for seed in 1..=CASES {
@@ -282,7 +285,11 @@ fn inferred_types_contain_every_value_and_do_not_depend_on_the_context_kept() {
             values.dedup();
             assert!(model.contains(cell, &values), "seed {seed}: {metric:?}\n{values:?}\n{:?}", model.result(cell));
             if !whole {
-                exact += usize::from(model.is_exactly(cell, &values));
+                if model.is_exactly(cell, &values) {
+                    exact += 1;
+                } else {
+                    eprintln!("seed {seed}: {metric:?}\n  values {values:?}  inferred {}", model.shown(cell));
+                }
             }
             results.push((cell, model.result(cell).identity()));
         }
@@ -291,6 +298,7 @@ fn inferred_types_contain_every_value_and_do_not_depend_on_the_context_kept() {
     }
     eprintln!("{saved} expressions, {exact} exact types, contexts {} projected, {} whole", contexts[0], contexts[1]);
     assert!(contexts[0] <= contexts[1]);
+    assert_eq!(exact, CASES, "all distinct input regions are represented");
 }
 
 /// The worst case keeps every condition: the innermost value reads them all.
