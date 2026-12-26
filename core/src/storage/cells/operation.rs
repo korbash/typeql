@@ -159,6 +159,16 @@ pub(crate) enum Operation {
     },
     /// One declaration key, with the type of the raw ID and revision as inputs.
     HistoryFamily(NominalDeclKey),
+    /// A declaration has no population. Its identity includes both schemas.
+    Family {
+        name: String,
+        key: Type,
+        revision: Type,
+    },
+    /// Inputs: own family header, then distinct foreign headers by CellId.
+    FamilyHistory(Box<crate::history::Contract>),
+    /// The type of a direct link depends only on the target family header.
+    ObjectType,
     /// A subset of the family's states. None is the system Deleted branch.
     HistoryBranch(Option<i64>),
     /// Inputs: family, branches in label order, their declared properties,

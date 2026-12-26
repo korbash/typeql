@@ -299,9 +299,8 @@ impl Evaluator {
         };
         if let (StaticType::Metric(function), Some(passed)) = (&inputs[0].1.r#type, passed) {
             let null = self.builtins.require("Null")?;
-            let passed = passed.without_null(null)?;
-            if !passed.is_empty()? && passed.disjoint(&function.domain)? {
-                return Err(key_mismatch(&function.domain, &passed, null)?.into());
+            if !passed.subtype(null)? && passed.disjoint(&function.domain)? {
+                return Err(key_mismatch(&function.domain, passed, null)?.into());
             }
         }
         self.application(
@@ -406,11 +405,8 @@ impl Evaluator {
             _ => return Err("member receiver is not a dimension or metric".into()),
         };
         let null = self.builtins.require("Null")?.clone();
-        let nonnull = input.without_null(&null)?;
-        let receiver_domain = match Domain::receiver_cell(receiver_id, fetch)? {
-            Some(domain) => domain.nonnull(nonnull),
-            None => Domain::typed(nonnull),
-        };
+        let receiver_domain = Domain::receiver_cell(receiver_id, fetch)?
+            .unwrap_or_else(|| Domain::typed(input.clone()));
         let mut branches = Vec::new();
         let mut returns = Vec::new();
         let mut domains = Vec::new();
@@ -459,7 +455,6 @@ impl Evaluator {
             domains.push(exact);
         }
         if domains.is_empty()
-            || !input.disjoint(&null)?
             || !Domain::union(&domains.iter().collect::<Vec<_>>())?.covers(&receiver_domain)?
         {
             returns.push(null.clone());
@@ -641,9 +636,17 @@ impl Evaluator {
         // Enumerated facts exist. A reference only promises its target set.
         let mut promised = false;
         if dynamic {
+            // A present reference can promise a filtered target even though
+            // the reference is optional. Only omit null from this proof if
+            // the outer application separately guards it.
+            let facts = if metric_domain.disjoint(self.builtins.require("Null")?)? {
+                Domain::values_cell(receiver_id, fetch)?
+            } else {
+                Domain::receiver_cell(receiver_id, fetch)?
+            };
             if let (Some(domain), Some(facts)) = (
                 Domain::metric_cell(selected_id, fetch)?,
-                Domain::receiver_cell(receiver_id, fetch)?,
+                facts,
             ) {
                 let covered = domain.covers(&facts)?;
                 promised = covered && !matches!(receiver.value, Value::Set { .. });

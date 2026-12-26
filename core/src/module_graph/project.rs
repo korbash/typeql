@@ -570,7 +570,7 @@ impl Graph {
                     .operation;
                 if matches!(
                     constructor,
-                    Operation::OneOf | Operation::History | Operation::KnownKeys | Operation::Current | Operation::Image
+                    Operation::OneOf | Operation::History | Operation::FamilyHistory(_) | Operation::KnownKeys | Operation::Current | Operation::Image
                 ) {
                     let mut explicit = Vec::new();
                     for (name, field) in &prepared {
@@ -588,7 +588,7 @@ impl Graph {
                             Err(error)
                                 if matches!(
                                     constructor,
-                                    Operation::Image | Operation::OneOf | Operation::History
+                                    Operation::Image | Operation::OneOf | Operation::History | Operation::FamilyHistory(_)
                                 ) && explicit.is_empty()
                                     && !error.invalidates_command() =>
                             {
@@ -643,7 +643,7 @@ impl Graph {
                     fields_namespace,
                     location,
                 )?;
-                if matches!(constructor, Operation::History) && self.error_message(&cell)?.is_none()
+                if matches!(constructor, Operation::History | Operation::FamilyHistory(_)) && self.error_message(&cell)?.is_none()
                 {
                     batch_roles = self.prepare_batch_fields(cell, fields_namespace, location)?;
                 }

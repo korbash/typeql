@@ -2082,6 +2082,9 @@ impl Store {
         key: &NameKey,
     ) -> Result<Vec<crate::semantic_plan::evaluation::NameBinding>> {
         let rows = match key {
+            NameKey::Project(ProjectName::Families) => {
+                self.raw_names(NameKey::FAMILY_PREFIX, None, None)
+            }
             NameKey::MetricFamily { namespace, name } => {
                 self.raw_names(&NameKey::metric_prefix(namespace, name), None, None)
             }

@@ -507,15 +507,24 @@ impl Domain {
             .filter(|source| source.dynamic(false)))
     }
 
-    /// The exact present facts an expression can supply as a receiver.
+    /// Selection includes a possible null argument. The promise about the
+    /// present targets of a relation alone says nothing about that argument.
     pub(crate) fn receiver_cell(
         id: &CellId,
         fetch: &mut dyn crate::storage::ReadCells,
     ) -> Result<Option<Self>> {
-        match Self::dimension_cell(id, fetch)? {
-            Some(domain) => Ok(Some(domain)),
-            None => Self::values_cell(id, fetch),
+        let cell = fetch.cell(id)?;
+        let StaticType::Metric(dtype) = &cell.result.r#type else {
+            return Self::dimension_cell(id, fetch);
+        };
+        let Some(present) = Self::values(&cell, fetch)? else {
+            return Ok(None);
+        };
+        let null = Type::builtin(super::identity::BuiltinKind::Null);
+        if dtype.result.disjoint(&null)? {
+            return Ok(Some((*present).clone()));
         }
+        Ok(Some(Self::union(&[&present, &Self::typed(null)])?))
     }
 
     pub(crate) fn declaration_cell(formula: &CellFormula) -> Option<CellId> {

@@ -116,12 +116,9 @@ impl Evaluator {
             return Ok(value);
         }
         match (&input.value.value, &input.value.r#type) {
-            (
-                Value::Set {
-                    source: Some(_), ..
-                },
-                StaticType::Set(_),
-            ) => {
+            (Value::Set { source, .. }, StaticType::Set(dtype))
+                if source.is_some() || dtype.is_empty()? =>
+            {
                 let mut value = self.aggregate_input(input, fetch)?;
                 value.shape = crate::model::MetricShape::Scalar;
                 Ok(value)
@@ -167,8 +164,9 @@ impl Evaluator {
                 super::super::identity::BuiltinKind::Unit,
             )),
         };
+        let empty = domain.is_empty()?;
         let properties = crate::metric_properties::Properties {
-            nullable: output.nullable,
+            nullable: !empty && output.nullable,
         };
         Completed::new(
             Value::Metric(MetricPlan {
@@ -181,7 +179,7 @@ impl Evaluator {
             }),
             StaticType::Metric(MetricType {
                 domain,
-                result: output.returns,
+                result: if empty { Type::empty() } else { output.returns },
             }),
         )
     }

@@ -208,13 +208,9 @@ impl Evaluator {
     ) -> Result<Operand> {
         Ok(match (&input.value.value, &input.value.r#type) {
             (Value::Metric(_), StaticType::Metric(_)) => self.basic_input(input, fetch)?.value,
-            (
-                Value::Set {
-                    source: Some(_),
-                    ..
-                },
-                StaticType::Set(dtype),
-            ) => {
+            (Value::Set { source, .. }, StaticType::Set(dtype))
+                if source.is_some() || dtype.is_empty()? =>
+            {
                 let dtype = dtype.clone();
                 let resolved = source::for_cell(&input.cell, fetch)?;
                 Operand {
